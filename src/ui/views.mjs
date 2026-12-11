@@ -155,7 +155,7 @@ export function spending(ctx) {
     : `${esc(cmp.reason)}${cmp.priorTotal !== undefined ? ` ${formatMonth(cmp.previous)} full month: ${f.money(cmp.priorTotal)}.` : ""}`;
 
   const head = `<section class="strip" aria-label="Month totals">
-    <label class="field tile plain"><span class="tile-label">Month</span><select id="month" data-change="month">${all.map((m) => `<option value="${m}"${m === month ? " selected" : ""}>${esc(formatMonth(m))}</option>`).join("")}</select></label>
+    <label class="field tile plain"><span class="tile-label">Month</span><select id="month" data-change="month">${all.map((m) => { const one = limitedCoverage(model, m); return `<option value="${m}"${m === month ? " selected" : ""}>${esc(formatMonth(m))}${one ? ` (${esc(one)} only)` : ""}</option>`; }).join("")}</select></label>
     <div class="tile lav"><span class="tile-label">Recorded spending${partial ? " so far" : ""}</span><div><strong class="num">${f.money(spend.total)}</strong></div></div>
     <div class="tile butter"><span class="tile-label">Housing</span><div><strong class="num">${f.money(spend.housing)}</strong></div></div>
     <div class="tile mint"><span class="tile-label">Everything else</span><div><strong class="num">${f.money(spend.excludingHousing)}</strong></div></div>
@@ -282,12 +282,12 @@ export function cardGuideResult(ctx) {
   const best = result.best;
   const others = result.options.filter((o) => o !== best);
   const line = (o) => `${esc(o.rule.category || "Purchases")}${o.reward ? ` · about <strong class="num">${esc(o.reward)}</strong> back` : ""}`;
-  const tag = (o) => o.blocked ? '<span class="tag check">Not enough credit</span>' : o.points ? '<span class="tag later">Points, not cash back</span>' : best && o.cautions.length && o.rate > best.rate ? '<span class="tag check">Higher rate, with a caution</span>' : "";
+  const tag = (o) => o.blocked ? '<span class="tag check">Not enough credit</span>' : o.points ? '<span class="tag later">Points, not cash back</span>' : "";
   return `${result.matched || general ? "" : `<p class="hint">No rule names “${esc(query)}”. This is each card's everyday rate.</p>`}
     ${best ? `<div class="pick best">
       <span class="label">Best card to use</span>
       <div class="pick-head"><strong>${esc(best.card)}</strong><span class="rate">${esc(best.rateText)}</span></div>
-      <p>${line(best)}</p>
+      <p>${line(best)}${best.confirmed ? "" : " · reported rate, not confirmed"}</p>
       ${best.conditions.length ? `<p class="pick-cond">${best.confirmed ? "" : '<span class="tag check">Unconfirmed</span> '}${esc(best.conditions[0])}</p>` : ""}
       ${best.cautions.map((c) => `<p class="pick-cond">${esc(c)}</p>`).join("")}
     </div>` : empty("No card fits this purchase", "Every card with a rule for it lacks the available credit recorded.")}
@@ -317,7 +317,7 @@ function cardGuide(ctx) {
       <div id="guide-result" aria-live="polite">${cardGuideResult(ctx)}</div>
     </div>
     ${notes.length ? `<ul class="insights reminders">${notes.slice(0, 3).map((n) => `<li class="insight ${n.tone}"><strong>${esc(n.title)}</strong><p>${esc(n.text)}</p></li>`).join("")}</ul>` : ""}
-    <p class="hint">For purchases you already planned. A card above 30% of its limit is not picked first. Rates come from your Card Benefits tab.</p>`, { id: "card-guide" });
+    <p class="hint">For purchases you already planned. Unconfirmed rates are marked and are not guaranteed. 30% of a limit is a planning reference, shown as a note. Rates come from your Card Benefits tab.</p>`, { id: "card-guide" });
 }
 
 export function credit(ctx) {

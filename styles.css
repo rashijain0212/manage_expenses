@@ -282,6 +282,8 @@ a { color: var(--accent); }
 .ccard-due.bad strong { color: var(--bad); }
 .ccard-due.good strong { color: var(--good); }
 .ccard-due span { font-size: 13px; line-height: 20px; color: var(--ink-2); }
+/* Missing details are stated plainly, not as alarms. */
+.ccard .facts .warn-text, .ccard .more-facts .hint.warn-text { color: var(--ink-3); }
 .ccard h3 { font-size: 13px; line-height: 20px; font-weight: 600; margin: 12px 0 0; }
 .ccard .facts { padding: 0; margin-top: 0; }
 .ccard .perks { border-top: 0; padding: 4px 0; }

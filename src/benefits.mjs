@@ -86,8 +86,8 @@ export function recommend(model, today, query, amount = null, { masked = false }
     let blocked = false;
     if (account) {
       if (amount !== null && account.available !== null && amount > account.available) { blocked = true; cautions.push("This purchase is more than the available credit recorded for this card."); }
-      else if (account.utilization !== null && account.utilization > HEALTHY_UTILIZATION) cautions.push("This card is already above 30% of its limit. More spending here raises the balance it reports.");
-      else if (amount !== null && account.balance !== null && account.limit && (account.balance + amount) / account.limit > HEALTHY_UTILIZATION) cautions.push("This purchase would take the card above 30% of its limit.");
+      else if (account.utilization !== null && account.utilization > HEALTHY_UTILIZATION) cautions.push("This card is above 30% of its limit, a common planning reference. Fine for a planned purchase; for a large one, compare the next card.");
+      else if (amount !== null && account.balance !== null && account.limit && (account.balance + amount) / account.limit > HEALTHY_UTILIZATION) cautions.push("This purchase would take the card above 30% of its limit, a common planning reference.");
       if (account.deadline && ["overdue", "past-target"].includes(account.deadline.state)) cautions.push("A payment on this card is past its date. Settle that first.");
     }
     const conditions = [];
@@ -104,10 +104,11 @@ export function recommend(model, today, query, amount = null, { masked = false }
   const order = (a, b) => Number(a.blocked) - Number(b.blocked) || Number(a.points) - Number(b.points) || b.rate - a.rate;
   options.sort(order);
   const matched = options.some((o) => o.specific);
-  // The pick is the best cash-back rate on a card with no credit caution.
-  // A higher rate on a strained card is still listed, with its caution.
+  // The pick is the best cash-back rate on a card that can take the purchase.
+  // 30% of the limit is a planning reference: it adds a note, it does not
+  // rule a card out. Only a purchase beyond the available credit does that.
   const usable = options.filter((o) => !o.blocked);
-  const best = usable.find((o) => !o.points && !o.cautions.length) ?? usable.find((o) => !o.points) ?? usable[0] ?? null;
+  const best = usable.find((o) => !o.points) ?? usable[0] ?? null;
   return { query, options, matched, best };
 }
 

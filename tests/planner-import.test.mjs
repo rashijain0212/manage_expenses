@@ -99,11 +99,11 @@ test("card guide picks by rate, skips expired and excluded rules, and weighs cre
   assert.equal(m.benefits.find((b) => b.category.startsWith("Restaurants")).rate, 5, "a percent-formatted cell reads as 5%");
   assert.equal(m.benefits.find((b) => b.card === "Red Card" && b.category === "Other purchases").rate, 1);
 
-  // Red has 5% on restaurants but sits at 40% utilization: listed, not picked.
+  // Red has 5% on restaurants and sits at 40% utilization: still the pick,
+  // with a note. 30% is a planning reference, not a disqualifier.
   const dining = recommend(m, TODAY, "restaurants");
-  assert.equal(dining.options[0].card, "Red Card");
-  assert.match(dining.options[0].cautions.join(" "), /above 30%/);
-  assert.equal(dining.best.card, "Blue Card", "the pick avoids the strained card");
+  assert.equal(dining.best.card, "Red Card");
+  assert.match(dining.best.cautions.join(" "), /planning reference/);
 
   // Groceries: Red's 5% starts next quarter, Blue's old 9% offer has ended.
   const groceries = recommend(m, TODAY, "Groceries", 10000);
@@ -120,6 +120,7 @@ test("card guide picks by rate, skips expired and excluded rules, and weighs cre
   assert.equal(grey.reward, "1,400 points");
   assert.notEqual(hotels.best.card, "Grey Card");
   assert.match(grey.conditions.join(" "), /Assumed/);
+  assert.equal(grey.confirmed, false, "an assumed rule is never presented as confirmed");
 
   // More than the available credit: blocked.
   assert.equal(recommend(m, TODAY, "restaurants", 70000).options.find((o) => o.card === "Red Card").blocked, true);
