@@ -1,8 +1,9 @@
 // Google authorization for a browser-only app. The access token lives in
 // memory only: it is never written to localStorage, cookies or the URL bar.
-// Two flows: a popup (Google Identity Services) for normal browser tabs, and
-// a full-page redirect for the installed home-screen app, where popups cannot
-// report back to the app window.
+// The popup flow (Google Identity Services) is used everywhere. A full-page
+// redirect exists only as a fallback the user can choose in an installed app
+// if the Google window cannot report back. The redirect needs the app URL
+// registered as an authorized redirect URI; the popup does not.
 
 // OAuth client IDs are public identifiers, not secrets.
 export const CLIENT_ID = "828978842767-490tv5kfam9qgmodvlan8f27gmog6vdn.apps.googleusercontent.com";

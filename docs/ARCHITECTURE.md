@@ -69,7 +69,7 @@ Settings has a review-only importer. It parses pasted lines or CSV, normalizes m
 ## Known limits
 
 - Live Google sign-in and a real sheet read need the owner's account and were not exercised by automated tests.
-- The installed iPhone app has not been tested on a device. The redirect sign-in needs the redirect URI added in Google Cloud first.
+- The installed iPhone app has not been tested on a device. Sign-in uses the popup flow there too. If the Google window cannot report back inside the installed app, the full-page fallback needs the redirect URI added in Google Cloud.
 - Passing the sheet ID to the installed Safari app relies on Safari reading a generated manifest. If it does not, the installed app falls back to Drive lookup or a one-time paste.
 - The Drive lookup needs the Drive API enabled. Without it the private link or one-time paste is used.
 - Spending is category totals. Merchant-level history exists only for Zolve Activity.

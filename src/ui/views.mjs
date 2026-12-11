@@ -25,7 +25,15 @@ function billRow(d, f) {
   </li>`;
 }
 
-function insightItem(i) {
+// What kind of payment this is, and by when, in words.
+function planKind(p) {
+  const kind = p.optional ? "Optional, not required" : p.priority <= 2 ? "Required" : p.priority === 3 && p.amount !== null ? "Not due yet" : "Needs checking";
+  const when = p.optional ? (p.payBy ? `before ${formatDate(p.payBy)}` : "before the statement closes") : p.payBy ? `by ${formatDate(p.payBy)}` : "no date recorded";
+  return esc(`${kind} · ${when}`);
+}
+
+function insightItem(i, compact = false) {
+  if (compact) return `<li class="insight ${i.tone}"><strong>${esc(i.title)}</strong><p class="do">${esc(i.action)}</p></li>`;
   return `<li class="insight ${i.tone}"><strong>${esc(i.title)}</strong><p>${esc(i.what)} ${esc(i.why)}</p><p class="do">${esc(i.action)}</p><span class="meta">${esc(i.account)}</span></li>`;
 }
 
@@ -101,7 +109,7 @@ export function home(ctx) {
     : empty("No credit cards listed", "Add cards to the Accounts tab with type Credit."),
     { cls: "area-credit", aside: '<a class="more" href="#/credit">Plan payments</a>' });
 
-  const insightPanel = panel("Insights", tips.length ? `<ul class="insights">${tips.map(insightItem).join("")}</ul>` : empty("Nothing needs attention", "No rule flagged anything in the current data."), { cls: "area-insights" });
+  const insightPanel = panel("Insights", tips.length ? `<ul class="insights">${tips.map((t) => insightItem(t, true)).join("")}</ul>` : empty("Nothing needs attention", "No rule flagged anything in the current data."), { cls: "area-insights" });
 
   return `${summary}<div class="home-grid">${attention}${spending}${credit}${insightPanel}</div>`;
 }
@@ -228,12 +236,13 @@ export function credit(ctx) {
   const cardList = buildCards(model, today);
   const dl = buildDeadlines(model, today);
   const plan = paymentPlan(model, today, { masked: f.masked });
-  const tips = insights(model, today, { masked: f.masked }).filter((i) => i.tags.includes("credit") && !i.tags.includes("bills")).slice(0, 3);
+  const tips = insights(model, today, { masked: f.masked }).filter((i) => i.tags.includes("credit") && !i.tags.includes("bills") && !i.tags.includes("planner")).slice(0, 3);
   const score = setting(model, "Credit score");
   const hasScore = /^\d{3}$/.test(score.trim());
 
-  const payNext = panel("What should I pay next?", plan.length ? `<ol class="plan">${plan.map((p) => `<li class="${p.tone}">
-      <div class="plan-head"><strong>${esc(p.title)}</strong><span class="num">${p.amount === null ? "Check statement" : f.money(p.amount)}<span class="meta block">${esc(p.amount === null ? "Amount not confirmed" : p.amountLabel)}</span></span></div>
+  const payNext = panel("What should I pay next?", plan.length ? `<ol class="plan">${plan.map((p, i) => `<li class="${p.tone}">
+      <span class="meta">${planKind(p)}</span>
+      <div class="plan-head"><strong>${i + 1}. ${esc(p.title)}</strong><span class="num">${p.amount === null ? "Check statement" : f.money(p.amount)}<span class="meta block">${esc(p.amount === null ? "Amount not confirmed" : p.amountLabel)}</span></span></div>
       <p>${esc(p.why)}</p><p class="do">${esc(p.action)}</p></li>`).join("")}</ol>
       <p class="hint">MoneySpace never makes a payment. You pay in the issuer's app.</p>`
     : empty("Nothing to pay right now", "No open due dates or high balances are recorded."));
@@ -270,7 +279,7 @@ export function credit(ctx) {
     ? `<p class="lede"><strong class="figure-md num">${f.masked ? "•••" : esc(score.trim())}</strong></p><p class="hint">${esc([setting(model, "Credit score source"), setting(model, "Credit score model"), setting(model, "Credit score date")].filter(Boolean).join(" · ") || "Source, model and report date are not recorded.")}</p>`
     : empty("Score not available", `${score ? `Your sheet says: ${score}. ` : ""}MoneySpace shows a score only when a verified one is in your sheet. It never estimates or projects one.`));
 
-  const tipsPanel = panel("Tips for your accounts", tips.length ? `<ul class="insights">${tips.map(insightItem).join("")}</ul>` : empty("No tips right now", "Nothing in the current data calls for one."));
+  const tipsPanel = panel("Tips for your accounts", tips.length ? `<ul class="insights">${tips.map((t) => insightItem(t)).join("")}</ul>` : empty("No tips right now", "Nothing in the current data calls for one."));
 
   const terms = `<details class="terms"><summary>What these terms mean</summary><dl>
     <div><dt>Payment due date</dt><dd>The last day to pay at least the minimum without a late mark.</dd></div>
@@ -350,7 +359,8 @@ export function signIn({ busy, error, candidates, needLink, standalone }) {
       ${chooser}${link}
       ${chooser ? "" : `<button type="button" class="btn primary wide" data-action="signin"${busy ? " disabled" : ""}>${busy ? "Waiting for Google" : "Continue with Google"}</button>`}
       <button type="button" class="btn quiet wide" data-action="sample">View with sample data</button>
-      <p class="hint">Read-only access to Google Sheets. ${standalone ? "Sign-in opens Google and then returns here." : "No bank passwords are involved."}</p>
+      ${standalone ? '<button type="button" class="btn quiet wide" data-action="signin-redirect">Google window not working? Use full-page sign-in</button>' : ""}
+      <p class="hint">Read-only access to Google Sheets. No bank passwords are involved.</p>
     </div>
   </section>`;
 }

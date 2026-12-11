@@ -41,6 +41,15 @@ Run in headless Chrome and in the app's browser pane against the local server.
 | Browser storage holds only the sheet ID and preferences, never a token | Pass |
 | Private link fragment is removed from the address bar | Pass |
 
+## Production and update checks
+
+| Check | Result |
+| --- | --- |
+| Live site in Chrome: service worker active, 21 public files cached, nothing from Google cached | Pass |
+| Manifest start URL and scope resolve under the GitHub Pages path, all icons return 200 | Pass |
+| New release behind an installed service worker (simulated locally) | Pass: new code on first open, old cache deleted |
+| Offline open after install | Pass: app shell opens, no financial data available offline |
+
 ## Bugs found and fixed during QA
 
 1. Insight and payment-plan text showed amounts while Hide amounts was on.

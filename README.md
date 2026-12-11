@@ -36,7 +36,7 @@ When a sheet ID is already known the app asks only for `spreadsheets.readonly`.
 
 - OAuth client type: Web application. No client secret is used.
 - Authorized JavaScript origin: `https://rashijain0212.github.io`
-- Authorized redirect URI: `https://rashijain0212.github.io/manage_expenses/` (needed for sign-in inside the installed home-screen app, which uses a full-page redirect because pop-ups cannot report back there).
+- Authorized redirect URI: not needed for the normal sign-in, which uses Google's popup token flow on every device. The installed app offers a full-page sign-in as a fallback if the Google window cannot report back. Only that fallback needs `https://rashijain0212.github.io/manage_expenses/` added as a redirect URI, so add it only if a device test shows the popup failing.
 - APIs: Google Sheets API. Google Drive API only if automatic lookup is wanted.
 - Consent screen: External, Testing, with the owner's Google account as a test user. Google shows an "unverified app" notice in this mode. That is expected for a personal app and avoids Google's verification process.
 
@@ -83,7 +83,7 @@ node tools/shots.mjs "http://127.0.0.1:8765/?sample=1" /tmp/moneyspace-shots
 
 This drives headless Chrome across every page at seven widths, saves screenshots outside the repository, and fails on console errors or horizontal overflow. Use it with sample data only.
 
-When a file under `src/` is added or renamed, update the list in `sw.js` and bump its cache name.
+When a file under `src/` is added or renamed, update the list in `sw.js`. For every release, bump the cache name in `sw.js` and the `?v=` number in `index.html`. The service worker always asks the server first, so a new release appears on the next open and the cache is only an offline fallback.
 
 ## Design
 

@@ -2,9 +2,9 @@
 // opens quickly and can show its own offline message. It never touches Google
 // requests, so no token, API response or financial data is ever cached.
 
-const CACHE = "moneyspace-shell-v6";
+const CACHE = "moneyspace-shell-v7";
 const SHELL = [
-  "./", "./index.html", "./styles.css?v=6", "./app.mjs?v=6", "./manifest.webmanifest",
+  "./", "./index.html", "./styles.css?v=7", "./app.mjs?v=7", "./manifest.webmanifest",
   "./src/auth.mjs", "./src/calc.mjs", "./src/dates.mjs", "./src/importer.mjs", "./src/money.mjs",
   "./src/planner.mjs", "./src/refresh.mjs", "./src/sample.mjs", "./src/schema.mjs", "./src/sheets.mjs",
   "./src/ui/html.mjs", "./src/ui/views.mjs",
@@ -27,7 +27,9 @@ self.addEventListener("fetch", (event) => {
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const fresh = await fetch(request);
+      // Always revalidate with the server, so a new release is picked up on the
+      // next open. The cache is only an offline fallback.
+      const fresh = await fetch(request, { cache: "no-cache" });
       if (fresh.ok && SHELL.some((path) => new URL(path, self.registration.scope).href === request.url)) cache.put(request, fresh.clone());
       return fresh;
     } catch {

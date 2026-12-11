@@ -140,7 +140,7 @@ export function insights(model, today, { masked = false } = {}) {
   }
 
   for (const card of cardList.filter((c) => c.utilization !== null && c.utilization > HIGH_UTILIZATION)) {
-    add(3, "warn", ["credit"], {
+    add(3, "warn", ["credit", "planner"], {
       title: `${card.name} utilization is ${pct(card.utilization)}`,
       what: `The recorded balance is ${money(card.balance)} of a ${money(card.limit)} limit.`,
       why: "High reported utilization can weigh on a score. This is the current balance, which may differ from what the bureaus see.",

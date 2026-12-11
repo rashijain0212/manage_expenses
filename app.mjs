@@ -146,7 +146,6 @@ function useSheet(id) {
 async function signIn() {
   if (state.session && !state.expired && !isExpired(state.session) && state.sheetId) { state.mode = "live"; state.authProblem = null; state.busy = true; render(); await refresher.run(); schedule(); return; }
   const lookup = !state.sheetId;
-  if (standalone) { signInWithRedirect({ lookup }); return; }
   state.busy = true; state.authProblem = null; render();
   try {
     await startLive(await signInWithPopup({ lookup, prompt: state.expired ? "" : "select_account" }));
@@ -267,6 +266,8 @@ function route() {
 
 const actions = {
   signin: signIn,
+  // Fallback for installed apps where the Google window cannot report back.
+  "signin-redirect": () => signInWithRedirect({ lookup: !state.sheetId }),
   sample: startSample,
   signout: () => signOut(),
   forget: () => signOut({ forget: true }),
@@ -368,7 +369,11 @@ function boot() {
   state.sheetId = parseSheetId(store.get(KEY_SHEET)) ?? "";
   offerInstallLink();
 
-  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("./sw.js").catch(() => {});
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => {
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
 
   let redirected = null;
   try { redirected = consumeRedirect(); } catch (error) { state.authProblem = explain(error); }
