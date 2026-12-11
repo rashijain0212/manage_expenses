@@ -66,6 +66,10 @@ const WALLET = /\b(apple pay|google pay|samsung pay|paypal|mobile wallet)\b/i;
 // not a rate of its own, so it is never ranked or added to another rate.
 export const isMultiplier = (rule) => /cash ?back match|\bmatch(es|ed|ing)?\b.*cash ?back|\bmultiplier\b/i.test(`${rule.category} ${rule.unit ?? ""}`);
 
+// A cashback match is a promise about the future. It counts only when the
+// sheet says it is verified: a blank status is unknown, not confirmed.
+const matchConfirmed = (rule) => rule.verified === true || (rule.verified !== false && /\b(verified|confirmed)\b/i.test(rule.status ?? "") && isConfirmed(rule));
+
 // The sheet says the rule's cap is used up: it no longer applies.
 export const isExhausted = (rule) => rule.capRemaining === 0 || /cap (is |was )?(reached|exhausted|used|met)|exhausted|fully used|maxed out/i.test(`${rule.status}`);
 // A note counts only when it says the rate needs the wallet, not when it
@@ -239,7 +243,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     // The cashback match is a separate offer with its own conditions. It
     // counts towards the ranking only when every one of them is met.
     const matchRule = active.find((r) => isMultiplier(r) && r.card === card) ?? null;
-    const matchOpen = matchRule ? [!isConfirmed(matchRule) ? "the match is not confirmed" : "", needsActivation(matchRule) ? "the match needs activation" : "", (matchRule.cap || matchRule.capGroup) && !capKnown(matchRule) ? "how much of the match cap is used is not recorded" : ""].filter(Boolean) : [];
+    const matchOpen = matchRule ? [!matchConfirmed(matchRule) ? "the match is not confirmed" : "", needsActivation(matchRule) ? "the match needs activation" : "", (matchRule.cap || matchRule.capGroup) && !capKnown(matchRule) ? "how much of the match cap is used is not recorded" : ""].filter(Boolean) : [];
     const build = (rule, how = pay) => {
       const conditions = ruleConditions(rule, { masked, method: how });
       // A store matched only through its usual category may not code that way.

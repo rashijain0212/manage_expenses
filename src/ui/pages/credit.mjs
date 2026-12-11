@@ -235,8 +235,8 @@ export function credit(ctx) {
         <h3>Credit health</h3>
         ${c.utilization === null ? `<p class="hint">Needs both a balance and a limit to work out how much of the limit is in use.</p>` : `
           <p class="hint">${f.percent(c.utilization)} of the limit is in use. ${need === 0 ? "That is at or below 30%." : `Paying <strong class="num">${f.money(need)}</strong> before the statement closes would bring it to 30%. This is optional, and no change in a credit score is promised.`}</p>
-          <div class="calc-row"><label class="field inline"><span>Try a payment of</span><input type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" id="calc-${i}" data-input="calc" data-balance="${c.balance}" data-limit="${c.limit}" data-out="calc-out-${i}"></label>
-            <output id="calc-out-${i}" for="calc-${i}" class="num" aria-live="polite"></output></div>`}
+          ${f.masked ? "" : `<div class="calc-row"><label class="field inline"><span>Try a payment of</span><input type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" id="calc-${i}" data-input="calc" data-balance="${c.balance}" data-limit="${c.limit}" data-out="calc-out-${i}"></label>
+            <output id="calc-out-${i}" for="calc-${i}" class="num" aria-live="polite"></output></div>`}`}
         ${tips.map((t) => `<p class="hint"><strong>${esc(t.title)}.</strong> ${esc(t.action)}</p>`).join("")}
         ${c.missing.length ? `<p class="hint warn-text">Still to confirm: ${esc(c.missing.join(", "))}.</p>` : ""}
       </details>

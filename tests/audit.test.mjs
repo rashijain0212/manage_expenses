@@ -177,3 +177,79 @@ test("hiding amounts also hides free text from the sheet that may hold figures",
   assert.ok(page("accounts", false).includes("$4,321 limit confirmed"));
   for (const name of ["home", "spending", "accounts", "credit", "vault", "settings"]) assert.ok(!/\$\d/.test(page(name, true).replace(/<[^>]+>/g, " ")), name);
 });
+
+// ---- Final stabilization: coverage, rates, match, timeout ---------------------
+
+const led = (date, amount, o = {}) => ({ date, amount, status: "included", type: "purchase", category: "Shopping", account: "Red Card", accountId: "RED-1", ...o });
+const sumRow = (month, amount, accountId = "RED-1", category = "Shopping") => ({ month, category, amount, source: "x", accountId });
+const monthTotal = (merged, month) => merged.spending.filter((r) => r.month === month).reduce((t, r) => t + r.amount, 0);
+
+test("a refund that takes the ledger below an older summary is believed", () => {
+  // $1,000.00 bought, $100.00 refunded later: $900.00. The summary still
+  // says $1,000.00 and is larger, which proves nothing.
+  const merged = mergeSpending([sumRow("2026-12", 100000)], [led("2026-12-03", 100000), led("2026-12-20", 10000, { type: "refund" })]);
+  assert.equal(monthTotal(merged, "2026-12"), 90000);
+  assert.equal(merged.basis.get("2026-12").basis, "ledger");
+  // The same holds when the ledger is simply lower: $600.00, not $1,000.00.
+  assert.equal(monthTotal(mergeSpending([sumRow("2026-12", 100000)], [led("2026-12-03", 60000)]), "2026-12"), 60000);
+});
+
+test("each account's summary is used only outside the months its transactions cover", () => {
+  const ledger = [led("2026-10-05", 5000), led("2026-12-05", 9000)];
+  const summary = [sumRow("2026-09", 7000), sumRow("2026-11", 20000), sumRow("2027-01", 3000), sumRow("2026-12", 150000, "CHK-1", "Housing"), sumRow("2026-12", 30000, "BLU-1")];
+  const merged = mergeSpending(summary, ledger);
+  // September and January are outside the card's October-December span.
+  assert.equal(monthTotal(merged, "2026-09"), 7000);
+  assert.equal(monthTotal(merged, "2027-01"), 3000);
+  // November is inside it and the ledger shows nothing: $0.00, and flagged.
+  assert.equal(monthTotal(merged, "2026-11"), 0);
+  assert.equal(merged.basis.get("2026-11").conflict, 20000);
+  // December: the card's $90.00 from the ledger, plus two accounts that
+  // have no transactions at all: $1,500.00 and $300.00. $1,890.00.
+  assert.equal(monthTotal(merged, "2026-12"), 189000);
+  assert.equal(merged.basis.get("2026-12").kept, 180000);
+});
+
+test("a combined summary with no account is used only where there are no transactions", () => {
+  const merged = mergeSpending([sumRow("2026-08", 40000, ""), sumRow("2026-12", 40000, "")], [led("2026-12-05", 9000)]);
+  assert.equal(monthTotal(merged, "2026-08"), 40000);
+  // December has transactions: $90.00. The $400.00 is reported, not added.
+  assert.equal(monthTotal(merged, "2026-12"), 9000);
+  assert.equal(merged.basis.get("2026-12").unallocated, 40000);
+  const v = values({ transactions: [LEDGER_HEADER, tx(bought({ "Amount USD": 90, "Transaction ID": "A" }))], spending: [["Month", "Category", "Net USD", "Source"], ["2026-12", "Shopping", 400, "Several cards"]] });
+  assert.ok(decode(v).warnings.some((w) => /Spending tab, 2026-12: a combined figure with no Account ID/.test(w)));
+});
+
+test("a reward rate under 1 is read as written, and a percent-formatted cell as a percentage", () => {
+  const m = cards(blue({ "Benefit / category": "Other purchases", Rate: 0.5, Unit: "Cashback %", "Applies to": "Everyday" }), { Card: "Red Card", "Benefit / category": "Other purchases", Rate: 0.05, Unit: "%", Status: "Verified", "Applies to": "Everyday" }, { Card: "Grey Card", "Benefit / category": "Other purchases", Rate: 0.75, Unit: "", Status: "Verified", "Applies to": "Everyday" });
+  const rate = (card) => m.benefits.find((r) => r.card === card).rate;
+  assert.deepEqual([rate("Blue Card"), rate("Red Card"), rate("Grey Card")], [0.5, 5, 0.75]);
+  // $200.00 at 0.5% is $1.00, not $100.00.
+  assert.equal(pick(m, "Everything else", 20000).options.find((o) => o.card === "Blue Card").reward, "$1.00");
+  assert.ok(m.warnings.some((w) => /the rate 0.75 is read as 0.75%/.test(w)));
+});
+
+test("a cashback match with a blank status is unknown and never decides the ranking", () => {
+  const rules = (status) => cards(blue({ "Benefit / category": "Other purchases", Rate: 1, "Applies to": "Everyday" }), { Card: "Blue Card", "Benefit / category": "Cashback Match", Rate: 2, Unit: "x", Status: status }, { Card: "Red Card", "Benefit / category": "Other purchases", Rate: 1.5, Unit: "%", Status: "Verified", "Applies to": "Everyday" });
+  // 1% doubled later is 2%, but only if the match is real. Unknown: 1.5% wins.
+  assert.equal(pick(rules(""), "Everything else", 10000).best.card, "Red Card");
+  assert.equal(pick(rules("Verified"), "Everything else", 10000).best.card, "Blue Card");
+});
+
+test("a status column with every cell blank still holds every row for review", () => {
+  const m = ledgerModel([bought({ "Amount USD": 50, "Transaction ID": "A", "Spending status": "" }), bought({ "Amount USD": 20, "Transaction ID": "B", "Spending status": "" })]);
+  assert.equal(december(m), 0);
+  assert.equal(m.transactions.filter((r) => r.status === "review").length, 2);
+});
+
+test("a request that never answers is given up on", async () => {
+  const { readSheet } = await import("../src/sheets.mjs");
+  const never = (url, { signal }) => new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+  await assert.rejects(readSheet("token", "sheet", never, 20), (error) => error.code === "network" && /did not answer in time/.test(error.message));
+});
+
+test("with amounts hidden the page holds no balance or limit in its markup", () => {
+  const page = (masked) => views.credit({ model: model(), today: TODAY, f: formatters(masked, "USD"), ui: { month: "2026-12" }, mode: "live", checkedAt: 0, standalone: false });
+  assert.ok(page(false).includes("data-balance"));
+  assert.ok(!page(true).includes("data-balance") && !page(true).includes("data-limit"));
+});

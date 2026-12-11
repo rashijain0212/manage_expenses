@@ -75,7 +75,7 @@ function table(tab, values, warnings) {
     if (iso === null) warnings.push(`${tab.name} row ${row.line}: "${column}" is not a readable date.`);
     return iso;
   };
-  return { rows, money, date };
+  return { rows, money, date, has: (pattern) => header.some((h) => pattern.test(h)) };
 }
 
 export function accountType(raw) {
@@ -234,7 +234,9 @@ function readActivity(tabDef, values, warnings, account = "") {
   const t = table(tabDef, values, warnings);
   if (!t) return null;
   const list = [];
-  const statusColumn = t.rows.some((row) => row.find(/spending status/) !== undefined && row.find(/spending status/) !== null && text(row.find(/spending status/)) !== "");
+  // The column's header decides, so a tab whose status cells are all blank
+  // is still held for review instead of being counted by type.
+  const statusColumn = t.has(/spending status/);
   let unclear = 0, unreadable = 0;
   for (const row of t.rows) {
     const amount = t.money(row, "amount usd");
@@ -399,6 +401,10 @@ export function decode(byKey) {
   const merged = mergeSpending(model.summary, model.hasLedger ? model.transactions : []);
   model.spending = merged.spending;
   model.spendingBasis = merged.basis;
+  for (const [month, b] of merged.basis) {
+    if (b.conflict) warnings.push(`Spending tab, ${month}: a summary names an account whose transactions show no spending that month. The transactions are used; check which is right.`);
+    if (b.basis === "ledger" && b.unallocated && b.summary !== null && b.ledger + b.kept !== b.summary) warnings.push(`Spending tab, ${month}: a combined figure with no Account ID cannot be matched to the transactions, so it is not added to them. The month's total comes from the transactions${b.kept ? " and the summaries that name an account" : ""}.`);
+  }
 
   t = table(TABS[6], byKey.benefits, warnings);
   if (t) {
@@ -412,7 +418,10 @@ export function decode(byKey) {
       if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`Card Benefits row ${row.line}: rate is not a number, shown as not recorded.`); }
       if (rate !== null && /^\s*[-−(]/.test(String(rawRate))) { rate = null; warnings.push(`Card Benefits row ${row.line}: a reward rate cannot be negative, so this rule is not used.`); }
       // A cell formatted as a percentage arrives as a fraction (0.05 for 5%).
-      if (rate !== null && typeof rawRate === "number" && rate > 0 && rate < 1 && !/point|mile|x|×/i.test(unit)) rate = Math.round(rate * 10000) / 100;
+      // Under 0.2 it can only be a fraction (5% to 19%): no card pays 0.05%.
+      // From 0.2 up it is a rate as written, so 0.5 is 0.5%, never 50%.
+      if (rate !== null && typeof rawRate === "number" && rate > 0 && rate < 0.2 && !/point|mile|x|×/i.test(unit)) rate = Math.round(rate * 10000) / 100;
+      else if (rate !== null && typeof rawRate === "number" && rate >= 0.2 && rate < 1 && !/point|mile|x|×/i.test(unit) && !/%/.test(unit)) warnings.push(`Card Benefits row ${row.line}: the rate ${rate} is read as ${rate}%. Put % in the Unit column to confirm it.`);
       if (rate !== null && !/point|mile|x|×/i.test(unit) && rate > 100) { rate = null; warnings.push(`Card Benefits row ${row.line}: a cash-back rate above 100% is not possible, so this rule is not used.`); }
       const endRaw = text(row.find(/^end|duration|expir/));
       const end = endRaw ? parseDate(row.find(/^end|duration|expir/)) : null;

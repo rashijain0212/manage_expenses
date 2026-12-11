@@ -144,7 +144,7 @@ export function spending(ctx) {
     ? `${cmp.delta === 0 ? "Same as" : `${f.money(Math.abs(cmp.delta))} ${cmp.delta > 0 ? "more" : "less"} than`} ${formatMonth(cmp.previous)} (${f.money(cmp.priorTotal)})`
     : `${esc(cmp.reason)}${cmp.priorTotal !== undefined ? ` ${formatMonth(cmp.previous)}${cmp.priorLimited ? `, ${esc(cmp.priorLimited)} card only` : ""}: ${f.money(cmp.priorTotal)}.` : ""}`;
   // Where this month's figure comes from, in one line.
-  const basisText = !basis ? "" : basis.basis === "ledger" ? `Added up from ${plural(basis.count, "transaction")}, net of refunds` : basis.ledger === null ? "From the monthly summary. No individual transactions are recorded for this month" : `From the monthly summary. Transactions cover ${f.money(basis.ledger)} of it; the rest has no merchant detail`;
+  const basisText = !basis ? "" : basis.basis === "ledger" ? `Added up from ${plural(basis.count, "transaction")}, net of refunds${basis.kept ? `, plus ${f.money(basis.kept)} from the monthly summary for accounts with no transactions here` : ""}` : basis.ledger === null ? "From the monthly summary. No individual transactions are recorded for this month" : `From the monthly summary. Transactions cover ${f.money(basis.ledger)} of it; the rest has no merchant detail`;
 
   const stat = (key, label, cents) => `<div class="stat tint-${key}"><dt>${label}</dt><dd class="num">${f.money(cents)}</dd></div>`;
   const head = `<section class="panel summary hero spend-summary" aria-label="Month totals">

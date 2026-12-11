@@ -94,6 +94,7 @@ const refresher = createRefresher({
   },
 });
 
+let lastTools = null;
 function endSession() {
   clearTimeout(timer); clearTimeout(expiryTimer); clearTimeout(idleTimer);
   refresher.reset();
@@ -101,6 +102,10 @@ function endSession() {
   Object.assign(state.ui, { tx: {}, importDraft: null, cardQuery: "", cardAmount: "" });
   Object.assign(state, { mode: "out", session: null, model: null, checkedAt: null, busy: false, expired: false, loadProblem: null, candidates: null, needLink: false, importRows: null });
   lastError = null;
+  // Nothing from the session that ended stays in the page, hidden or not.
+  for (const id of ["page-title", "freshness", "banner", "page-tools", "view"]) { const el = $(id); if (el) el.textContent = ""; }
+  lastTools = null;
+  document.title = "MoneySpace";
 }
 
 function schedule() {
@@ -248,7 +253,6 @@ function freshnessLine() {
 }
 
 // Header, navigation and banners. Cheap, so it also runs on unchanged refreshes.
-let lastTools = null;
 function renderChrome() {
   const signedIn = (state.mode === "live" || state.mode === "sample");
   $("app").dataset.signedIn = String(signedIn);
@@ -493,7 +497,14 @@ function offerInstallLink() {
 function boot() {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const linked = parseSheetId(fragment.get("sheet") ?? "");
-  if (linked) { store.set(KEY_SHEET, linked); history.replaceState(null, "", location.pathname + location.search); }
+  if (linked) {
+    // A link may set the sheet the first time. It never replaces a sheet
+    // already chosen on this device without being asked: a crafted link
+    // could otherwise show someone else's figures as the user's own.
+    const current = parseSheetId(store.get(KEY_SHEET)) ?? "";
+    if (!current || current === linked || window.confirm("This link points MoneySpace at a different spreadsheet from the one saved on this device.\n\nSwitch to the spreadsheet in the link? Choose Cancel to keep your current one.")) store.set(KEY_SHEET, linked);
+    history.replaceState(null, "", location.pathname + location.search);
+  }
   state.sheetId = parseSheetId(store.get(KEY_SHEET)) ?? "";
   offerInstallLink();
 

@@ -40,15 +40,25 @@ async function failure(response) {
   return error;
 }
 
-async function get(url, token, fetchImpl) {
-  let response;
+// A request that never answers is given up on, so a refresh cannot hang.
+export const REQUEST_TIMEOUT = 20_000;
+
+async function get(url, token, fetchImpl, timeout = REQUEST_TIMEOUT) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
+  const slow = () => new SheetsError("network", "Google Sheets did not answer in time. MoneySpace will try again.");
   try {
-    response = await fetchImpl(url, { headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit" });
-  } catch {
-    throw new SheetsError("network", MESSAGES.network);
+    let response;
+    try {
+      response = await fetchImpl(url, { headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit", signal: controller?.signal });
+    } catch {
+      throw controller?.signal.aborted ? slow() : new SheetsError("network", MESSAGES.network);
+    }
+    if (!response.ok) throw await failure(response);
+    try { return await response.json(); } catch { throw controller?.signal.aborted ? slow() : new SheetsError("bad_response", MESSAGES.bad_response); }
+  } finally {
+    clearTimeout(timer);
   }
-  if (!response.ok) throw await failure(response);
-  try { return await response.json(); } catch { throw new SheetsError("bad_response", MESSAGES.bad_response); }
 }
 
 function batchUrl(sheetId, tabs) {
@@ -63,13 +73,13 @@ function batchUrl(sheetId, tabs) {
 // out and the read retried, so older sheets keep working.
 const absent = new Set();
 
-export async function readSheet(token, sheetId, fetchImpl = fetch) {
+export async function readSheet(token, sheetId, fetchImpl = fetch, timeout = REQUEST_TIMEOUT) {
   // India tabs found missing are not asked for again until the page reloads.
   let tabs = TABS.filter((t) => (REGIONS.india || !t.inr) && !absent.has(`${sheetId}|${t.key}`)), data;
   // The API names one unreadable range per error, so drop one optional tab
   // at a time until the read succeeds or a required tab is the problem.
   for (;;) {
-    try { data = await get(batchUrl(sheetId, tabs), token, fetchImpl); break; }
+    try { data = await get(batchUrl(sheetId, tabs), token, fetchImpl, timeout); break; }
     catch (error) {
       const gone = error.code === "bad_range" ? tabs.find((t) => t.optional && (error.detail ?? "").includes(t.name)) : null;
       if (!gone) {

@@ -56,15 +56,32 @@ export function section(row) {
   return "transfers";
 }
 
-// One set of monthly spending rows from two sources. For a month the ledger
-// covers at least as much as the monthly summary (or that has no summary),
-// the ledger is the source. For a month where the summary records more than
-// the ledger holds, the summary stays the source, because some accounts have
-// no transactions in the sheet for it. The two are never added together.
+// One set of monthly spending rows from two sources, chosen by coverage and
+// never by which figure is larger: a refund or a correction can rightly
+// make the ledger smaller than an older summary.
+//
+// - An account is covered by the ledger from the month of its first ledger
+//   row to the month of its last, whatever those rows are. Inside that span
+//   the ledger is the only source for it, even for a month with no rows.
+// - A summary row that names an account (Account ID) is used only for
+//   months outside that account's span.
+// - A summary row that names no account cannot be matched to anything. It
+//   is used only for a month the ledger does not touch at all; otherwise it
+//   is left out and reported, never added to transactions.
+// The two sources are never added together for the same account and month.
 export function mergeSpending(summary, transactions) {
   const basis = new Map();
-  const ledger = (transactions ?? []).filter((r) => r.status && isSpending(r) && r.date && r.amount !== null);
-  if (!ledger.length) return { spending: summary, basis };
+  const all = (transactions ?? []).filter((r) => r.status && r.date);
+  const ledger = all.filter((r) => isSpending(r) && r.amount !== null);
+  if (!all.length) return { spending: summary, basis };
+  const span = new Map(), touched = new Set();
+  const who = (r) => flat(r.accountId) || `name:${flat(r.account)}`;
+  for (const r of all) {
+    const month = r.date.slice(0, 7), s = span.get(who(r));
+    touched.add(month);
+    span.set(who(r), s ? { first: month < s.first ? month : s.first, last: month > s.last ? month : s.last } : { first: month, last: month });
+  }
+  const covered = (id, month) => { const s = span.get(flat(id)); return Boolean(s) && month >= s.first && month <= s.last; };
   const cells = new Map(), led = new Map(), sum = new Map(), count = new Map();
   for (const r of ledger) {
     const month = r.date.slice(0, 7), category = r.category || "Needs review", amount = signed(r);
@@ -77,20 +94,19 @@ export function mergeSpending(summary, transactions) {
   }
   for (const r of summary) sum.set(r.month, (sum.get(r.month) ?? 0) + r.amount);
   const spending = [];
-  for (const month of new Set([...led.keys(), ...sum.keys()])) {
-    const l = led.has(month) ? led.get(month) : null, s = sum.has(month) ? sum.get(month) : null;
-    const useLedger = l !== null && (s === null || l >= s);
-    basis.set(month, { basis: useLedger ? "ledger" : "summary", ledger: l, summary: s, count: count.get(month) ?? 0 });
-    if (useLedger) {
-      spending.push(...[...cells.values()].filter((c) => c.month === month));
-      // An account the ledger has no rows for that month keeps its summary
-      // figure. Only a stable Account ID proves it is a different account.
-      const inLedger = new Set((transactions ?? []).filter((r) => r.date?.slice(0, 7) === month && r.accountId).map((r) => flat(r.accountId)));
-      const kept = summary.filter((r) => r.month === month && r.accountId && !inLedger.has(flat(r.accountId)));
-      spending.push(...kept);
-      if (kept.length) basis.get(month).kept = kept.reduce((t, r) => t + r.amount, 0);
-    }
-    else spending.push(...summary.filter((r) => r.month === month));
+  const total = (list) => list.reduce((t, r) => t + r.amount, 0);
+  const ledgerHas = new Set(ledger.map((r) => `${r.date.slice(0, 7)}|${flat(r.accountId)}`));
+  for (const month of new Set([...touched, ...sum.keys()])) {
+    const rows = summary.filter((r) => r.month === month);
+    const named = rows.filter((r) => r.accountId), unnamed = rows.filter((r) => !r.accountId);
+    const kept = named.filter((r) => !covered(r.accountId, month));
+    // A named summary inside its account's span, for a month where that
+    // account has no spending in the ledger: the two disagree.
+    const conflict = named.filter((r) => covered(r.accountId, month) && r.amount !== 0 && !ledgerHas.has(`${month}|${flat(r.accountId)}`));
+    const fromSummary = touched.has(month) ? kept : [...kept, ...unnamed];
+    const whole = !touched.has(month) && kept.length === named.length;
+    basis.set(month, { basis: whole ? "summary" : "ledger", ledger: touched.has(month) ? led.get(month) ?? 0 : null, summary: sum.has(month) ? sum.get(month) : null, count: count.get(month) ?? 0, kept: whole ? 0 : total(fromSummary), unallocated: touched.has(month) ? total(unnamed) : 0, conflict: total(conflict) });
+    spending.push(...[...cells.values()].filter((c) => c.month === month), ...fromSummary);
   }
   return { spending, basis };
 }

@@ -207,9 +207,11 @@ test("the ledger and the monthly summaries make one figure per month, never a su
   const summary = [{ month: "2026-10", category: "Groceries", amount: 50000, source: "x" }, { month: "2026-11", category: "Groceries", amount: 20000, source: "x" }, { month: "2026-09", category: "Groceries", amount: 7000, source: "x" }];
   const { spending, basis } = mergeSpending(summary, [led("2026-10-03", 12000), led("2026-11-03", 20000), led("2026-11-09", 500), led("2026-12-01", 900), led("2026-12-02", 100, "review")]);
   const total = (month) => spending.filter((r) => r.month === month).reduce((s, r) => s + r.amount, 0);
-  // September: summary only. October: the summary records more than the
-  // transactions hold, so it stays. November and December: the ledger.
-  assert.deepEqual(["2026-09", "2026-10", "2026-11", "2026-12"].map((mo) => [basis.get(mo).basis, total(mo)]), [["summary", 7000], ["summary", 50000], ["ledger", 20500], ["ledger", 900]]);
+  // September: no transactions at all, so the summary. October to December:
+  // the ledger, whichever figure is larger. October's summary names no
+  // account, so it cannot be matched and is left out, never added.
+  assert.deepEqual(["2026-09", "2026-10", "2026-11", "2026-12"].map((mo) => [basis.get(mo).basis, total(mo)]), [["summary", 7000], ["ledger", 12000], ["ledger", 20500], ["ledger", 900]]);
+  assert.equal(basis.get("2026-10").unallocated, 50000);
   // Without a classified ledger nothing changes.
   assert.equal(mergeSpending(summary, []).spending, summary);
 });
