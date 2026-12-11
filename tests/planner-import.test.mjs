@@ -92,3 +92,66 @@ test("privacy mode leaves no amount or percentage in any view", async () => {
     assert.doesNotMatch(visible, /\d+\.\d%/, `${name} shows no computed percentage`);
   }
 });
+
+test("card guide picks by rate, skips expired and excluded rules, and weighs credit", async () => {
+  const { recommend, reminders, todayPicks, cardBenefits } = await import("../src/benefits.mjs");
+  const m = model();
+  assert.equal(m.benefits.find((b) => b.category.startsWith("Restaurants")).rate, 5, "a percent-formatted cell reads as 5%");
+  assert.equal(m.benefits.find((b) => b.card === "Red Card" && b.category === "Other purchases").rate, 1);
+
+  // Red has 5% on restaurants but sits at 40% utilization: listed, not picked.
+  const dining = recommend(m, TODAY, "restaurants");
+  assert.equal(dining.options[0].card, "Red Card");
+  assert.match(dining.options[0].cautions.join(" "), /above 30%/);
+  assert.equal(dining.best.card, "Blue Card", "the pick avoids the strained card");
+
+  // Groceries: Red's 5% starts next quarter, Blue's old 9% offer has ended.
+  const groceries = recommend(m, TODAY, "Groceries", 10000);
+  assert.equal(groceries.best.card, "Blue Card");
+  assert.equal(groceries.best.rate, 3);
+  assert.equal(groceries.best.reward, "$3.00");
+  assert.ok(!groceries.options.some((o) => o.rate === 9), "expired rule is never used");
+  assert.deepEqual(recommend(m, "2027-01-15", "Target").options.find((o) => o.card === "Red Card").rate, 1, "an excluded store falls back to the general rate");
+  assert.equal(recommend(m, "2027-01-15", "groceries").options.find((o) => o.card === "Red Card").rate, 5);
+
+  // Points are listed but never ranked against cash back or priced.
+  const hotels = recommend(m, TODAY, "hotels", 20000);
+  const grey = hotels.options.find((o) => o.card === "Grey Card");
+  assert.equal(grey.reward, "1,400 points");
+  assert.notEqual(hotels.best.card, "Grey Card");
+  assert.match(grey.conditions.join(" "), /Assumed/);
+
+  // More than the available credit: blocked.
+  assert.equal(recommend(m, TODAY, "restaurants", 70000).options.find((o) => o.card === "Red Card").blocked, true);
+
+  assert.ok(reminders(m, TODAY).some((r) => /ends Dec 31/.test(r.title)));
+  assert.ok(reminders(m, TODAY).some((r) => /starts Jan 1/.test(r.title)));
+  assert.ok(todayPicks(m, TODAY).length > 0);
+  assert.equal(cardBenefits(m, TODAY, m.accounts.find((a) => a.name === "Blue Card")).at(-1).state, "expired");
+  assert.equal(recommend(model({ benefits: [] }), TODAY, "gas").options.length, 0, "no tab, no advice");
+});
+
+test("offers sit with their account, goals never nag, progress is never guessed", async () => {
+  const { assignOffers, benefitActions, offerProgress, offerState } = await import("../src/benefits.mjs");
+  const m = model();
+  const { byAccount, unplaced } = assignOffers(m);
+  const names = (account) => (byAccount.get(m.accounts.find((a) => a.name === account)) ?? []).map((o) => o.offer);
+  assert.deepEqual(names("Savings"), ["Monthly savings"]);
+  assert.deepEqual(names("Blue Card"), ["Welcome bonus"]);
+  assert.equal(names("Checking").concat(names("Savings")).includes("Savings interest"), true, "an institution-level offer lands on a bank account");
+  assert.deepEqual(unplaced.map((o) => o.account), ["New Bank Checking"]);
+
+  const [interest, goal, bonus, used] = m.offers;
+  assert.equal(offerState(goal, TODAY), "goal");
+  assert.equal(offerState(used, TODAY), "closed");
+  assert.equal(offerState(bonus, TODAY), "open");
+  assert.equal(offerState(bonus, "2026-12-21"), "closed", "past its deadline");
+  assert.equal(offerProgress(bonus), 0.24);
+  assert.equal(offerProgress(interest), null, "no progress recorded means no bar");
+
+  const actions = benefitActions(m, TODAY);
+  assert.ok(actions.length <= 3);
+  assert.match(actions[0].title, /Blue Card: Welcome bonus/);
+  assert.match(actions[0].text, /by Dec 20/);
+  assert.ok(!actions.some((a) => /Monthly savings|Gift card/.test(a.title)), "goals and used offers are not actions");
+});

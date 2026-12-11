@@ -62,5 +62,22 @@ export function sampleValues(today) {
       [inMonth(6), "14:05", "Stillwater Massage", 80, "Health & Wellness", "Purchase", "Sample", ""],
       [inMonth(7), "11:30", "Corner Noodle House", 12.5, "Dining", "Refund", "Sample", ""],
     ],
+    offers: [
+      ["Account", "Offer / benefit", "Reward", "Requirement", "Deadline / renewal", "Progress", "Status", "Notes", "Source", "Recorded"],
+      ["Rainy Day Savings", "Savings interest", "4% a year, paid monthly", "", "", "", "Active", "Rate terms not yet verified", "", snapshot],
+      ["Rainy Day Savings", "Monthly savings habit", "", "Move $300 or more each month", "", "", "Personal goal", "", "", snapshot],
+      ["Maple Rewards Visa", "Welcome bonus", "$200 statement credit", "Spend $500 on purchases", addDays(today, 40), "$180 of $500", "In progress", "Progress counts verified purchases only", "", snapshot],
+      ["Harbor Checking", "New account bonus", "$300", "Qualifying deposits, exact terms to confirm", "", "", "Unconfirmed", "", "", snapshot],
+    ],
+    benefits: [
+      ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status", "Source URL", "Checked"],
+      ["Cedar Card", "Restaurants and entertainment", 5, "%", addDays(today, -40), addDays(today, 20), "$1,500 per quarter", "Activation required each quarter", "Verified", "", snapshot],
+      ["Cedar Card", "Other purchases", 1, "%", "", "", "", "", "Verified", "", snapshot],
+      ["Maple Rewards Visa", "Groceries (excluding warehouse clubs)", 3, "%", "", "", "", "", "Verified", "", snapshot],
+      ["Maple Rewards Visa", "Gas and local transit", 2, "%", "", "", "", "", "Verified", "", snapshot],
+      ["Maple Rewards Visa", "Other purchases", 1.5, "%", "", "", "", "", "Verified", "", snapshot],
+      ["Birch Card", "Hotels", 7, "x points", "", "", "", "Points, not cash back", "Assumed, confirm card variant", "", snapshot],
+      ["Birch Card", "Other purchases", 1, "%", "", "", "", "", "Tentative", "", snapshot],
+    ],
   };
 }

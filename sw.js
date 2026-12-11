@@ -2,10 +2,10 @@
 // opens quickly and can show its own offline message. It never touches Google
 // requests, so no token, API response or financial data is ever cached.
 
-const CACHE = "moneyspace-shell-v7";
+const CACHE = "moneyspace-shell-v9";
 const SHELL = [
-  "./", "./index.html", "./styles.css?v=7", "./app.mjs?v=7", "./manifest.webmanifest",
-  "./src/auth.mjs", "./src/calc.mjs", "./src/dates.mjs", "./src/importer.mjs", "./src/money.mjs",
+  "./", "./index.html", "./styles.css?v=9", "./app.mjs?v=9", "./manifest.webmanifest",
+  "./src/auth.mjs", "./src/calc.mjs", "./src/benefits.mjs", "./src/dates.mjs", "./src/importer.mjs", "./src/money.mjs",
   "./src/planner.mjs", "./src/refresh.mjs", "./src/sample.mjs", "./src/schema.mjs", "./src/sheets.mjs",
   "./src/ui/html.mjs", "./src/ui/views.mjs",
   "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png",

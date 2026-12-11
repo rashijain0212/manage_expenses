@@ -1,7 +1,7 @@
 """Draws the MoneySpace icon PNGs with no dependencies. Run: python3 tools/make-icons.py"""
 import math, struct, zlib, os
 
-GREEN, CREAM = (31, 90, 68), (247, 244, 238)
+GREEN, CREAM = (42, 24, 56), (255, 217, 102)
 # The mark: a ledger-line "M", drawn on a 512 grid.
 POINTS = [(150, 352), (150, 172), (256, 292), (362, 172), (362, 352)]
 STROKE = 46

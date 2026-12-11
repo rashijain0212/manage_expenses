@@ -59,19 +59,22 @@ function batchUrl(sheetId, tabs) {
   return url;
 }
 
-// Returns { byKey, fingerprint }. The optional Zolve Activity tab is retried
-// without when it does not exist, so older sheets keep working.
+// Returns { byKey, fingerprint }. An optional tab that does not exist is left
+// out and the read retried, so older sheets keep working.
 export async function readSheet(token, sheetId, fetchImpl = fetch) {
   let tabs = TABS, data;
-  try {
-    data = await get(batchUrl(sheetId, tabs), token, fetchImpl);
-  } catch (error) {
-    if (error.code !== "bad_range" || !/Zolve/i.test(error.detail ?? "")) {
-      if (error.code === "bad_range") throw new SheetsError("structure", `A required tab is missing from the spreadsheet. ${error.detail ?? ""}`.trim());
-      throw error;
+  // The API names one unreadable range per error, so drop one optional tab
+  // at a time until the read succeeds or a required tab is the problem.
+  for (;;) {
+    try { data = await get(batchUrl(sheetId, tabs), token, fetchImpl); break; }
+    catch (error) {
+      const gone = error.code === "bad_range" ? tabs.find((t) => t.optional && (error.detail ?? "").includes(t.name)) : null;
+      if (!gone) {
+        if (error.code === "bad_range") throw new SheetsError("structure", `A required tab is missing from the spreadsheet. ${error.detail ?? ""}`.trim());
+        throw error;
+      }
+      tabs = tabs.filter((t) => t !== gone);
     }
-    tabs = TABS.filter((t) => !t.optional);
-    data = await get(batchUrl(sheetId, tabs), token, fetchImpl);
   }
   if (!Array.isArray(data?.valueRanges) || data.valueRanges.length !== tabs.length) throw new SheetsError("bad_response", MESSAGES.bad_response);
   const byKey = {};

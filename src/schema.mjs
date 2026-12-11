@@ -16,6 +16,8 @@ export const TABS = [
   { key: "transfers", name: "Transfers", range: "Transfers!A1:Z2000", required: ["date", "description", "amount usd"] },
   { key: "settings", name: "Settings", range: "Settings!A1:B200", required: ["key", "value"] },
   { key: "zolve", name: "Zolve Activity", range: "'Zolve Activity'!A1:Z2000", required: ["date", "merchant", "amount usd"], optional: true },
+  { key: "benefits", name: "Card Benefits", range: "'Card Benefits'!A1:Z500", required: ["card", "rate"], optional: true },
+  { key: "offers", name: "Account Offers", range: "'Account Offers'!A1:Z500", required: ["account"], optional: true },
 ];
 
 const norm = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -35,7 +37,9 @@ function table(tab, values, warnings) {
   values.slice(1).forEach((cells, index) => {
     if (!Array.isArray(cells) || cells.every((c) => text(c) === "")) return;
     const get = (column) => { const i = header.indexOf(column); return i < 0 ? undefined : cells[i]; };
-    rows.push({ get, line: index + 2 });
+    // Looser lookup for headers like "Benefit / category" or "End / duration".
+    const find = (pattern) => { const i = header.findIndex((h) => pattern.test(h)); return i < 0 ? undefined : cells[i]; };
+    rows.push({ get, find, line: index + 2 });
   });
   const money = (row, column) => {
     const raw = row.get(column);
@@ -74,7 +78,7 @@ export function activityType(raw, cents) {
 // `byKey` maps a TABS key to its raw values array (header row first).
 export function decode(byKey) {
   const warnings = [];
-  const model = { accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, zolve: [], hasZolveTab: false, warnings };
+  const model = { accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings };
 
   let t = table(TABS[0], byKey.accounts, warnings);
   for (const row of t.rows) {
@@ -151,6 +155,53 @@ export function decode(byKey) {
         type: activityType(row.get("type"), amount),
         source: text(row.get("source")),
         coverage: text(row.get("coverage")),
+      });
+    }
+  }
+  t = table(TABS[6], byKey.benefits, warnings);
+  if (t) {
+    model.hasBenefitsTab = true;
+    for (const row of t.rows) {
+      const card = text(row.get("card"));
+      if (!card) continue;
+      const unit = text(row.get("unit"));
+      const rawRate = row.get("rate");
+      let rate = text(rawRate) === "" ? null : Number(String(rawRate).replace(/[^0-9.]/g, ""));
+      if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`Card Benefits row ${row.line}: rate is not a number, shown as not recorded.`); }
+      // A cell formatted as a percentage arrives as a fraction (0.05 for 5%).
+      if (rate !== null && typeof rawRate === "number" && rate > 0 && rate < 1 && !/point|mile|x|×/i.test(unit)) rate = Math.round(rate * 10000) / 100;
+      const endRaw = text(row.find(/^end|duration|expir/));
+      const end = endRaw ? parseDate(row.find(/^end|duration|expir/)) : null;
+      model.benefits.push({
+        card,
+        category: text(row.find(/benefit|category/)),
+        rate, unit,
+        start: text(row.get("start")) ? parseDate(row.get("start")) : null,
+        end, endText: end ? "" : endRaw,
+        cap: text(row.get("cap")),
+        notes: text(row.find(/condition|note/)),
+        status: text(row.get("status")),
+        source: text(row.find(/source/)),
+        checked: text(row.get("checked")),
+      });
+    }
+  }
+  t = table(TABS[7], byKey.offers, warnings);
+  if (t) {
+    for (const row of t.rows) {
+      const account = text(row.get("account"));
+      if (!account) continue;
+      const whenRaw = text(row.find(/deadline|renewal|expir/));
+      const deadline = whenRaw ? parseDate(row.find(/deadline|renewal|expir/)) : null;
+      model.offers.push({
+        account,
+        offer: text(row.find(/offer|benefit/)),
+        reward: text(row.get("reward")),
+        requirement: text(row.get("requirement")),
+        deadline, deadlineText: deadline ? "" : whenRaw,
+        progress: text(row.get("progress")),
+        status: text(row.get("status")),
+        notes: text(row.find(/note/)),
       });
     }
   }

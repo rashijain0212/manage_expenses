@@ -83,6 +83,8 @@ node tools/shots.mjs "http://127.0.0.1:8765/?sample=1" /tmp/moneyspace-shots
 
 This drives headless Chrome across every page at seven widths, saves screenshots outside the repository, and fails on console errors or horizontal overflow. Use it with sample data only.
 
+Two optional tabs add card and account benefits: `Card Benefits` (Card, Benefit / category, Rate, Unit, Start, End / duration, Cap, Conditions / notes, Status, Source URL, Checked) and `Account Offers` (Account, Offer / benefit, Reward, Requirement, Deadline / renewal, Progress, Status, Notes, Source, Recorded). No reward rate or offer is written in the code; a sheet without these tabs still loads.
+
 When a file under `src/` is added or renamed, update the list in `sw.js`. For every release, bump the cache name in `sw.js` and the `?v=` number in `index.html`. The service worker always asks the server first, so a new release appears on the next open and the cache is only an offline fallback.
 
 ## Design

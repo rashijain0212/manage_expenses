@@ -9,6 +9,7 @@ import { sampleValues } from "./src/sample.mjs";
 import { formatDate, todayISO } from "./src/dates.mjs";
 import { toCents } from "./src/money.mjs";
 import { freshness, utilizationAfter } from "./src/calc.mjs";
+import { setting } from "./src/schema.mjs";
 import { flagDuplicates, parseImport, summarize, toSheetRows } from "./src/importer.mjs";
 import { esc, formatters, icon } from "./src/ui/html.mjs";
 import * as views from "./src/ui/views.mjs";
@@ -31,7 +32,7 @@ const state = {
   mode: "out", session: null, sheetId: "", model: null, checkedAt: null, page: "home",
   masked: store.get(KEY_MASK) === "1", busy: false, expired: false,
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
-  ui: { month: null, target: 0.3 }, importRows: null,
+  ui: { month: null, cardQuery: "", cardAmount: "" }, importRows: null,
 };
 let timer = null, expiryTimer = null, lastError = null;
 
@@ -204,7 +205,7 @@ function freshnessLine() {
   if (!state.model) return state.busy ? "Reading your sheet" : "";
   const fresh = freshness(state.model, todayISO());
   const time = state.checkedAt ? new Date(state.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  return `Bank data as of ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · Sheet read ${time}` : ""}`;
+  return `Balances last updated ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · Sheet read ${time}` : ""}`;
 }
 
 // Header, navigation and banners. Cheap, so it also runs on unchanged refreshes.
@@ -213,7 +214,9 @@ function renderChrome() {
   $("app").dataset.signedIn = String(signedIn);
   if (!signedIn) return;
   document.title = `${PAGES[state.page]} · MoneySpace`;
-  $("page-title").textContent = PAGES[state.page];
+  // Home greets by name when the sheet's Settings tab has a "Name" row.
+  const owner = state.model ? setting(state.model, "Name", "First name") : "";
+  $("page-title").textContent = state.page === "home" ? (owner ? `Hello, ${owner}` : "Hello") : PAGES[state.page];
   $("freshness").textContent = freshnessLine();
   $("side-nav").innerHTML = navLinks(PAGES);
   $("tabbar").innerHTML = navLinks({ ...PAGES, credit: "Credit" });
@@ -266,6 +269,7 @@ function route() {
 
 const actions = {
   signin: signIn,
+  "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   // Fallback for installed apps where the Google window cannot report back.
   "signin-redirect": () => signInWithRedirect({ lookup: !state.sheetId }),
   sample: startSample,
@@ -273,12 +277,6 @@ const actions = {
   forget: () => signOut({ forget: true }),
   refresh: async () => { await refreshNow(true); schedule(); },
   hide: () => { state.masked = !state.masked; store.set(KEY_MASK, state.masked ? "1" : "0"); render(); },
-  target: (el) => {
-    state.ui.target = Number(el.dataset.value);
-    const section = $("planner");
-    if (section) section.outerHTML = views.plannerSection(context());
-    document.querySelector(`[data-action="target"][data-value="${el.dataset.value}"]`)?.focus();
-  },
   "choose-sheet": async (el) => { useSheet(el.dataset.id); state.busy = true; render(); await refresher.run(); schedule(); },
   "dismiss-hint": () => { store.set(KEY_HINT, "1"); renderChrome(); },
   "import-review": () => {
@@ -314,6 +312,13 @@ document.addEventListener("input", (event) => {
     if (payment === null || payment <= 0) out.textContent = "";
     else if (payment > balance) out.textContent = "That is more than the current balance.";
     else out.textContent = `Utilization after payment: ${formatters(state.masked).percent(utilizationAfter(balance, limit, payment)).replace(/&[^;]+;/g, "")}`;
+  }
+  if (el.dataset.input === "card-query" || el.dataset.input === "card-amount") {
+    state.ui[el.dataset.input === "card-query" ? "cardQuery" : "cardAmount"] = el.value;
+    const wasOpen = $("guide-more")?.open;
+    $("guide-result").innerHTML = views.cardGuideResult(context());
+    if (wasOpen && $("guide-more")) $("guide-more").open = true;
+    for (const chip of document.querySelectorAll('[data-action="card-pick"]')) chip.setAttribute("aria-pressed", String(chip.dataset.value.toLowerCase() === state.ui.cardQuery.trim().toLowerCase()));
   }
   if (el.dataset.input === "search") {
     const term = el.value.trim().toLowerCase();

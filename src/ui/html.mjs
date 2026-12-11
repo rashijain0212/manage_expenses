@@ -32,6 +32,41 @@ export function formatters(masked) {
   };
 }
 
+// One colour per spending category, the same on every page. Known names get
+// a fixed slot; anything else is spread over the palette by a stable hash.
+const CATEGORY_SLOTS = [[/rent|hous|mortgage/i, 0], [/grocer/i, 1], [/shop/i, 2], [/software|subscri|\bai\b/i, 3], [/dining|restaurant|food/i, 4], [/health|wellness|medical/i, 5], [/fee|uncategor|other/i, 6], [/travel|transport|transit/i, 7]];
+const hash = (text) => { let h = 0; for (const ch of String(text)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
+export const colorKey = (name) => { for (const [pattern, slot] of CATEGORY_SLOTS) if (pattern.test(name)) return `k${slot}`; return `k${hash(name) % 8}`; };
+
+// Up to two letters standing in for an institution logo.
+export const avatar = (name) => {
+  const words = String(name ?? "").trim().split(/\s+/).filter(Boolean);
+  const letters = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "?").slice(0, 2)).toUpperCase();
+  return `<span class="avatar k${hash(words[0] ?? "") % 8}" aria-hidden="true">${esc(letters)}</span>`;
+};
+
+// Donut drawn with SVG attributes only. items: [{ value, key }]. No arcs when masked.
+export function donut(items, masked) {
+  const total = items.reduce((sum, item) => sum + Math.max(0, item.value), 0);
+  let offset = 0;
+  const arcs = masked || total <= 0 ? "" : items.filter((item) => item.value > 0).map((item) => {
+    const share = (100 * item.value) / total;
+    const length = Math.max(share - 0.7, 0.35);
+    const arc = `<circle class="arc ${item.key}" r="15.915" cx="21" cy="21" fill="none" stroke-width="5.5" stroke-dasharray="${length.toFixed(2)} ${(100 - length).toFixed(2)}" stroke-dashoffset="${(25 - offset).toFixed(2)}"/>`;
+    offset += share;
+    return arc;
+  }).join("");
+  return `<svg class="donut-svg" viewBox="0 0 42 42" aria-hidden="true" focusable="false"><circle class="arc-track" r="15.915" cx="21" cy="21" fill="none" stroke-width="5.5"/>${arcs}</svg>`;
+}
+
+// Utilization ring. The colour comes from the card it sits on.
+export function ring(ratio, masked) {
+  const known = ratio !== null && Number.isFinite(ratio);
+  const pct = known ? Math.max(0, Math.min(1, ratio)) * 100 : 0;
+  const label = !known ? "?" : masked ? "••" : `${Math.round(ratio * 100)}%`;
+  return `<svg class="ring" viewBox="0 0 42 42" aria-hidden="true" focusable="false"><circle class="ring-track" r="15.915" cx="21" cy="21" fill="none" stroke-width="4"/>${known && !masked && pct > 0 ? `<circle class="ring-fill" r="15.915" cx="21" cy="21" fill="none" stroke-width="4" stroke-linecap="round" stroke-dasharray="${pct.toFixed(2)} ${(100 - pct).toFixed(2)}" stroke-dashoffset="25"/>` : ""}<text class="ring-text" x="21" y="23.6" text-anchor="middle">${label}</text></svg>`;
+}
+
 export const stub = (iso) => {
   if (!iso) return '<div class="stub stub-empty" aria-hidden="true"><span class="stub-m">No</span><span class="stub-d">date</span></div>';
   const [, m, d] = iso.split("-").map(Number);
