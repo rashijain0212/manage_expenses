@@ -128,7 +128,77 @@ test("recurring charges need the same store in two months at about the same pric
     ["", "2026-12-09", "Corner Grocer", 23, "Groceries", "Purchase", "Blue Card"],
     ["", "2026-12-10", "One Off", 300, "Shopping", "Purchase", "Blue Card"],
   ));
-  assert.deepEqual(recurring(m).map((r) => [r.name, r.typical, r.months, r.last]), [["Stream Tv", 1599, 3, "2026-12-04"]]);
+  assert.deepEqual(recurring(m).map((r) => [r.name, r.kind, r.typical, r.months, r.last]), [["Stream Tv", "possible", 1599, 3, "2026-12-04"]]);
+  // Two months of similar charges are not enough to call a pattern; the
+  // sheet filing a store under subscriptions is.
+  const two = model(tab(
+    ["", "2026-11-04", "Corner Cafe", 6, "Dining", "Purchase", "Blue Card"],
+    ["", "2026-12-04", "Corner Cafe", 6, "Dining", "Purchase", "Blue Card"],
+    ["", "2026-11-09", "Note App", 8, "Subscriptions", "Purchase", "Blue Card"],
+    ["", "2026-12-09", "Note App", 12, "Subscriptions", "Purchase", "Blue Card"],
+  ));
+  assert.deepEqual(recurring(two).map((r) => [r.name, r.kind]), [["Note App", "confirmed"]]);
+});
+
+test("fees marked Included count; detail above the summary is shown, not capped; months reconcile one by one", async () => {
+  const head = ["Date", "Description", "Amount USD", "Category", "Type", "Account", "Transaction ID", "Merchant", "Spending status"];
+  const m = model({ zolve: [["Date", "Merchant", "Amount USD"]], transactions: [head,
+      ["2026-12-02", "FOREIGN TXN FEE", 3.5, "Financial fees", "Fee", "Blue Card", "F1", "Foreign fee", "Included"],
+      ["2026-12-03", "INTEREST CHARGE", 12, "Financial fees", "Interest", "Blue Card", "F2", "Interest", "Included"],
+      ["2026-12-04", "INTEREST PAID TO YOU", -2, "Income", "Interest", "Checking", "F3", "Interest earned", "Excluded"],
+      ["2026-12-05", "Corner Grocer", 250, "Groceries", "Purchase", "Red Card", "F4", "Corner Grocer", "Included"],
+      ["2026-10-05", "Corner Grocer", 40, "Groceries", "Purchase", "Red Card", "F5", "Corner Grocer", "Included"],
+      ["2024-12-20", "Corner Grocer", 30, "Groceries", "Purchase", "Red Card", "F6", "Corner Grocer", "Included"]],
+    spending: [["Month", "Category", "Net USD", "Source"], ["2026-12", "Groceries", 200, "Red Card"], ["2026-12", "Financial fees", 15.5, "Blue Card"], ["2026-11", "Groceries", 90, "Red Card"]],
+    settings: [["Key", "Value"], ["Complete spending months", "2026-11"]] });
+  const a = analyze(m, { months: ["2026-10", "2026-11", "2026-12"] });
+  assert.deepEqual(a.categories.find((c) => c.category === "Financial fees").total, 1550);
+  assert.equal(a.total, 30550);
+  // Detail is larger than the summary: the ratio is above 1, never clipped.
+  assert.deepEqual([a.coverage.recorded, a.coverage.detailed], [30550, 30550]);
+  const dec = analyze(m, { months: ["2026-12"] }).coverage;
+  assert.deepEqual([dec.recorded, dec.detailed], [21550, 26550]);
+  assert.ok(dec.ratio > 1);
+  assert.deepEqual(dec.byCategory.map((r) => [r.key, r.recorded, r.detailed, r.difference]), [["Groceries", 20000, 25000, 5000], ["Financial fees", 1550, 1550, 0]]);
+  assert.deepEqual(dec.byAccount.map((r) => [r.key, r.difference]), [["Red Card", 5000], ["Blue Card", 0]]);
+  // By month: a summary with no transactions, and transactions with no
+  // summary, are each said so instead of being shown as zero.
+  assert.deepEqual(a.coverage.byMonth.map((r) => [r.key, r.recorded, r.detailed, r.difference]), [["2026-10", null, 4000, null], ["2026-11", 9000, null, null], ["2026-12", 21550, 26550, 5000]]);
+  assert.deepEqual([...a.present].sort(), ["2026-10", "2026-12"]);
+  assert.deepEqual(periodOf("2026-12", "y2024", ["2024-12", "2025-01", "2026-12"]), ["2024-12"]);
+
+  const views = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const ctx = (ui, masked = false) => ({ model: m, today: TODAY, f: formatters(masked, "USD"), ui: { month: "2026-12", ...ui }, mode: "live", checkedAt: 0, standalone: false });
+  const html = views.spending(ctx({}));
+  assert.match(html, /which is <strong class="num">\$50\.00<\/strong> more than/);
+  assert.match(html, /<option value="y2024">2024<\/option>/);
+  const range = views.spending(ctx({ tx: { period: "3" } }));
+  assert.match(range, /November 2026<\/span><span class="rank-bar"><\/span><span class="rank-sum"><span class="meta">No records/);
+  assert.match(range, /Average month<\/dt><dd class="num">Not shown/, "the one complete month has no transactions, so no average is made from partial ones");
+  assert.match(views.spending(ctx({ tx: { period: "y2024" } })), /\$30\.00/);
+});
+
+test("the Vault lists where details are kept and never the details", async () => {
+  const views = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const v = values();
+  v.accounts[0].push("Account number", "Vault item");
+  v.accounts[1].push("123456789012", "Alpha checking entry");
+  v.accounts[5].push("3782 822463 10005", "https://vault.example/item/abc");
+  v.accounts[6].push("", "javascript:alert(1)");
+  const m = decode(v);
+  const ctx = (masked) => ({ model: m, today: TODAY, f: formatters(masked, "USD"), ui: {}, mode: "live", checkedAt: 0, standalone: false });
+  const html = views.vault(ctx(false));
+  assert.match(html, /••••9012/);
+  assert.match(html, /••••0005/, "a 15-digit card number shows its last four only");
+  assert.doesNotMatch(html, /123456789012|3782|822463/);
+  assert.match(html, /Alpha checking entry/);
+  assert.match(html, /<a href="https:\/\/vault\.example\/item\/abc" target="_blank" rel="noopener noreferrer">Open the entry<\/a>/);
+  assert.doesNotMatch(html, /href="javascript/, "only https links become links");
+  assert.ok(m.warnings.some((w) => /full account number is in the sheet/.test(w)));
+  const hidden = views.vault(ctx(true));
+  assert.doesNotMatch(hidden, /••••\d|Alpha checking entry|vault\.example/);
 });
 
 test("the Spending page: one filter set, drill-down, coverage, privacy and country separation", async () => {

@@ -626,3 +626,43 @@ test("card engine: structured rule columns decide without reading the wording", 
   for (const type of ["Restaurants", "Entertainment", "Utilities"]) assert.deepEqual(pick(multi, type), ["Find Card", 5, false], type);
   assert.deepEqual(pick(multi, "Groceries"), ["Find Card", 1, false]);
 });
+
+test("card engine: caps are known only from a figure, prorated when crossed, and a card's lower confirmed rate is kept", async () => {
+  const { recommend } = await import("../src/benefits.mjs");
+  const head = ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status", "Rule ID", "Applies to", "Merchants", "Purchase types", "Payment method", "Activation", "Cap group", "Cap remaining", "Verified", "Cap type"];
+  const fruit = (left, notes = "") => [
+    ["Fruit Card", "Promo by card number", 2, "%", "", "2027-11-25", "$1,000", notes, "", "R3", "Everyday", "", "", "Card number", "", "promo", left, "Yes", "Extra cashback"],
+    ["Fruit Card", "Standard everything", 1, "%", "", "", "", "", "", "R4", "Everyday", "", "", "Any", "", "", "", "Yes", ""]];
+  const find = (left, activation = "Activated") => [
+    ["Find Card", "Quarter", 5, "%", "", "", "$1,500", "", "", "R5", "Purchase types", "", "Restaurants", "Any", activation, "", left, "Yes", "Spending"],
+    ["Find Card", "Base", 1, "%", "", "", "", "", "", "R6", "Everyday", "", "", "Any", "", "", "", "Yes", ""]];
+  const ask = (rows, q, amount = null) => recommend(model({ benefits: [head, ...rows] }), TODAY, q, amount, { method: "card" });
+
+  // Words about the cap are not a figure.
+  const words = ask(fruit("", "Shared $1,000 cap; remaining cap unknown, 0 used so far is not confirmed"), "Corner Shop");
+  assert.deepEqual([words.best.rate, words.best.conditional], [2, true]);
+  assert.deepEqual([words.sure.card, words.sure.rate, words.sure.conditional], ["Fruit Card", 1, false], "the same card's lower confirmed rate is offered");
+  assert.equal(ask(fruit(900), "Corner Shop").best.conditional, false);
+
+  // A cap on the extra cashback: $5.00 of bonus left at 1 point above the
+  // standard rate covers $500.00 of a $1,000.00 purchase.
+  const bonus = ask(fruit(5), "Corner Shop", 100000).best;
+  assert.equal(bonus.reward, "$15.00");
+  assert.equal(bonus.blended, 1.5);
+  assert.match(bonus.conditions.join(" | "), /Only \$500\.00 of this purchase earns 2% before the cap is reached\. The rest earns 1%/);
+  assert.equal(ask(fruit(5), "Corner Shop", 40000).best.reward, "$8.00", "a purchase inside the allowance earns the full rate");
+
+  // A cap on the spending: $100.00 of eligible purchases left.
+  const spend = ask(find(100), "Restaurants", 30000).best;
+  assert.equal(spend.reward, "$7.00");
+  assert.match(spend.conditions.join(" | "), /Only \$100\.00 of this purchase earns 5%/);
+
+  // A prorated card ranks by what it really pays.
+  const both = ask([...find(100), ["Flat Card", "Everything", 2, "%", "", "", "", "", "", "R9", "Everyday", "", "", "Any", "", "", "", "Yes", ""]], "Restaurants", 100000);
+  assert.deepEqual([both.best.card, both.best.reward], ["Flat Card", "$20.00"]);
+  assert.equal(both.options.find((o) => o.card === "Find Card").reward, "$14.00");
+
+  // Activation not confirmed: the quarter rate is conditional, the base is not.
+  const off = ask(find(100, "Required"), "Restaurants");
+  assert.deepEqual([off.best.rate, off.best.conditional, off.sure.rate], [5, true, 1]);
+});

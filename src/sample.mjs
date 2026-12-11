@@ -10,14 +10,14 @@ export function sampleValues(today) {
   const inMonth = (day) => `${month}-${String(Math.min(day, Number(today.slice(8)))).padStart(2, "0")}`;
   return {
     accounts: [
-      ["Account", "Institution", "Type", "Balance USD", "Credit limit USD", "Snapshot", "Source"],
-      ["Everyday Checking", "Northgate Bank", "Bank", 6240.18, "", snapshot, "Sample connection"],
-      ["Rainy Day Savings", "Northgate Bank", "Bank", 11800, "", snapshot, "Sample connection"],
+      ["Account", "Institution", "Type", "Balance USD", "Credit limit USD", "Snapshot", "Source", "Account last 4", "Vault item"],
+      ["Everyday Checking", "Northgate Bank", "Bank", 6240.18, "", snapshot, "Sample connection", "4417", "Northgate checking"],
+      ["Rainy Day Savings", "Northgate Bank", "Bank", 11800, "", snapshot, "Sample connection", "9021", "Northgate savings"],
       ["Share Checking", "Harbor Credit Union", "Bank", 1315.42, "", addDays(today, -5), "Sample connection"],
       ["Roth IRA", "Summit Brokerage", "Investment", 5120.77, "", snapshot, "Sample connection"],
       ["Health Savings", "Summit Brokerage", "Investment", 2030.1, "", snapshot, "Sample connection"],
-      ["Cedar Card", "Cedar Financial", "Credit", 1230.55, 3000, snapshot, "Sample connection"],
-      ["Maple Rewards Visa", "Maple Bank", "Credit", 964.2, 8000, snapshot, "Sample connection"],
+      ["Cedar Card", "Cedar Financial", "Credit", 1230.55, 3000, snapshot, "Sample connection", "1005", "Cedar Card"],
+      ["Maple Rewards Visa", "Maple Bank", "Credit", 964.2, 8000, snapshot, "Sample connection", "7730", ""],
       ["Birch Card", "Birch Lending", "Credit", "", 2500, "", "Manual entry"],
     ],
     spending: [

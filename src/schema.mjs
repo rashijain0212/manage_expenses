@@ -9,6 +9,11 @@ export class SchemaError extends Error {
   constructor(message) { super(message); this.name = "SchemaError"; }
 }
 
+// Which countries the app reads and shows. India is switched off for now:
+// its tabs stay in the sheet untouched and are simply not asked for. Set
+// india to true to bring the India view and its country switch back.
+export const REGIONS = { india: false };
+
 export const TABS = [
   { key: "accounts", name: "Accounts", range: "Accounts!A1:Z1000", required: ["account", "type", "balance usd"] },
   { key: "spending", name: "Spending", range: "Spending!A1:Z2000", required: ["month", "category", "net usd"] },
@@ -85,6 +90,7 @@ export function activityType(raw, cents) {
   const t = norm(raw);
   if (/payment|repay/.test(t)) return "payment";
   if (/refund|credit|reversal/.test(t)) return "refund";
+  if (/\bfees?\b|finance charge|interest (charge|expense|paid)/.test(t)) return "purchase";
   if (/transfer|invest|remit/.test(t)) return "transfer";
   if (/deposit|income|salary|interest/.test(t)) return "deposit";
   if (/purchase|debit|charge/.test(t)) return "purchase";
@@ -308,6 +314,8 @@ function ruleFields(row) {
     method: /wallet|apple pay|google pay|contactless phone/.test(pay) ? "wallet" : /card|number|physical|titanium/.test(pay) ? "card" : /any|either|all/.test(pay) ? "any" : "",
     activation: !act ? "" : /not (needed|required)|none|n\/a|automatic/.test(act) ? "none" : /^(activated|active|yes|on|done|enrolled)/.test(act) ? "done" : "required",
     capGroup: text(row.find(/cap group/)),
+    // "Extra cashback" caps the bonus itself; "Spending" caps the purchases.
+    capUnit: ((v) => (/reward|cash|bonus|earn/.test(v) ? "reward" : /spend|purchase/.test(v) ? "spend" : ""))(norm(row.find(/cap (type|unit|basis|applies)/))),
     capRemaining: left === "" ? null : toCents(left),
     verified: !sure ? null : /^(yes|y|true|verified|confirmed)/.test(sure),
   };

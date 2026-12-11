@@ -163,7 +163,12 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     groups.set(groupKey(r), g);
   }
   const capLeft = (r) => (r.capGroup ? groups.get(groupKey(r)).remaining : r.capRemaining ?? null);
-  const capKnown = (r) => capLeft(r) !== null || /remaining|used|left/i.test(`${r.notes} ${r.status}`);
+  // Only a recorded figure makes the allowance known. Words in a note
+  // ("remaining cap unknown") never do.
+  const capKnown = (r) => capLeft(r) !== null;
+  // What the cap limits: the extra reward itself (a bonus of up to $X) or
+  // the spending that earns the rate (the first $X of purchases).
+  const capUnit = (r) => r.capUnit || (/\$[\d,.]+\s*(in |of )?(extra |bonus |additional )*(daily cash|cash ?back|rewards?|bonus)/i.test(`${r.cap} ${r.notes}`) ? "reward" : "spend");
   const spent = (r) => isExhausted(r) || (r.capGroup && (groups.get(groupKey(r)).spent || groups.get(groupKey(r)).remaining === 0));
   const active = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active" && !spent(r));
   const rules = active.filter((r) => !isMultiplier(r));
@@ -186,6 +191,8 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     const pool = named.length ? named : [...byCategory, ...general];
     if (!pool.length) continue;
     const rule = [...pool].sort((a, b) => b.rate - a.rate)[0];
+    // Every rule of the card that fits this purchase, best first.
+    const ranked = [...new Set([...named, ...byCategory, ...general])].sort((a, b) => b.rate - a.rate);
     const account = accounts.find((a) => sameAccount(card, a)) ?? null;
     const cautions = [];
     let blocked = false;
@@ -198,6 +205,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       else if (amount !== null && account.balance !== null && account.limit && (account.balance + amount) / account.limit > HEALTHY_UTILIZATION) cautions.push("This purchase would take the card above 30% of its limit, a common planning reference.");
       if (account.deadline && ["overdue", "past-target"].includes(account.deadline.state)) cautions.push("A payment on this card is past its date. Settle that first.");
     }
+    const build = (rule) => {
     const conditions = ruleConditions(rule, { masked, method });
     // A store matched only through its usual category may not code that way.
     const viaCategory = kinds.get(rule)?.kind === "category";
@@ -218,14 +226,34 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     const matchRule = points ? null : active.find((r) => isMultiplier(r) && r.card === card);
     const factor = !matchRule ? null : (matchRule.rate === 2 && !/%/.test(matchRule.unit ?? "")) || (matchRule.rate === 100 && /%/.test(matchRule.unit ?? "")) || matchRule.rate === 1 ? 2 : null;
     const matchedRate = factor ? rule.rate * factor : null;
-    const earn = (rate) => (amount === null ? null : money(Math.round((amount * rate) / 100)));
-    const reward = amount === null ? null : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : earn(rule.rate);
+    // A purchase larger than what is left of a cap earns the promotional
+    // rate only on the part that fits; the rest earns the card's next rate.
+    const left = capLeft(rule);
+    const next = ranked.find((r) => r !== rule && !r.cap && !r.capGroup && r.rate < rule.rate && (usesWallet(rule) || !usesWallet(r)));
+    const base = next?.rate ?? 0;
+    let cents = amount === null ? null : (amount * rule.rate) / 100, blended = rule.rate;
+    if (amount !== null && amount > 0 && left !== null && !points) {
+      const fits = capUnit(rule) === "reward" ? (rule.rate > base ? (left * 100) / (rule.rate - base) : Infinity) : left;
+      if (amount > fits) {
+        cents = (fits * rule.rate + (amount - fits) * base) / 100;
+        blended = (cents / amount) * 100;
+        conditions.push(`Only ${money(Math.round(fits))} of this purchase earns ${trim(rule.rate)}% before the cap is reached. ${next ? `The rest earns ${trim(base)}%` : "The rest earns the card's standard rate, which is not recorded, so it is left out of this estimate"}`);
+      }
+    }
+    const reward = amount === null ? null : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : money(Math.round(cents));
+    const matchedBlend = factor ? blended * factor : null;
     const later = matchRule ? {
-      rate: matchedRate, reward: matchedRate === null ? null : earn(matchedRate),
+      rate: matchedRate, reward: matchedRate === null || amount === null ? null : money(Math.round(cents * factor)),
       text: matchedRate === null ? "A cashback match applies later to what this card earns" : `${trim(matchedRate)}% in total once the cashback match is paid${matchRule.end ? ` (match ends ${formatDate(matchRule.end, { year: true })})` : ""}`,
     } : null;
-    const reason = named.length ? `This card has a rate for ${query.trim()} itself` : viaCategory ? `${query.trim()} usually counts as ${kinds.get(rule).label.toLowerCase()}` : walletOnly(rule) ? "A pay-method rate that works at any store taking it" : "This card's everyday rate";
-    options.push({ card, rule, specific: named.length > 0 || viaCategory, named: named.length > 0, viaCategory, conditional, points, rate: rule.rate, effective: matchedRate ?? rule.rate, rateText: formatRate(rule), reward, match: later, reason, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes });
+    const isNamed = kinds.get(rule)?.kind === "name";
+    const reason = isNamed ? `This card has a rate for ${query.trim()} itself` : viaCategory ? `${query.trim()} usually counts as ${kinds.get(rule).label.toLowerCase()}` : walletOnly(rule) ? "A pay-method rate that works at any store taking it" : "This card's everyday rate";
+    return { card, rule, specific: isNamed || viaCategory, named: isNamed, viaCategory, conditional, points, rate: rule.rate, blended, effective: matchedBlend ?? blended, rateText: formatRate(rule), reward, match: later, reason, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes };
+    };
+    const top = build(rule);
+    // The card's best rate that depends on nothing unconfirmed, which may
+    // be a lower rule of the same card.
+    options.push({ ...top, fallback: top.conditional ? ranked.filter((r) => r !== rule).map(build).find((o) => !o.conditional) ?? null : null });
   }
   // Cash back is ranked by what it is worth in the end, match included.
   // Points are listed after, never converted.
@@ -241,9 +269,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   // When the best rate depends on something not confirmed (activation, how
   // the store is coded, whether it takes the phone wallet), also name the
   // best rate that needs none of that: the card itself, at a confirmed rate.
-  const sure = !inner && best?.conditional
-    ? usable.find((o) => !o.conditional && !o.points) ?? recommend(model, today, query, amount, { masked, category, method: "card", inner: true }).options.find((o) => !o.blocked && !o.conditional && !o.points) ?? null
-    : null;
+  const sure = best?.conditional ? usable.map((o) => (o.conditional ? o.fallback : o)).filter((o) => o && !o.points).sort(order)[0] ?? null : null;
   return { query, options, matched, best, sure, notes };
 }
 

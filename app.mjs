@@ -2,7 +2,7 @@
 // Financial data and the Google token live in this module's memory only.
 
 import { consumeRedirect, isExpired, isStandalone, revoke, signInWithPopup, signInWithRedirect } from "./src/auth.mjs";
-import { decode, SchemaError } from "./src/schema.mjs";
+import { REGIONS, decode, SchemaError } from "./src/schema.mjs";
 import { discoverSheets, parseSheetId, readSheet, SheetsError } from "./src/sheets.mjs";
 import { createRefresher } from "./src/refresh.mjs";
 import { sampleValues } from "./src/sample.mjs";
@@ -14,8 +14,11 @@ import { HOLDINGS_HEADER, flagDuplicates, holdingsToSheetRows, looksLikeHoldings
 import { esc, formatters, icon } from "./src/ui/html.mjs";
 import * as views from "./src/ui/views.mjs";
 
-const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", settings: "Settings" };
+const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit"];
+// The sidebar has room for the Vault; the phone tab bar keeps five items
+// and reaches the Vault from Accounts and Settings.
+const SIDE_NAV = [...NAV, "vault"];
 const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing";
 
 // Only display preferences and the sheet's ID are ever stored. Never tokens or data.
@@ -32,7 +35,7 @@ const state = {
   mode: "out", session: null, sheetId: "", model: null, checkedAt: null, page: "home",
   masked: store.get(KEY_MASK) === "1", busy: false, expired: false,
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
-  region: store.get(KEY_REGION) === "india" ? "india" : "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: store.get(KEY_HOUSING) === "1" }, importRows: null,
+  region: REGIONS.india && store.get(KEY_REGION) === "india" ? "india" : "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: store.get(KEY_HOUSING) === "1" }, importRows: null,
 };
 let timer = null, expiryTimer = null, lastError = null;
 
@@ -177,7 +180,7 @@ function startSample() {
 
 // The model for the country in view. India is a separate set of figures.
 function inView() {
-  return state.region === "india" && state.model?.india ? state.model.india : state.model;
+  return REGIONS.india && state.region === "india" && state.model?.india ? state.model.india : state.model;
 }
 
 function context() {
@@ -185,8 +188,8 @@ function context() {
   return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone };
 }
 
-function navLinks(withLabels) {
-  return NAV.map((p) => `<a href="#/${p}" data-nav="${p}"${state.page === p ? ' aria-current="page"' : ""}>${icon(p)}<span>${withLabels[p]}</span></a>`).join("");
+function navLinks(withLabels, list = NAV) {
+  return list.map((p) => `<a href="#/${p}" data-nav="${p}"${state.page === p ? ' aria-current="page"' : ""}>${icon(p)}<span>${withLabels[p]}</span></a>`).join("");
 }
 
 function banners() {
@@ -211,7 +214,7 @@ function freshnessLine() {
   if (!state.model) return state.busy ? "Reading your sheet" : "";
   const fresh = freshness(state.model, todayISO());
   const time = state.checkedAt ? new Date(state.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  return `${state.region === "india" && state.model.india ? "India balances" : state.model.india ? "US balances" : "Balances"} last updated ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · Sheet read ${time}` : ""}`;
+  return `${!REGIONS.india ? "Balances" : state.region === "india" && state.model.india ? "India balances" : state.model.india ? "US balances" : "Balances"} last updated ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · Sheet read ${time}` : ""}`;
 }
 
 // Header, navigation and banners. Cheap, so it also runs on unchanged refreshes.
@@ -227,9 +230,9 @@ function renderChrome() {
   $("freshness").textContent = freshnessLine();
   // Page controls sit beside the title. Only rewritten when they change, so
   // an open dropdown is not closed by a background refresh.
-  const tools = (state.model?.india && state.page !== "settings" ? views.regionPicker(state.region) : "") + (state.page === "spending" && state.model ? views.monthPicker(context()) : "");
+  const tools = (REGIONS.india && state.model?.india && !["settings", "vault"].includes(state.page) ? views.regionPicker(state.region) : "") + (state.page === "spending" && state.model ? views.monthPicker(context()) : "");
   if (tools !== lastTools) { $("page-tools").innerHTML = tools; lastTools = tools; }
-  $("side-nav").innerHTML = navLinks(PAGES);
+  $("side-nav").innerHTML = navLinks(PAGES, SIDE_NAV);
   $("tabbar").innerHTML = `${navLinks({ ...PAGES, credit: "Cards" })}<a href="#/settings" data-nav="settings"${state.page === "settings" ? ' aria-current="page"' : ""}>${icon("settings")}<span>Settings</span></a>`;
   for (const el of document.querySelectorAll('[data-nav="settings"]')) state.page === "settings" ? el.setAttribute("aria-current", "page") : el.removeAttribute("aria-current");
   const hide = $("hide");
@@ -285,7 +288,7 @@ const actions = {
   "tx-clear": () => { const { period, from, to, sort } = state.ui.tx ?? {}; state.ui.tx = { period, from, to, sort }; render(); },
   "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; store.set(KEY_HOUSING, state.ui.noHousing ? "1" : "0"); render(); },
   // Months and periods differ per country, so those choices start over.
-  region: (el) => { state.region = el.dataset.value === "india" ? "india" : "us"; store.set(KEY_REGION, state.region); Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },
+  region: (el) => { state.region = REGIONS.india && el.dataset.value === "india" ? "india" : "us"; store.set(KEY_REGION, state.region); Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },
   // Fallback for installed apps where the Google window cannot report back.
   "signin-redirect": () => signInWithRedirect({ lookup: !state.sheetId }),
   sample: startSample,

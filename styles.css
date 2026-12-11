@@ -731,6 +731,28 @@ div.rank-row { cursor: default; }
   .analytics .link { min-height: 44px; }
   .mini-tx li { grid-template-columns: 48px minmax(0, 1fr) auto; gap: 8px; }
 }
+.cover.warn { background: var(--butter); }
+.recon-more { border-top: 0; padding: 0; }
+.recon-more h4, .analytics > .more-facts h4 { font-size: 13px; line-height: 20px; font-weight: 600; margin: 12px 0 4px; }
+table.recon { font-size: 13px; }
+table.recon th[scope="row"] { font-weight: 500; text-align: left; }
+/* Vault: a directory of where details are kept, never the details. */
+.vault-link { margin: 0 0 12px; }
+.vault-link .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.vault-group { border-top: 1px solid var(--line); padding: 12px 0 4px; }
+.vault-group h3 { display: flex; align-items: center; gap: 12px; font-size: 14px; line-height: 20px; font-weight: 600; }
+.vault-group h3 .meta { font-weight: 400; margin-left: auto; }
+.vault-list { margin: 4px 0 0 48px; }
+.vault-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; }
+.vault-row:first-child { border-top: 0; }
+.vault-main, .vault-num, .vault-ref { display: grid; min-width: 0; }
+.vault-ref { justify-items: end; text-align: right; overflow-wrap: anywhere; }
+@media (max-width: 860px) {
+  .vault-list { margin-left: 0; }
+  .vault-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; min-height: 44px; }
+  .vault-ref { grid-column: 1 / -1; justify-items: start; text-align: left; grid-auto-flow: column; justify-content: start; gap: 8px; }
+  .vault-group h3 .meta { display: none; }
+}
 .panel.fold { padding: 0; }
 .activity td:first-child, .flow td, .flow th { white-space: nowrap; }
 .activity td:first-child { color: var(--ink-3); }

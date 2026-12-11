@@ -1,7 +1,7 @@
 // Google Sheets and Drive reads. Every failure becomes a SheetsError with a
 // code the UI can explain. No response body is ever logged.
 
-import { TABS } from "./schema.mjs";
+import { REGIONS, TABS } from "./schema.mjs";
 
 export class SheetsError extends Error {
   constructor(code, message) { super(message); this.name = "SheetsError"; this.code = code; }
@@ -65,7 +65,7 @@ const absent = new Set();
 
 export async function readSheet(token, sheetId, fetchImpl = fetch) {
   // India tabs found missing are not asked for again until the page reloads.
-  let tabs = TABS.filter((t) => !absent.has(`${sheetId}|${t.key}`)), data;
+  let tabs = TABS.filter((t) => (REGIONS.india || !t.inr) && !absent.has(`${sheetId}|${t.key}`)), data;
   // The API names one unreadable range per error, so drop one optional tab
   // at a time until the read succeeds or a required tab is the problem.
   for (;;) {

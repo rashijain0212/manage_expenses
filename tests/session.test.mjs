@@ -1,4 +1,5 @@
 import test from "node:test";
+import { REGIONS } from "../src/schema.mjs";
 import assert from "node:assert/strict";
 import { AuthError, isExpired, parseRedirect, SCOPE_DRIVE_LOOKUP, SCOPE_SHEETS, toSession } from "../src/auth.mjs";
 import { createRefresher, BASE_INTERVAL, MAX_INTERVAL } from "../src/refresh.mjs";
@@ -9,7 +10,9 @@ const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const fail = (status, error = {}) => ({ ok: false, status, json: async () => ({ error }) });
 const ranges = (v, keys) => ({ valueRanges: keys.map((k) => ({ values: v[k] })) });
 const INDIA = ["inAccounts", "inSpending", "inDeadlines", "inTransfers", "inHoldings", "inTransactions", "inCashFlow"];
-const ALL = ["accounts", "spending", "deadlines", "transfers", "settings", "zolve", "benefits", "offers", ...INDIA, "transactions"];
+const US = ["accounts", "spending", "deadlines", "transfers", "settings", "zolve", "benefits", "offers", "transactions"];
+const ALL = US;
+const WITH_INDIA = ["accounts", "spending", "deadlines", "transfers", "settings", "zolve", "benefits", "offers", ...INDIA, "transactions"];
 
 test("session expires, and expiry is detected", () => {
   const s = toSession({ access_token: "t", scope: SCOPE_SHEETS, expires_in: 3600 }, 1000);
@@ -62,7 +65,7 @@ test("a sheet without the Zolve Activity tab still loads", async () => {
   assert.equal(result.byKey.zolve, undefined);
   // Both optional tabs missing: one is dropped per attempt.
   calls = 0;
-  const bare = await readSheet("t", "x".repeat(30), async () => (++calls === 1 ? fail(400, { message: "Unable to parse range: 'Card Benefits'!A1:Z500" }) : calls === 2 ? fail(400, { message: "Unable to parse range: 'Zolve Activity'!A1:Z2000" }) : calls === 3 ? fail(400, { message: "Unable to parse range: 'Account Offers'!A1:Z500" }) : ok(ranges(values(), [...ALL.slice(0, 5), ...INDIA, "transactions"]))));
+  const bare = await readSheet("t", "x".repeat(30), async () => (++calls === 1 ? fail(400, { message: "Unable to parse range: 'Card Benefits'!A1:Z500" }) : calls === 2 ? fail(400, { message: "Unable to parse range: 'Zolve Activity'!A1:Z2000" }) : calls === 3 ? fail(400, { message: "Unable to parse range: 'Account Offers'!A1:Z500" }) : ok(ranges(values(), [...ALL.slice(0, 5), "transactions"]))));
   assert.equal(calls, 4);
   assert.equal(bare.byKey.benefits, undefined);
   await assert.rejects(readSheet("t", "x".repeat(30), async () => fail(400, { message: "Unable to parse range: Accounts!A1:Z1000" })), (e) => e.code === "structure");
@@ -132,14 +135,22 @@ test("refresh: unchanged data does not re-render, failures back off, success res
 });
 
 test("missing India tabs are dropped once and not asked for again", async () => {
+  // India is off: its tabs are not requested at all.
+  let asked = "";
+  await readSheet("t", "u".repeat(30), async (u) => { asked = decodeURIComponent(String(u)); return ok(ranges(values(), US)); });
+  assert.doesNotMatch(asked, /India/);
+  // Switched on, the tabs are read, and missing ones are remembered.
+  REGIONS.india = true;
+  try {
   const id = "i".repeat(30);
   let calls = 0;
   const names = ["'India Accounts'", "'India Spending'"];
-  const first = await readSheet("t", id, async () => (++calls <= 2 ? fail(400, { message: `Unable to parse range: ${names[calls - 1]}!A1:Z1000` }) : ok(ranges(values(), ALL.filter((k) => !["inAccounts", "inSpending"].includes(k))))));
+  const first = await readSheet("t", id, async () => (++calls <= 2 ? fail(400, { message: `Unable to parse range: ${names[calls - 1]}!A1:Z1000` }) : ok(ranges(values(), WITH_INDIA.filter((k) => !["inAccounts", "inSpending"].includes(k))))));
   assert.equal(calls, 3);
   assert.equal(first.byKey.inAccounts, undefined);
   let url = "";
-  await readSheet("t", id, async (u) => { url = decodeURIComponent(String(u)).replace(/\+/g, " "); return ok(ranges(values(), ALL.filter((k) => !["inAccounts", "inSpending"].includes(k)))); });
+  await readSheet("t", id, async (u) => { url = decodeURIComponent(String(u)).replace(/\+/g, " "); return ok(ranges(values(), WITH_INDIA.filter((k) => !["inAccounts", "inSpending"].includes(k)))); });
   assert.doesNotMatch(url, /India Accounts|India Spending/, "the second read does not ask for them");
   assert.match(url, /India Investments/);
+  } finally { REGIONS.india = false; }
 });

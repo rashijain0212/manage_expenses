@@ -1,12 +1,12 @@
 // Page renderers. Each returns an HTML string built from the decoded model.
 // All sheet text is escaped; all amounts go through the masking formatters.
 
-import { avatar, donut, esc, rich, palette, panel, ring, stub, empty } from "./html.mjs";
+import { avatar, donut, esc, icon, rich, palette, panel, ring, stub, empty } from "./html.mjs";
 import { addDays, daysBetween, formatDate, formatMonth, relativeDays } from "../dates.mjs";
 import { sumCents, toCents } from "../money.mjs";
 import { setting } from "../schema.mjs";
 import {
-  aggregateUtilization, cards as buildCards, deadlines as buildDeadlines, freshness, isCardPayment, isPartialMonth, regionSetting, sourceKind,
+  completeMonths, aggregateUtilization, cards as buildCards, deadlines as buildDeadlines, freshness, isCardPayment, isPartialMonth, regionSetting, sourceKind,
   isRemittance, limitedCoverage, monthComparison, monthSpending, periodMonths, periodSpending, months, openDeadlines, payToReach, totals,
 } from "../calc.mjs";
 import { HIGH_UTILIZATION, insights, paymentPlan } from "../planner.mjs";
@@ -330,7 +330,7 @@ export function spending(ctx) {
   return `${head}${detail.html}<div class="spend-grid"><div class="stack">${breakdown}${flow}${india && !moved.length ? "" : transfers}</div><div class="stack">${activityPanel}</div></div>`;
 }
 
-const TX_PERIODS = [["", "This month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["year", "This year"], ["all", "All months"], ["custom", "Custom range"]];
+const TX_PERIODS = [["", "This month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["all", "Full history"], ["custom", "Custom range"]];
 const TX_TYPES = [["", "All types"], ["purchase", "Purchases"], ["refund", "Refunds"], ["moved", "Repayments and transfers"], ["review", "Needs review"]];
 const isSpendingType = (r) => r.type === "purchase" || r.type === "refund";
 const TX_SORTS = [["", "Highest spending"], ["count", "Most purchases"], ["average", "Highest average"]];
@@ -346,10 +346,13 @@ function analytics(ctx, month, noHousing) {
   if (!dated.length) return { html: "", data: null, label: formatMonth(month) };
   const colorKey = colorOf(model);
   const every = [...new Set([...months(model), ...dated.map((r) => r.date.slice(0, 7))])].sort();
-  const period = TX_PERIODS.some(([k]) => k === tx.period) ? tx.period : "";
+  // Each year the sheet holds is its own choice, newest first.
+  const years = [...new Set(every.map((m) => m.slice(0, 4)))].sort().reverse();
+  const periods = [...TX_PERIODS.slice(0, 3), ...years.map((y) => [`y${y}`, y]), ...TX_PERIODS.slice(3)];
+  const period = periods.some(([k]) => k === tx.period) ? tx.period : "";
   const from = every.includes(tx.from) ? tx.from : every[Math.max(0, every.length - 6)], to = every.includes(tx.to) ? tx.to : month;
   const list = periodOf(month, period, every, from, to);
-  const label = period === "" ? formatMonth(month) : period === "all" ? "all months" : list.length > 1 ? `${formatMonth(list[0])} to ${formatMonth(list[list.length - 1])}` : formatMonth(list[0] ?? month);
+  const label = period === "" ? formatMonth(month) : period === "all" ? "full history" : /^y/.test(period) ? period.slice(1) : list.length > 1 ? `${formatMonth(list[0])} to ${formatMonth(list[list.length - 1])}` : formatMonth(list[0] ?? month);
   const a = analyze(model, { months: list, account: tx.account, category: tx.category, subcategory: tx.subcategory, merchant: tx.merchant, type: tx.type, noHousing });
 
   const select = (key, name, any, values, current) => (values.length < 2 && !current ? "" : `<label class="select"><span class="sr">${name}</span><select data-change="tx-${key}"><option value="">${any}</option>${values.map((v) => `<option value="${esc(v)}"${current === v ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`);
@@ -357,7 +360,7 @@ function analytics(ctx, month, noHousing) {
   const monthPick = (key, name, value) => `<label class="select"><span class="sr">${name}</span><select data-change="tx-${key}">${every.map((m) => `<option value="${m}"${m === value ? " selected" : ""}>${esc(formatMonth(m))}</option>`).join("")}</select></label>`;
   const active = ["account", "category", "subcategory", "merchant", "type"].filter((k) => tx[k]).length;
   const filters = `<div class="tx-tools">
-    ${fixed("period", "Date range", TX_PERIODS.map(([k, text]) => [k, k === "" ? formatMonth(month) : k === "year" ? month.slice(0, 4) : text]), period)}
+    ${fixed("period", "Date range", periods.map(([k, text]) => [k, k === "" ? formatMonth(month) : text]), period)}
     ${period === "custom" ? `${monthPick("from", "From", from)}${monthPick("to", "To", to)}` : ""}
     ${select("category", "Category", "All categories", a.options.categories, tx.category)}
     ${select("subcategory", "Subcategory", "All subcategories", a.options.subcategories, tx.subcategory)}
@@ -369,18 +372,32 @@ function analytics(ctx, month, noHousing) {
 
   // How much of the recorded spending has merchant detail behind it.
   const cov = a.coverage;
-  const coverage = cov === null ? "" : cov.recorded <= 0 ? "" : cov.ratio >= 0.995
-    ? `<p class="hint cover">Every recorded amount in ${esc(label)} has its transactions in the sheet.</p>`
-    : `<div class="cover"><div class="cover-line"><span>Merchant detail covers <strong class="num">${f.money(cov.detailed)}</strong> of <span class="num">${f.money(cov.recorded)}</span> recorded${f.masked ? "" : ` (${Math.round(cov.ratio * 100)}%)`}</span></div>${f.bar(cov.ratio)}
-      <p class="hint">${cov.sources.length ? `Detail comes from ${esc(cov.sources.join(", "))}. ` : ""}The rest is recorded as monthly totals only, so it has no merchant breakdown and none is estimated.</p></div>`;
+  const gap = cov ? cov.detailed - cov.recorded : 0;
+  const recRow = (name, r) => `<tr><th scope="row">${name}</th><td class="r num">${r.recorded === null ? '<span class="meta">Not summarised</span>' : f.money(r.recorded)}</td><td class="r num">${r.detailed === null ? '<span class="meta">No transactions</span>' : f.money(r.detailed)}</td><td class="r num ${r.difference ? "warn-text" : ""}">${r.difference === null ? "" : r.difference === 0 ? "Matches" : `${r.difference > 0 ? "+" : "−"}${f.money(Math.abs(r.difference))}`}</td></tr>`;
+  const recTable = (title, first, rows, name) => (rows.length ? `<h4>${title}</h4><div class="table-wrap"><table class="recon"><thead><tr><th scope="col">${first}</th><th scope="col" class="r">Monthly summary</th><th scope="col" class="r">Transactions</th><th scope="col" class="r">Difference</th></tr></thead><tbody>${rows.map((r) => recRow(name(r), r)).join("")}</tbody></table></div>` : "");
+  const recon = cov === null ? "" : `<details class="more-facts recon-more"><summary>Compare with the monthly summaries</summary>
+      ${recTable("By month", "Month", cov.byMonth, (r) => esc(formatMonth(r.key)))}${recTable("By category", "Category", cov.byCategory, (r) => esc(r.key))}${recTable("By account", "Account", cov.byAccount, (r) => esc(r.key))}
+      <p class="hint">Monthly summaries come from the Spending tab; transactions from the transaction tab. A positive difference means the transactions add up to more than the summary. Accounts are compared only where a summary row names the account exactly.</p></details>`;
+  const coverage = cov === null ? "" : cov.recorded <= 0 ? (cov.detailed > 0 ? `<div class="cover"><div class="cover-line">Transactions add up to <strong class="num">${f.money(cov.detailed)}</strong>, but ${esc(label)} has no monthly summary to compare with.</div>${recon}</div>` : "")
+    : gap > 0 ? `<div class="cover warn"><div class="cover-line">Transactions add up to <strong class="num">${f.money(cov.detailed)}</strong>, which is <strong class="num">${f.money(gap)}</strong> more than the <span class="num">${f.money(cov.recorded)}</span> in the monthly summaries.</div>
+      <p class="hint">The page total above uses the summaries, so one of the two is out of date or a row is classified differently.</p>${recon}</div>`
+    : gap === 0 ? `<div class="cover"><div class="cover-line">Transactions match the monthly summaries for ${esc(label)}: <strong class="num">${f.money(cov.detailed)}</strong>.</div>${recon}</div>`
+    : `<div class="cover"><div class="cover-line"><span>Merchant detail covers <strong class="num">${f.money(cov.detailed)}</strong> of <span class="num">${f.money(cov.recorded)}</span> recorded${f.masked ? "" : ` (${Math.floor(cov.ratio * 100)}%)`}</span></div>${f.bar(cov.ratio)}
+      <p class="hint">${cov.sources.length ? `Detail comes from ${esc(cov.sources.join(", "))}. ` : ""}The rest is recorded as monthly totals only, so it has no merchant breakdown and none is estimated.</p>${recon}</div>`;
 
   const review = a.review ? `<p class="hint cover">${plural(a.review, "transaction")} in this range ${a.review === 1 ? "is" : "are"} marked for review in the sheet and not counted as spending. Choose Needs review under transaction type to list ${a.review === 1 ? "it" : "them"}.</p>` : "";
   const stat = (name, value, sub = "") => `<div class="stat"><dt>${name}</dt><dd class="num">${value}</dd>${sub ? `<span class="meta">${sub}</span>` : ""}</div>`;
+  // An average only over months the sheet declares complete, so a month
+  // with missing accounts never drags it down.
+  const declared = completeMonths(model);
+  const monthSum = (mo) => a.rows.filter((r) => isSpending(r) && r.date.startsWith(mo)).reduce((sum, r) => sum + signed(r), 0);
+  const whole = declared ? a.months.filter((mo) => declared.has(mo) && a.present.has(mo)) : [];
+  const wholeTotal = whole.reduce((sum, mo) => sum + monthSum(mo), 0);
   const stats = `<dl class="stats four">
     ${stat("Net spending in detail", f.money(a.total), a.refunds ? `after ${f.money(a.refunds)} in refunds` : "no refunds")}
     ${stat("Purchases", String(a.count), `${plural(a.merchants.length, "merchant")}`)}
     ${stat("Average purchase", a.average === null ? "None" : f.money(a.average))}
-    ${a.months.length > 1 ? stat("Average month", f.money(Math.round(a.total / a.months.length)), `${a.months.length} months`) : stat("Refunds", f.money(a.refunds))}
+    ${a.months.length > 1 ? (whole.length ? stat("Average complete month", f.money(Math.round(wholeTotal / whole.length)), `${plural(whole.length, "month")} marked complete`) : stat("Average month", "Not shown", "no month in this range is marked complete")) : stat("Refunds", f.money(a.refunds))}
   </dl>`;
 
   const txRows = (rows, limit = 8) => `<ul class="mini-tx">${rows.slice(0, limit).map((r) => `<li><span class="meta">${esc(formatDate(r.date, { year: a.months.length > 12 }))}</span><span>${esc(r.merchant || "No description")}${TYPE_TAG[r.type] ?? ""}</span><span class="num ${r.type === "refund" ? "good-text" : ""}">${r.type === "refund" ? "−" : ""}${f.money(r.amount === null ? null : Math.abs(r.amount))}</span></li>`).join("")}</ul>${rows.length > limit ? `<p class="hint">Latest ${limit} of ${rows.length}. Pick this in the filters to list them all below.</p>` : ""}`;
@@ -416,15 +433,21 @@ function analytics(ctx, month, noHousing) {
       ${txRows(c.rows, 6)}</div></details></li>`).join("")}</ul>` : "";
 
   // One bar per month, only when the range holds more than one.
-  const peak = Math.max(1, ...a.months.map((mo) => a.rows.filter((r) => isSpending(r) && r.date.startsWith(mo)).reduce((s, r) => s + signed(r), 0)));
-  const trend = a.months.length > 1 ? `<div class="rank-head"><h3>By month</h3></div><ul class="rank flat">${a.months.map((mo) => { const v = a.rows.filter((r) => isSpending(r) && r.date.startsWith(mo)).reduce((s, r) => s + signed(r), 0); return `<li><div class="rank-row"><span class="rank-name">${esc(formatMonth(mo))}</span><span class="rank-bar">${f.bar(v / peak)}</span><span class="rank-sum"><strong class="num">${f.money(v)}</strong></span></div></li>`; }).join("")}</ul>` : "";
+  const sums = a.months.map(monthSum);
+  const peak = Math.max(1, ...sums);
+  const trend = a.months.length > 1 ? `<div class="rank-head"><h3>By month</h3></div><ul class="rank flat">${a.months.map((mo, i) => `<li><div class="rank-row"><span class="rank-name">${esc(formatMonth(mo))}${declared && !declared.has(mo) && a.present.has(mo) ? '<span class="meta">Not marked complete</span>' : ""}</span><span class="rank-bar">${a.present.has(mo) ? f.bar(sums[i] / peak) : ""}</span><span class="rank-sum">${a.present.has(mo) ? `<strong class="num">${f.money(sums[i])}</strong>` : '<span class="meta">No records</span>'}</span></div></li>`).join("")}</ul>
+    <p class="hint">A month with no records is missing data, not a month without spending. Lower months may only be missing an account.</p>` : "";
 
   const cardTop = Math.max(1, ...a.accounts.map((x) => x.total));
   const used = a.accounts.length > 1 ? `<div class="rank-head"><h3>Cards and accounts used</h3></div><ul class="rank flat">${a.accounts.map((x) => `<li><div class="rank-row"><span class="rank-name">${esc(x.account)}<span class="meta">${plural(x.count, "purchase")}</span></span><span class="rank-bar">${f.bar(x.total / cardTop)}</span><span class="rank-sum"><strong class="num">${f.money(x.total)}</strong></span></div></li>`).join("")}</ul>` : "";
 
   // Charges that return month after month, from the whole history.
-  const repeat = recurring(model).slice(0, 8);
-  const subs = repeat.length ? `<details class="more-facts"><summary>Recurring charges · ${repeat.length}</summary><dl class="facts">${repeat.map((r) => fact(`${esc(r.name)} <span class="meta">${plural(r.months, "month")}, last ${esc(formatDate(r.last))}</span>`, `<span class="num">${f.money(r.typical)}</span>`)).join("")}</dl><p class="hint">Stores charged in at least two months for about the same amount. A guess from the pattern, so check before relying on it.</p></details>` : "";
+  const repeat = recurring(model);
+  const sure = repeat.filter((r) => r.kind === "confirmed"), maybe = repeat.filter((r) => r.kind === "possible").slice(0, 8);
+  const repeatList = (rows) => `<dl class="facts">${rows.map((r) => fact(`${esc(r.name)} <span class="meta">${plural(r.months, "month")}, last ${esc(formatDate(r.last))}</span>`, `<span class="num">${f.money(r.typical)}</span>`)).join("")}</dl>`;
+  const subs = repeat.length ? `<details class="more-facts"><summary>Subscriptions and recurring charges · ${sure.length} confirmed${maybe.length ? `, ${maybe.length} possible` : ""}</summary>
+      ${sure.length ? `<h4>Subscriptions</h4>${repeatList(sure)}<p class="hint">Filed under subscriptions or memberships in the sheet and charged in at least two months.</p>` : ""}
+      ${maybe.length ? `<h4>Possibly recurring</h4>${repeatList(maybe)}<p class="hint">Charged once a month for three months or more at nearly the same amount. A pattern in the data, not a confirmed subscription.</p>` : ""}</details>` : "";
 
   const html = `<section class="panel analytics" aria-label="Where your money goes"><div class="panel-head"><h2>Where your money goes</h2><span class="meta">From individual transactions · ${esc(label)}</span></div>
     ${filters}${coverage}${review}${stats}
@@ -453,9 +476,9 @@ function transactionsPanel(ctx, month, spend, detail) {
   const search = `<div class="tx-tools"><label class="field search"><span class="sr">Search these transactions</span><input id="merchant-search" type="search" placeholder="Search these transactions" data-input="search" autocomplete="off"></label></div>`;
   const table = rows.length ? `<div class="table-wrap"><table class="activity"><thead><tr><th scope="col">Date</th><th scope="col">Merchant</th><th scope="col">Account</th><th scope="col">Category</th><th scope="col" class="r">Amount</th></tr></thead>
       <tbody>${rows.slice(0, LIMIT).map((r) => `<tr data-search="${esc(`${r.name} ${r.merchant} ${r.category} ${r.sub} ${r.account}`.toLowerCase())}" class="${isSpending(r) ? "" : "muted-row"}">
-        <td>${esc(formatDate(r.date, { year: wide }))}</td><td><strong>${esc(r.merchant || "No description")}</strong>${r.status === "review" ? '<span class="tag check">Needs review, not counted</span>' : r.status === "excluded" && isSpendingType(r) ? '<span class="tag later">Not counted as spending</span>' : TYPE_TAG[r.type] ?? ""}</td><td>${r.account ? esc(r.account) : '<span class="meta">Not recorded</span>'}</td>
+        <td>${esc(formatDate(r.date, { year: wide }))}</td><td><strong>${esc(r.merchant || "No description")}</strong>${r.status === "review" ? '<span class="tag check">Needs review, not counted</span>' : r.status === "excluded" && isSpendingType(r) ? '<span class="tag later">Not counted as spending</span>' : isSpending(r) ? (signed(r) < 0 ? TYPE_TAG.refund : "") : TYPE_TAG[r.type] ?? ""}</td><td>${r.account ? esc(r.account) : '<span class="meta">Not recorded</span>'}</td>
         <td>${r.category ? `<span class="cat"><i class="sw ${colorKey(r.category)}"></i>${esc(r.category)}${r.sub ? ` <span class="meta">${esc(r.sub)}</span>` : ""}</span>` : '<span class="meta">Needs review</span>'}</td>
-        <td class="r num ${r.type === "refund" ? "good-text" : ""}">${r.type === "refund" ? "−" : ""}${f.money(r.amount === null ? null : Math.abs(r.amount))}</td></tr>`).join("")}</tbody></table></div>
+        <td class="r num ${signed(r) < 0 ? "good-text" : ""}">${signed(r) < 0 ? "−" : ""}${f.money(r.amount === null ? null : Math.abs(r.amount))}</td></tr>`).join("")}</tbody></table></div>
       <p class="hint" id="search-empty" hidden>No rows match that search.</p>
       ${rows.length > LIMIT ? `<p class="hint">Showing the latest ${LIMIT} of ${rows.length}. Narrow the filters to see the rest.</p>` : ""}`
     : `${empty("No transactions match", "Change the date range or a filter above to see more.")}<p class="hint" id="search-empty" hidden></p>`;
@@ -561,7 +584,7 @@ export function accounts(ctx) {
     return `<section class="panel group"><header class="group-head ${tone}"><div><h2>${title}</h2><span>${note}</span></div><strong class="num">${groupMoney(sums, type, total, f)}</strong></header>${body}</section>`;
   };
 
-  return `<div class="acct-grid">
+  return `${VAULT_LINK}<div class="acct-grid">
     <div class="stack">${group("Bank accounts", "bank", "mint", sums.cash, "Money in the bank")}${group("Investments", "investment", "sky", sums.investments, "Brokerage, retirement and savings plans, not spending cash")}</div>
     <div class="stack">${group("Credit cards", "credit", "coral", sums.debt, "Recorded balances owed, not the amount due")}${group("Loans", "loan", "lav", sums.loans, "What is still owed")}${group("Other liabilities", "liability", "butter", sums.liabilities, "Owed outside cards and loans, such as a broker balance")}
     ${placed.unplaced.length ? `<section class="panel"><header class="panel-head"><h2>Offers for accounts not listed yet</h2></header>${offerList(placed.unplaced.map((o) => ({ ...o, offer: `${o.account}: ${o.offer}` })), today, f)}<p class="hint">These accounts are in your Account Offers tab but not in your Accounts tab.</p></section>` : ""}
@@ -824,6 +847,37 @@ export function credit(ctx) {
 
 // ---- Settings ---------------------------------------------------------------
 
+const VAULT_LINK = `<p class="vault-link"><a class="btn" href="#/vault">${icon("vault")}<span>Vault: where full account and card details are kept</span></a></p>`;
+
+// A directory, not a store. It lists each account with the last four
+// characters the sheet holds and the name of the password-manager entry
+// that keeps the full details. Nothing confidential is read, kept or
+// shown here, so there is nothing for this page to lock or leak.
+export function vault(ctx) {
+  const { model, f } = ctx;
+  const KIND = { bank: "Bank accounts", credit: "Credit cards", investment: "Investment accounts", loan: "Loans" };
+  const list = (model.accounts ?? []).filter((a) => !a.derived);
+  if (!list.length) return panel("Vault", empty("No accounts listed", "Accounts from your sheet appear here once it has an Accounts tab."));
+  const groups = new Map();
+  for (const a of list) { const key = a.institution || a.name; groups.set(key, [...(groups.get(key) ?? []), a]); }
+  const linked = list.filter((a) => a.vault).length;
+  const ref = (a) => (!a.vault ? '<span class="meta">No entry named yet</span>' : f.masked ? "Hidden" : /^https:\/\/\S+$/.test(a.vault) ? `<a href="${esc(a.vault)}" target="_blank" rel="noopener noreferrer">Open the entry</a>` : esc(a.vault));
+  const row = (a) => `<li class="vault-row" data-search="${esc(`${a.name} ${a.institution} ${a.typeLabel}`.toLowerCase())}">
+      <div class="vault-main"><strong>${esc(a.name)}</strong><span class="meta">${esc(a.typeLabel)}${a.network ? ` · ${esc(a.network[0].toUpperCase() + a.network.slice(1))}` : ""}</span></div>
+      <div class="vault-num num">${a.number ? (f.masked ? "Hidden" : esc(a.number)) : '<span class="meta">Last 4 not recorded</span>'}${a.cardRef ? `<span class="meta">Virtual card ${f.masked ? "hidden" : esc(a.cardRef)}</span>` : ""}</div>
+      <div class="vault-ref"><span class="meta">Full details</span>${ref(a)}</div></li>`;
+  const body = [...groups].sort((a, b) => a[0].localeCompare(b[0])).map(([name, rows]) => `<section class="vault-group"><h3>${avatar(name)}<span>${esc(name)}</span><span class="meta">${esc(rows.map((a) => KIND[a.type] ?? a.typeLabel).filter((v, i, all) => all.indexOf(v) === i).join(", "))}</span></h3><ul class="vault-list">${rows.map(row).join("")}</ul></section>`).join("");
+  return `<section class="panel vault"><header class="panel-head"><h2>Where your full details are kept</h2><span class="meta">${linked} of ${list.length} linked to an entry</span></header>
+    <div class="tx-tools"><label class="field search"><span class="sr">Search accounts</span><input id="merchant-search" type="search" placeholder="Search accounts and cards" data-input="search" autocomplete="off"></label></div>
+    ${body}<p class="hint" id="search-empty" hidden>No account matches that search.</p></section>
+  ${panel("How the Vault works", `<ul class="plain">
+      <li>Full card numbers, expiry dates, security codes, account and routing numbers and passwords stay in your password manager. MoneySpace never reads, stores or shows them.</li>
+      <li>This page shows only the last four characters from your sheet and the name of, or link to, the entry that holds the rest.</li>
+      <li>Revealing, copying, adding, editing, deleting, locking, backup and recovery all happen in the password manager, behind its own sign-in. A 15-digit card number and a four-digit security code fit in any of them.</li>
+      <li>To link an account, put the entry's name or its https link in the Vault item column of the Accounts tab. Never put the number itself there.</li>
+    </ul>`)}`;
+}
+
 export function settings(ctx) {
   const { model, today, f, mode, checkedAt, standalone } = ctx;
   const fresh = freshness(model, today);
@@ -861,7 +915,7 @@ export function settings(ctx) {
     </div>
     <p class="hint">Signing out clears all financial data from this tab. The access token is kept in memory only and is never stored. Only your privacy setting and the sheet's ID are remembered on this device.</p>`);
 
-  return `<div class="two-col"><div class="stack">${data}${problems}</div><div class="stack">${importer}${install}${session}</div></div>`;
+  return `${VAULT_LINK}<div class="two-col"><div class="stack">${data}${problems}</div><div class="stack">${importer}${install}${session}</div></div>`;
 }
 
 export function importResult(result, f) {
