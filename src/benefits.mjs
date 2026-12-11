@@ -121,12 +121,11 @@ function match(rule, query, category = "") {
     const flat = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
     const q = flat(term);
     if (rule.merchants?.some((m) => flat(m) && (q === flat(m) || q.startsWith(flat(m)) || flat(m).startsWith(q) && q.length > 3))) return { kind: "name" };
-    const type = rule.types?.length ? PURCHASES.find((p) => rule.types.some((t) => flat(t) === flat(p.label) || flat(t) === flat(p.key))) : null;
-    if (type) {
-      if (flat(type.label) === q || flat(type.key) === q) return { kind: "name" };
-      if (type.words && !type.store && (type.words.test(term) || (category && type.words.test(category)))) return { kind: "category", label: type.label };
-    }
-    return null;
+    // Every purchase type the rule lists is tried, not only the first.
+    const types = PURCHASES.filter((p) => rule.types?.some((t) => flat(t) === flat(p.label) || flat(t) === flat(p.key)));
+    if (types.some((type) => flat(type.label) === q || flat(type.key) === q)) return { kind: "name" };
+    const via = types.find((type) => type.words && !type.store && (type.words.test(term) || (category && type.words.test(category))));
+    return via ? { kind: "category", label: via.label } : null;
   }
   // "Apple Pay" in a rule is a way to pay, not the Apple store.
   const text = /\bpay\b/i.test(term) ? covered : covered.replace(/(apple|google|samsung) pay/gi, " ");
@@ -151,7 +150,22 @@ function match(rule, query, category = "") {
 // cap is used up, or that need a way to pay the store does not take or the
 // user did not choose, are left out, so the ordinary rates take over.
 export function recommend(model, today, query, amount = null, { masked = false, category = "", method = "any", inner = false } = {}) {
-  const active = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active" && !isExhausted(r));
+  // A cap group is one allowance shared by several rules of a card. What
+  // any one of them records about it holds for all: used up ends them all,
+  // and a recorded remainder is the remainder for each.
+  const groupKey = (r) => (r.capGroup ? `${r.card}|${r.capGroup}`.toLowerCase() : "");
+  const groups = new Map();
+  for (const r of model.benefits ?? []) {
+    if (!r.capGroup) continue;
+    const g = groups.get(groupKey(r)) ?? { spent: false, remaining: null };
+    if (isExhausted(r)) g.spent = true;
+    if (r.capRemaining !== null && r.capRemaining !== undefined) g.remaining = g.remaining === null ? r.capRemaining : Math.min(g.remaining, r.capRemaining);
+    groups.set(groupKey(r), g);
+  }
+  const capLeft = (r) => (r.capGroup ? groups.get(groupKey(r)).remaining : r.capRemaining ?? null);
+  const capKnown = (r) => capLeft(r) !== null || /remaining|used|left/i.test(`${r.notes} ${r.status}`);
+  const spent = (r) => isExhausted(r) || (r.capGroup && (groups.get(groupKey(r)).spent || groups.get(groupKey(r)).remaining === 0));
+  const active = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active" && !spent(r));
   const rules = active.filter((r) => !isMultiplier(r));
   const accounts = buildCards(model, today);
   const money = (cents) => formatCents(cents, { masked, currency: model.currency });
@@ -189,8 +203,15 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     const viaCategory = kinds.get(rule)?.kind === "category";
     if (viaCategory) conditions.unshift(`Only if the issuer counts this purchase as ${kinds.get(rule).label.toLowerCase()}`);
     if (kinds.get(rule)?.partner) conditions.unshift(`Partner merchants are set by the issuer and can change${method === "wallet" ? "" : "; pay with the phone wallet"}`);
-    const needsWallet = usesWallet(rule) && method !== "wallet";
-    const conditional = viaCategory || needsActivation(rule) || !isConfirmed(rule) || needsWallet;
+    // Choosing to pay by phone says how the user wants to pay, not that the
+    // store takes it. Only a rule that names the store settles that.
+    const takesWallet = kinds.get(rule)?.kind === "name" && !kinds.get(rule)?.partner;
+    const needsWallet = usesWallet(rule) && !(method === "wallet" && takesWallet);
+    if (usesWallet(rule) && method === "wallet" && !takesWallet) conditions.unshift("Only if this store takes the phone wallet");
+    // A capped rate with no record of how much is used may already be gone.
+    const capUnknown = Boolean(rule.cap || rule.capGroup) && !capKnown(rule);
+    if (capLeft(rule) !== null && !masked && rule.capGroup && rule.capRemaining === null) conditions.push(`${formatCents(capLeft(rule))} of the shared cap is left`);
+    const conditional = viaCategory || needsActivation(rule) || !isConfirmed(rule) || needsWallet || capUnknown;
     const points = isPoints(rule);
     // A cashback match is paid later, on what the card earned. It is shown
     // beside the rate, never folded into it and never applied twice.

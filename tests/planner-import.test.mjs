@@ -595,13 +595,34 @@ test("card engine: structured rule columns decide without reading the wording", 
     ["Find Card", "Quarter", 5, "%", "", "", "", "", "", "R5", "Purchase types", "", "Restaurants", "Any", activation, "", "", "Yes"],
     ["Find Card", "Base", 1, "%", "", "", "", "", "", "R6", "Everyday", "", "", "Any", "", "", "", "Yes"]];
   const pick = (m, q, o = {}) => { const r = recommend(m, TODAY, q, null, o).best; return [r.card, r.rate, r.conditional]; };
-  const m = model({ benefits: rows() });
-  assert.deepEqual(pick(m, "Ride App Eats", { method: "wallet" }), ["Fruit Card", 6, false]);
-  assert.deepEqual(pick(m, "Corner Shop", { method: "wallet" }), ["Fruit Card", 4, false]);
+  const m = model({ benefits: rows(500) });
+  assert.deepEqual(pick(m, "Ride App Eats", { method: "wallet" }), ["Fruit Card", 6, false], "the rule names the store, so paying by phone there is settled");
+  assert.deepEqual(pick(m, "Corner Shop", { method: "wallet" }), ["Fruit Card", 4, true], "choosing the phone wallet does not prove the store takes it");
+  assert.match(recommend(m, TODAY, "Corner Shop", null, { method: "wallet" }).best.conditions.join(" "), /Only if this store takes the phone wallet/);
   assert.deepEqual(pick(m, "Corner Shop", { method: "card" }), ["Fruit Card", 2, false]);
-  assert.deepEqual(pick(m, "Corner Shop"), ["Fruit Card", 4, true], "paying by phone is not yet known");
   assert.deepEqual(pick(m, "Restaurants", { method: "card" }), ["Find Card", 5, true], "activation is not confirmed");
-  assert.deepEqual(pick(model({ benefits: rows("", "Activated") }), "Restaurants", { method: "card" }), ["Find Card", 5, false]);
-  assert.deepEqual(pick(model({ benefits: rows(0) }), "Ride App", { method: "wallet" }), ["Fruit Card", 1, false], "a used-up shared cap ends every tier of the promotion");
+  assert.deepEqual(pick(model({ benefits: rows(500, "Activated") }), "Restaurants", { method: "card" }), ["Find Card", 5, false]);
   assert.match(recommend(m, TODAY, "Ride App", null, { method: "wallet" }).best.conditions.join(" "), /shared with this card's other rates/);
+
+  // Cap use not recorded: the promotional rate may be gone, so it is "up to",
+  // and the confirmed rate is named beside it.
+  const unknown = recommend(model({ benefits: rows("") }), TODAY, "Corner Shop", null, { method: "card" });
+  assert.deepEqual([unknown.best.rate, unknown.best.conditional], [2, true]);
+  assert.equal(unknown.sure.rate, 1, "the confirmed everyday rate");
+
+  // One allowance for the whole group: a single rule recording it as used
+  // up, or its remainder, speaks for every tier.
+  const one = rows("");
+  one[1][16] = 0;
+  assert.deepEqual(pick(model({ benefits: one }), "Corner Shop", { method: "card" }), ["Fruit Card", 1, false]);
+  const some = rows("");
+  some[2][16] = 250;
+  const left = recommend(model({ benefits: some }), TODAY, "Corner Shop", null, { method: "card" }).best;
+  assert.equal(left.conditional, false);
+  assert.match(left.conditions.join(" "), /\$250\.00 of the shared cap is left/);
+
+  // A rule covering several purchase types matches each of them.
+  const multi = model({ benefits: [head, ["Find Card", "Quarter", 5, "%", "", "", "", "", "", "R9", "Purchase types", "", "Restaurants, Entertainment, Utilities", "Any", "Activated", "", "", "Yes"], ["Find Card", "Base", 1, "%", "", "", "", "", "", "R6", "Everyday", "", "", "Any", "", "", "", "Yes"]] });
+  for (const type of ["Restaurants", "Entertainment", "Utilities"]) assert.deepEqual(pick(multi, type), ["Find Card", 5, false], type);
+  assert.deepEqual(pick(multi, "Groceries"), ["Find Card", 1, false]);
 });
