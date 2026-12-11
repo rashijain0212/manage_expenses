@@ -857,3 +857,164 @@ table.recon th[scope="row"] { font-weight: 500; text-align: left; }
   .main { padding-bottom: calc(72px + var(--safe-b)); }
   .tabbar a { min-height: 44px; grid-auto-flow: column; justify-content: center; align-items: center; gap: 6px; font-size: 11px; }
 }
+
+
+/* ==== Refresh: a warm purple brand and five soft tints, each with one job.
+   Lavender is spending and the brand, mint is money in and good news, powder
+   blue is cards and investments, peach is what is owed or needs a look, amber
+   is transfers and things to check. The same category keeps its colour on
+   every page. Surfaces stay white so the numbers lead. ==== */
+:root {
+  --bg: #f7f5fb;
+  --raised: #f4f1f9;
+  --line: #e9e5f1;
+  --line-strong: #d7d1e4;
+  --ink: #1d1830;
+  --ink-2: #4d4763;
+  --ink-3: #736d87;
+  --plum: #54418f;
+  --accent: #6651a2;
+  --accent-ink: #4a3a80;
+  --accent-soft: #ece6fa;
+  --lav: #ece6fa;    --lav-ink: #3e2f75;
+  --mint: #e2f3e9;   --mint-ink: #1c5a40;
+  --sky: #dfeaf8;    --sky-ink: #1f4a80;
+  --coral: #fce9e5;  --coral-ink: #8a3420;
+  --butter: #fff0d6; --butter-ink: #6b4a05;
+  --pink: #f9e6ef;   --pink-ink: #7a2850;
+  --c-violet: #8672c9; --c-green: #4fae8c; --c-orange: #ee9a76; --c-blue: #6a9fdc;
+  --c-gold: #e3b24a;   --c-pink: #dc86ac;  --c-grey: #a09bb0;   --c-teal: #4fb0bd;
+  --c-indigo: #5f6fc4; --c-lime: #9bbf55;  --c-rose: #c6647f;   --c-brown: #b98a68;
+  --r-card: 18px;
+  --r-tile: 14px;
+  --r-control: 10px;
+  --shadow: 0 1px 2px rgba(45, 30, 90, 0.05), 0 6px 20px rgba(45, 30, 90, 0.05);
+}
+.panel { border: 0; box-shadow: var(--shadow); padding: 24px; }
+.panel h2 { font-size: 16px; line-height: 24px; }
+.stack, .home-grid, .two-col, .acct-grid, .credit-grid { gap: 20px; }
+.top { margin-bottom: 20px; }
+.top h1 { font-size: 24px; line-height: 32px; }
+.btn.primary:hover { background: #47367c; }
+.side a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
+
+/* The lead figure of a page: a purple card, with tinted tiles beside it. */
+.summary.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 16px; align-items: stretch; padding: 0; background: none; box-shadow: none; margin-bottom: 20px; }
+.hero .summary-main { background: var(--accent); color: #fff; border-radius: var(--r-card); padding: 24px; box-shadow: var(--shadow); display: grid; align-content: center; gap: 4px; }
+.hero .summary-main .label { color: rgba(255, 255, 255, 0.82); font-size: 13px; }
+.hero .summary-main .figure { color: #fff; font-size: 40px; line-height: 48px; margin: 0 0 8px; }
+.hero .summary-main .meta { color: rgba(255, 255, 255, 0.78); font-size: 12px; line-height: 18px; }
+.hero .mix { margin-bottom: 8px; }
+.hero .mix-track { fill: rgba(255, 255, 255, 0.2); }
+.hero .mix-cash { fill: #a8e6cb; }
+.hero .mix-invest { fill: #b9d6f7; }
+.hero .mix-debt { fill: #ffc3ad; }
+.hero .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.hero .stat { border: 0; border-radius: var(--r-tile); padding: 14px 16px; background: var(--surface); box-shadow: var(--shadow); display: grid; align-content: start; gap: 2px; }
+.hero .stat dt { font-size: 13px; line-height: 20px; gap: 8px; color: inherit; opacity: 0.9; }
+.hero .stat dd { font-size: 22px; line-height: 30px; }
+.hero .stat .meta { color: inherit; opacity: 0.75; }
+.stat-icon { width: 28px; height: 28px; border-radius: 9px; display: inline-grid; place-items: center; background: rgba(255, 255, 255, 0.7); flex: none; }
+.stat-icon .icon { width: 16px; height: 16px; }
+.hero .stat.tint-cash { background: var(--mint); color: var(--mint-ink); box-shadow: none; }
+.hero .stat.tint-invest { background: var(--sky); color: var(--sky-ink); box-shadow: none; }
+.hero .stat.tint-debt { background: var(--coral); color: var(--coral-ink); box-shadow: none; }
+.hero .stat.tint-spent, .hero .stat.tint-other { background: var(--butter); color: var(--butter-ink); box-shadow: none; }
+.hero .stat.tint-housing { background: var(--lav); color: var(--lav-ink); box-shadow: none; }
+.hero .stat .unknown, .hero .stat .partial { color: inherit; }
+.spend-summary.hero .stats:empty { display: none; }
+.spend-summary.hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.hero .summary-tools { grid-column: 1 / -1; border: 0; padding: 0; }
+
+/* Sections of the Spending page: one row each, closed until asked for. */
+.sect > summary { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 18px 56px 18px 24px; }
+.sect > summary > strong { font-size: 18px; line-height: 26px; font-weight: 600; }
+.sect-name { display: grid; min-width: 0; }
+.sect-name .meta { font-size: 12px; line-height: 18px; }
+.sect-icon { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; background: var(--lav); color: var(--lav-ink); }
+.sect-repayments .sect-icon { background: var(--sky); color: var(--sky-ink); }
+.sect-transfers .sect-icon { background: var(--butter); color: var(--butter-ink); }
+.sect-income .sect-icon { background: var(--mint); color: var(--mint-ink); }
+.sect-review .sect-icon { background: var(--coral); color: var(--coral-ink); }
+.sect .fold-body { padding: 4px 24px 24px; }
+.stats.three, .stats.four { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; padding: 0; border: 0; margin: 4px 0 24px; }
+.stats.three .stat, .stats.four .stat { border: 0; background: var(--raised); border-radius: var(--r-tile); padding: 12px 16px; }
+.filters { margin: 0 0 16px; }
+.filters > summary { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--r-control); font-size: 13px; font-weight: 500; cursor: pointer; list-style: none; color: var(--ink-2); }
+.filters > summary::-webkit-details-marker { display: none; }
+.filters[open] > summary { background: var(--accent-soft); border-color: transparent; color: var(--accent-ink); margin-bottom: 12px; }
+.an-grid { gap: 40px; }
+.an-grid .rank-head:not(:first-child) { margin-top: 28px; }
+.cat-chart { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 24px; align-items: start; }
+.cat-chart .donut { width: 148px; height: 148px; position: sticky; top: 16px; }
+.cat-chart .donut-mid strong { font-size: 15px; line-height: 20px; }
+.rank-row > summary, div.rank-row { padding: 10px 6px; border-radius: 10px; }
+.rank-bar[class*="k"] .bar-fill { fill: var(--k); }
+.bar-track { fill: var(--raised); }
+.bar-fill { fill: var(--c-violet); }
+.tx-count { margin: 0 0 8px; }
+.tx-search { margin-top: 4px; }
+.more-facts.cover { background: none; padding: 0; margin: 16px 0 0; display: block; }
+
+/* Credit cards: each its own soft colour; the pick in brand purple. */
+.ccard-face.coral { background: var(--coral); color: var(--coral-ink); }
+.ccard-face.sky { background: var(--sky); color: var(--sky-ink); }
+.ccard-face.lav { background: var(--lav); color: var(--lav-ink); }
+.ccard-face.mint { background: var(--mint); color: var(--mint-ink); }
+.ccard-face.butter { background: var(--butter); color: var(--butter-ink); }
+.ccard-face { border-radius: var(--r-tile); padding: 18px; }
+.ccard-face .ccard-sub { color: inherit; opacity: 0.8; }
+.pick.best { background: var(--accent); border-radius: var(--r-card); padding: 20px; }
+.pick-state { margin-top: 8px; }
+.pick.best .tag.good { background: var(--mint); color: var(--mint-ink); }
+.pick.best .tag.check { background: var(--butter); color: var(--butter-ink); }
+
+/* Accounts: a tinted heading per group. */
+.group-head.mint, .group-head.sky, .group-head.coral, .group-head.lav, .group-head.butter { border: 0; border-radius: var(--r-tile); padding: 14px 16px; margin: 0 0 8px; }
+.group-head.mint { background: var(--mint); color: var(--mint-ink); }
+.group-head.sky { background: var(--sky); color: var(--sky-ink); }
+.group-head.coral { background: var(--coral); color: var(--coral-ink); }
+.group-head.lav { background: var(--lav); color: var(--lav-ink); }
+.group-head.butter { background: var(--butter); color: var(--butter-ink); }
+.group-head span { color: inherit; opacity: 0.8; }
+.group-head .partial, .group-head .unknown { color: inherit; }
+
+/* The Vault directory reads as a different kind of page: powder blue. */
+.vault-link .btn { background: var(--sky); border-color: transparent; color: var(--sky-ink); }
+.vault-lede { background: var(--sky); color: var(--sky-ink); border-radius: var(--r-tile); padding: 12px 16px; font-size: 13px; line-height: 20px; margin-bottom: 16px; }
+.vault-lede strong { font-weight: 600; }
+
+.followups li { display: grid; gap: 2px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; }
+.followups li:first-child { border-top: 0; padding-top: 0; }
+.followups strong { font-weight: 600; }
+.followups span { color: var(--ink-2); overflow-wrap: anywhere; }
+.insight { border-radius: var(--r-tile); }
+
+/* In the background the figures are covered. */
+html[data-cover] #view, html[data-cover] #banner, html[data-cover] #freshness, html[data-cover] #page-title, html[data-cover] #page-tools { visibility: hidden; }
+
+@media (max-width: 1100px) {
+  .summary.hero, .spend-summary.hero { grid-template-columns: minmax(0, 1fr); }
+  .an-grid { gap: 28px; }
+}
+@media (max-width: 860px) {
+  .panel { padding: 18px; }
+  .stack, .home-grid, .two-col, .acct-grid, .credit-grid { gap: 16px; }
+  .hero .summary-main { padding: 20px; }
+  .hero .summary-main .figure { font-size: 36px; line-height: 44px; }
+  .hero .stats { gap: 10px; }
+  .hero .stat { padding: 12px 14px; }
+  .hero .stat dd { font-size: 19px; line-height: 26px; }
+  .sect > summary { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; padding: 14px 44px 14px 16px; min-height: 64px; }
+  .sect-icon { width: 36px; height: 36px; border-radius: 12px; }
+  .sect > summary > strong { font-size: 16px; }
+  .sect .fold-body { padding: 4px 16px 20px; }
+  .filters > summary { min-height: 44px; }
+  .cat-chart { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 12px; }
+  .cat-chart .rank { width: 100%; }
+  .cat-chart .donut { position: relative; top: auto; width: 168px; height: 168px; }
+  .stats.three, .stats.four { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stats.three .stat, .stats.four .stat { padding: 10px 12px; }
+  .tx-search { grid-template-columns: minmax(0, 1fr); }
+  .rank-row > summary, div.rank-row { min-height: 52px; }
+}

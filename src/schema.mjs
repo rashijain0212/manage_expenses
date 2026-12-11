@@ -4,6 +4,7 @@
 
 import { toCents } from "./money.mjs";
 import { parseDate, parseMonth } from "./dates.mjs";
+import { activityKind, mergeSpending } from "./ledger.mjs";
 
 export class SchemaError extends Error {
   constructor(message) { super(message); this.name = "SchemaError"; }
@@ -14,25 +15,27 @@ export class SchemaError extends Error {
 // india to true to bring the India view and its country switch back.
 export const REGIONS = { india: false };
 
+// Ranges name whole columns, so a tab that grows is never cut off at a
+// fixed row. Google returns rows up to the last one that holds anything.
 export const TABS = [
-  { key: "accounts", name: "Accounts", range: "Accounts!A1:Z1000", required: ["account", "type", "balance usd"] },
-  { key: "spending", name: "Spending", range: "Spending!A1:Z2000", required: ["month", "category", "net usd"] },
-  { key: "deadlines", name: "Deadlines", range: "Deadlines!A1:Z500", required: ["account", "due date"] },
-  { key: "transfers", name: "Transfers", range: "Transfers!A1:Z2000", required: ["date", "description", "amount usd"] },
-  { key: "settings", name: "Settings", range: "Settings!A1:B200", required: ["key", "value"] },
-  { key: "zolve", name: "Zolve Activity", range: "'Zolve Activity'!A1:Z2000", required: ["date", "merchant", "amount usd"], optional: true },
-  { key: "benefits", name: "Card Benefits", range: "'Card Benefits'!A1:Z500", required: ["card", "rate"], optional: true },
-  { key: "offers", name: "Account Offers", range: "'Account Offers'!A1:Z500", required: ["account"], optional: true },
+  { key: "accounts", name: "Accounts", range: "Accounts!A:AZ", required: ["account", "type", "balance usd"] },
+  { key: "spending", name: "Spending", range: "Spending!A:AZ", required: ["month", "category", "net usd"] },
+  { key: "deadlines", name: "Deadlines", range: "Deadlines!A:AZ", required: ["account", "due date"] },
+  { key: "transfers", name: "Transfers", range: "Transfers!A:AZ", required: ["date", "description", "amount usd"] },
+  { key: "settings", name: "Settings", range: "Settings!A:B", required: ["key", "value"] },
+  { key: "zolve", name: "Zolve Activity", range: "'Zolve Activity'!A:AZ", required: ["date", "merchant", "amount usd"], optional: true },
+  { key: "benefits", name: "Card Benefits", range: "'Card Benefits'!A:AZ", required: ["card", "rate"], optional: true },
+  { key: "offers", name: "Account Offers", range: "'Account Offers'!A:AZ", required: ["account"], optional: true },
   // India: the same columns with INR in place of USD. All optional.
-  { key: "inAccounts", name: "India Accounts", range: "'India Accounts'!A1:Z1000", required: ["account", "type", "balance usd"], optional: true, inr: true },
-  { key: "inSpending", name: "India Spending", range: "'India Spending'!A1:Z2000", required: ["month", "category", "net usd"], optional: true, inr: true },
-  { key: "inDeadlines", name: "India Deadlines", range: "'India Deadlines'!A1:Z500", required: ["account", "due date"], optional: true, inr: true },
-  { key: "inTransfers", name: "India Transfers", range: "'India Transfers'!A1:Z2000", required: ["date", "description", "amount usd"], optional: true, inr: true },
-  { key: "inHoldings", name: "India Investments", range: "'India Investments'!A1:Z1000", required: [], optional: true, inr: true },
-  { key: "inTransactions", name: "India Transactions", range: "'India Transactions'!A1:Z3000", required: ["date", "amount usd"], optional: true, inr: true },
-  { key: "inCashFlow", name: "India Cash Flow", range: "'India Cash Flow'!A1:Z1000", required: [], optional: true, inr: true },
+  { key: "inAccounts", name: "India Accounts", range: "'India Accounts'!A:AZ", required: ["account", "type", "balance usd"], optional: true, inr: true },
+  { key: "inSpending", name: "India Spending", range: "'India Spending'!A:AZ", required: ["month", "category", "net usd"], optional: true, inr: true },
+  { key: "inDeadlines", name: "India Deadlines", range: "'India Deadlines'!A:AZ", required: ["account", "due date"], optional: true, inr: true },
+  { key: "inTransfers", name: "India Transfers", range: "'India Transfers'!A:AZ", required: ["date", "description", "amount usd"], optional: true, inr: true },
+  { key: "inHoldings", name: "India Investments", range: "'India Investments'!A:AZ", required: [], optional: true, inr: true },
+  { key: "inTransactions", name: "India Transactions", range: "'India Transactions'!A:AZ", required: ["date", "amount usd"], optional: true, inr: true },
+  { key: "inCashFlow", name: "India Cash Flow", range: "'India Cash Flow'!A:AZ", required: [], optional: true, inr: true },
   // Every account's individual transactions, in one tab.
-  { key: "transactions", name: "US Transactions", range: "'US Transactions'!A1:Z20000", required: ["date", "amount usd"], optional: true },
+  { key: "transactions", name: "US Transactions", range: "'US Transactions'!A:AZ", required: ["date", "amount usd"], optional: true },
 ];
 const tab = (key) => TABS.find((t) => t.key === key);
 
@@ -89,11 +92,12 @@ export function accountType(raw) {
 export function activityType(raw, cents) {
   const t = norm(raw);
   if (/payment|repay/.test(t)) return "payment";
-  if (/refund|credit|reversal/.test(t)) return "refund";
+  // "Credit card purchase" is a purchase: only a credit on its own is money back.
+  if (/\brefund|\breversal|\breturn(ed|s)?\b|\bchargeback|^credit$|statement credit|\bcredit (adjustment|memo|voucher)/.test(t)) return "refund";
   if (/\bfees?\b|finance charge|interest (charge|expense|paid)/.test(t)) return "purchase";
   if (/transfer|invest|remit/.test(t)) return "transfer";
   if (/deposit|income|salary|interest/.test(t)) return "deposit";
-  if (/purchase|debit|charge/.test(t)) return "purchase";
+  if (/purchase|debit|charge|\bsale\b/.test(t)) return "purchase";
   if (t === "" && cents !== null) return cents < 0 ? "refund" : "purchase";
   return "other";
 }
@@ -106,10 +110,26 @@ export function maskNumber(raw) {
   return clean ? `••••${clean.slice(-4)}` : "";
 }
 
+// Password managers a Vault item link may point to. A link anywhere else is
+// not opened from the app: a look-alike address is how phishing works.
+const VAULT_HOSTS = ["1password.com", "1password.ca", "1password.eu", "bitwarden.com", "bitwarden.eu", "dashlane.com", "proton.me", "keepersecurity.com", "lastpass.com", "nordpass.com", "passwords.google.com", "icloud.com", "enpass.io", "roboform.com"];
+export function vaultLink(raw) {
+  const value = text(raw);
+  if (!/^https?:\/\//i.test(value)) return { url: "", blocked: false };
+  let url;
+  try { url = new URL(value); } catch { return { url: "", blocked: true }; }
+  const host = url.hostname.toLowerCase();
+  const trusted = url.protocol === "https:" && !url.username && !url.password && !url.port && VAULT_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  return trusted ? { url: url.href, blocked: false } : { url: "", blocked: true };
+}
+
 function directory(row, tabName, warnings) {
   const number = row.find(/^(account|card|loan) (number|no\.?)|last ?(4|four)/);
   if (text(number).replace(/[^A-Za-z0-9]/g, "").length > 4) warnings.push(`${tabName} row ${row.line}: a full account number is in the sheet. Keep only the last 4 there and the full number in your password manager.`);
+  const link = vaultLink(row.find(/vault/));
+  if (link.blocked) warnings.push(`${tabName} row ${row.line}: the Vault item link does not point to a recognised password manager, so it is not opened from the app. Use the entry's name instead.`);
   return {
+    vaultUrl: link.url, vaultBlocked: link.blocked,
     number: maskNumber(number),
     routing: text(row.find(/routing|aba\b/)),
     ifsc: text(row.find(/ifsc/)).toUpperCase(),
@@ -154,7 +174,7 @@ function readCore(tabs, values, warnings) {
     if (!month) { warnings.push(`Spending row ${row.line}: month is not readable, row skipped.`); continue; }
     const amount = t.money(row, "net usd");
     if (amount === null) { warnings.push(`Spending row ${row.line}: amount is missing, row skipped.`); continue; }
-    out.spending.push({ month, category: category || "Uncategorized", amount, source: text(row.get("source")) });
+    out.spending.push({ month, category: category || "Uncategorized", amount, source: text(row.get("source")), accountId: text(row.find(/account id/)) });
   }
 
   t = table(tabs[2], values[2], warnings);
@@ -193,6 +213,8 @@ const flatName = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 // reference that fits several is reported instead of guessed.
 function linkAccounts(accounts, rows, key, tabName, warnings, loose = true) {
   for (const a of accounts) a.others = accounts.filter((o) => o !== a).map((o) => flatName(o.name));
+  const issuer = (a) => String(a.institution ?? "").trim().toLowerCase().split(/\s+/)[0] || "";
+  for (const a of accounts) a.soleIssuer = !accounts.some((o) => o !== a && o.type === "credit" && issuer(o) === issuer(a));
   const told = new Set();
   for (const row of rows) {
     const ref = row[key];
@@ -212,6 +234,8 @@ function readActivity(tabDef, values, warnings, account = "") {
   const t = table(tabDef, values, warnings);
   if (!t) return null;
   const list = [];
+  const statusColumn = t.rows.some((row) => row.find(/spending status/) !== undefined && row.find(/spending status/) !== null && text(row.find(/spending status/)) !== "");
+  let unclear = 0, unreadable = 0;
   for (const row of t.rows) {
     const amount = t.money(row, "amount usd");
     const described = text(row.find(/description|narration|particulars|details|payee/));
@@ -221,12 +245,20 @@ function readActivity(tabDef, values, warnings, account = "") {
     let type = activityType(row.get("type"), amount);
     // Amounts may be signed: money out is positive, a credit is negative.
     if (type === "purchase" && amount !== null && amount < 0) type = "refund";
+    // In a tab that has a Spending status column, a blank or misspelt
+    // status is not a decision: the row waits in Needs review.
+    const hasStatus = t.rows.length > 0 && statusColumn;
+    let rowStatus = /^incl/.test(status) ? "included" : /^excl/.test(status) ? "excluded" : /review/.test(status) ? "review" : "";
+    if (!rowStatus && hasStatus) { rowStatus = "review"; unclear += 1; }
+    else if (rowStatus === "included" && (amount === null || !parseDate(row.get("date")))) { rowStatus = "review"; unreadable += 1; }
     list.push({
+      kind: activityKind(row.get("type"), row.get("category"), type, rowStatus), typeLabel: text(row.get("type")),
+      note: text(row.find(/review note/)), reference: text(row.find(/transfer reference/)),
       // A merchant name the sheet has already tidied is used as written.
       named: Boolean(text(row.get("merchant")) && described),
       description: described,
       // Included, Excluded or Review, when the sheet classifies each row.
-      status: /^incl/.test(status) ? "included" : /^excl/.test(status) ? "excluded" : /review/.test(status) ? "review" : "",
+      status: rowStatus,
       date: t.date(row, "date"),
       time: text(row.get("time")),
       merchant,
@@ -241,6 +273,9 @@ function readActivity(tabDef, values, warnings, account = "") {
       id: text(row.find(/transaction id|^(txn|tx) id$|^id$/)),
     });
   }
+  const name = tabDef.title ?? tabDef.name ?? "Transactions";
+  if (unclear) warnings.push(`${name}: ${unclear} ${unclear === 1 ? "row has" : "rows have"} a blank or unrecognised Spending status. ${unclear === 1 ? "It is" : "They are"} listed under Needs review and not counted. Use Included, Excluded or Review.`);
+  if (unreadable) warnings.push(`${name}: ${unreadable} Included ${unreadable === 1 ? "row has" : "rows have"} no readable date or amount, so ${unreadable === 1 ? "it is" : "they are"} listed under Needs review and not counted.`);
   return list;
 }
 
@@ -316,6 +351,8 @@ function ruleFields(row) {
     capGroup: text(row.find(/cap group/)),
     // "Extra cashback" caps the bonus itself; "Spending" caps the purchases.
     capUnit: ((v) => (/reward|cash|bonus|earn/.test(v) ? "reward" : /spend|purchase/.test(v) ? "spend" : ""))(norm(row.find(/cap (type|unit|basis|applies)/))),
+    capUnitText: text(row.find(/cap (type|unit|basis|applies)/)),
+    excludes: list(/^(excluded merchants?|exclusions?|excludes?)$/),
     capRemaining: left === "" ? null : toCents(left),
     verified: !sure ? null : /^(yes|y|true|verified|confirmed)/.test(sure),
   };
@@ -349,8 +386,16 @@ export function decode(byKey) {
   if (unified?.length) {
     for (const row of unified) { const a = model.accounts.find((x) => x.id && row.accountId && flatName(x.id) === flatName(row.accountId)); if (a) row.account = a.name; }
     const seen = new Set();
-    model.transactions = unified.filter((r) => { const k = r.id.toLowerCase(); if (!k) return true; if (seen.has(k)) { warnings.push(`US Transactions lists transaction ${r.id} twice. It is counted once.`); return false; } seen.add(k); return true; });
+    model.hasLedger = true;
+    model.transactions = unified.filter((r) => { if (!r.id) return true; const k = `${flatName(r.accountId || r.account)}|${r.id.toLowerCase()}`; if (seen.has(k)) { warnings.push(`US Transactions lists transaction ${r.id} twice. It is counted once.`); return false; } seen.add(k); return true; });
   }
+  // The Spending tab as recorded, kept apart. Where the ledger covers a
+  // month, that month's figures come from the ledger instead.
+  model.summary = model.spending;
+  const merged = mergeSpending(model.summary, model.hasLedger ? model.transactions : []);
+  model.spending = merged.spending;
+  model.spendingBasis = merged.basis;
+
   t = table(TABS[6], byKey.benefits, warnings);
   if (t) {
     model.hasBenefitsTab = true;
@@ -361,22 +406,36 @@ export function decode(byKey) {
       const rawRate = row.get("rate");
       let rate = text(rawRate) === "" ? null : Number(String(rawRate).replace(/[^0-9.]/g, ""));
       if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`Card Benefits row ${row.line}: rate is not a number, shown as not recorded.`); }
+      if (rate !== null && /^\s*[-−(]/.test(String(rawRate))) { rate = null; warnings.push(`Card Benefits row ${row.line}: a reward rate cannot be negative, so this rule is not used.`); }
       // A cell formatted as a percentage arrives as a fraction (0.05 for 5%).
       if (rate !== null && typeof rawRate === "number" && rate > 0 && rate < 1 && !/point|mile|x|×/i.test(unit)) rate = Math.round(rate * 10000) / 100;
+      if (rate !== null && !/point|mile|x|×/i.test(unit) && rate > 100) { rate = null; warnings.push(`Card Benefits row ${row.line}: a cash-back rate above 100% is not possible, so this rule is not used.`); }
       const endRaw = text(row.find(/^end|duration|expir/));
       const end = endRaw ? parseDate(row.find(/^end|duration|expir/)) : null;
+      // A date that cannot be read is not "no end date": the rule may be over.
+      const endUnreadable = !end && /\b(19|20)\d{2}\b|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2}|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d/i.test(endRaw);
+      if (endUnreadable) warnings.push(`Card Benefits row ${row.line}: the end date "${endRaw}" could not be read, so this rate is shown as unconfirmed. Use a date such as 2026-12-31.`);
+      const fields = ruleFields(row);
+      const begins = text(row.get("start")) ? parseDate(row.get("start")) : null;
+      let invalid = false;
+      if (text(row.get("start")) && !begins) { invalid = true; warnings.push(`Card Benefits row ${row.line}: the start date is not readable, so this rule is not used.`); }
+      if (begins && end && end < begins) { invalid = true; warnings.push(`Card Benefits row ${row.line}: the rule ends before it starts, so it is not used.`); }
+      if (fields.capRemaining !== null && fields.capRemaining < 0) { fields.capRemaining = null; warnings.push(`Card Benefits row ${row.line}: the cap remaining is negative, so it is treated as not recorded.`); }
+      if (fields.capUnitText && !fields.capUnit) warnings.push(`Card Benefits row ${row.line}: cap type "${fields.capUnitText}" is not Extra cashback or Spending, so the cap is read from the rule's wording.`);
+      if (/^-|\(\$?\d/.test(text(row.get("cap")))) warnings.push(`Card Benefits row ${row.line}: the cap is negative and is ignored.`);
       model.benefits.push({
+        invalid,
         card,
         category: text(row.find(/benefit|category/)),
         rate, unit,
-        start: text(row.get("start")) ? parseDate(row.get("start")) : null,
-        end, endText: end ? "" : endRaw,
-        cap: text(row.get("cap")),
+        start: begins,
+        end, endText: end ? "" : endRaw, endUnreadable,
+        cap: /^-|\(\$?\d/.test(text(row.get("cap"))) ? "" : text(row.get("cap")),
         notes: text(row.find(/condition|note/)),
         status: text(row.get("status")),
         source: text(row.find(/source/)),
         checked: text(row.get("checked")),
-        ...ruleFields(row),
+        ...fields,
       });
     }
   }
@@ -405,7 +464,7 @@ export function decode(byKey) {
   // for that card's promotion in Account Offers, and says when it is an estimate.
   linkAccounts(model.accounts, model.offers, "account", "Account Offers", [], false);
   for (const rule of model.benefits) {
-    if (rule.end || !/promo|double|intro|first.year|bonus|limited/i.test(`${rule.category} ${rule.notes} ${rule.status} ${rule.endText}`)) continue;
+    if (rule.end || !/promo|double|intro|first.year|bonus|(?<!un)limited/i.test(`${rule.category} ${rule.notes} ${rule.status} ${rule.endText}`) || rule.appliesTo === "everyday") continue;
     const offer = model.offers.find((o) => o.deadline && flatName(o.account) && (flatName(o.account).includes(flatName(rule.card)) || flatName(rule.card).includes(flatName(o.account))) && /promo|double|daily cash|intro|first.year|match/i.test(`${o.offer} ${o.reward}`));
     if (offer) { rule.end = offer.deadline; rule.endEstimated = /estimat|approx|about|expected/i.test(`${offer.deadlineText} ${offer.notes} ${offer.status} ${offer.offer} ${rule.endText}`); }
   }

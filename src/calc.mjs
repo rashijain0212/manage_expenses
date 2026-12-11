@@ -19,7 +19,8 @@ export function sameAccount(label, account) {
   if (a === b || (account.id && a === squash(account.id))) return true;
   if (account.others?.includes(a)) return false;
   if (a.includes(b) || b.includes(a)) return true;
-  return account.type === "credit" && firstWord(label) === firstWord(account.institution) && firstWord(label).length > 2;
+  // The issuer alone names a card only when it has one card.
+  return account.type === "credit" && account.soleIssuer !== false && firstWord(label) === firstWord(account.institution) && firstWord(label).length > 2;
 }
 
 // ---- Balances -------------------------------------------------------------
@@ -79,7 +80,11 @@ export function aggregateUtilization(cards) {
 
 function isPaid(status) {
   const s = String(status ?? "").toLowerCase();
-  return /\bpaid\b/.test(s) && !/(not|un)\s*-?paid|unpaid|verify|check|confirm|pending|partial/.test(s);
+  // Paid only when the status says so plainly. Any word that qualifies it
+  // ("not yet paid", "paid minimum", "prior statement paid", "paid?") means
+  // the bill is still open: showing a paid bill costs nothing, hiding an
+  // unpaid one costs a late fee.
+  return /\bpaid\b/.test(s) && !/\b(not|yet|un|unpaid|minimum|min|prior|previous|last|partial|partly|part|verify|check|confirm|pending|scheduled|due|to be|if|when)\b|\?|un-?paid/.test(s);
 }
 
 // Deadlines keep the issuer's due date and the personal target date apart.
@@ -120,17 +125,16 @@ export function isRemittance(transfer) {
 
 // Latest dated row in the card's activity tab, when it has one. Activity
 // history is separate from the live balance: one can exist without the other.
+const ledgerRows = (model, account) => (model.hasLedger ? model.transactions.filter((r) => r.account && (r.account === account.name || (account.id && squash(r.accountId) === squash(account.id)))) : /zolve/i.test(account.name) || /zolve/i.test(account.institution) ? model.zolve : []);
+
 function activityThrough(model, account) {
-  if (!/zolve/i.test(account.name) && !/zolve/i.test(account.institution)) return null;
-  const dates = model.zolve.map((r) => r.date).filter(Boolean).sort();
+  const dates = ledgerRows(model, account).map((r) => r.date).filter(Boolean).sort();
   return dates.length ? { date: dates[dates.length - 1], count: dates.length } : null;
 }
 
 function lastPayment(model, account) {
   const found = [];
-  if (/zolve/i.test(account.name) || /zolve/i.test(account.institution)) {
-    for (const row of model.zolve) if (row.type === "payment" && row.date) found.push({ date: row.date, amount: row.amount === null ? null : Math.abs(row.amount), source: "Zolve Activity" });
-  }
+  for (const row of ledgerRows(model, account)) if (row.type === "payment" && row.kind !== "reversal" && row.date) found.push({ date: row.date, amount: row.amount === null ? null : Math.abs(row.amount), source: "Transactions" });
   for (const row of model.transfers) {
     if (row.date && isCardPayment(row) && (sameAccount(row.description, account) || squash(row.description).includes(squash(firstWord(account.institution))))) {
       found.push({ date: row.date, amount: row.amount === null ? null : Math.abs(row.amount), source: "Transfers" });
@@ -176,7 +180,7 @@ export function cards(model, today) {
 
 // ---- Spending -------------------------------------------------------------
 
-export const isHousing = (category) => /rent|housing|mortgage/i.test(category);
+export const isHousing = (category) => /\brent\b|housing|mortgage/i.test(category);
 
 // Housing for one sheet: the usual words, plus any categories the Settings
 // row "Housing categories" lists.
@@ -240,8 +244,9 @@ function monthSources(rows) {
 // several, is treated as incomplete: it holds one card's history, not all
 // spending. Returns that institution's name, or null.
 export function limitedCoverage(model, month) {
-  // A month the sheet declares complete is taken at its word.
-  if (completeMonths(model)?.has(month)) return null;
+  // A month the sheet declares complete is taken at its word, and so is a
+  // month whose figures come from the transaction ledger.
+  if (completeMonths(model)?.has(month) || model.spendingBasis?.get(month)?.basis === "ledger") return null;
   const own = monthSpending(model, month).sources;
   if (own.length !== 1) return null;
   const widest = Math.max(...months(model).map((m) => monthSpending(model, m).sources.length));

@@ -1,0 +1,157 @@
+// Home: net worth, the spending overview and what to do next.
+
+import { esc, rich, panel, empty, icon } from "../html.mjs";
+import { formatMonth } from "../../dates.mjs";
+import { deadlines as buildDeadlines, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
+import { insights, paymentPlan } from "../../planner.mjs";
+import { benefitActions } from "../../benefits.mjs";
+import { billRow, colorOf, groupMoney, housingSwitch, note, plural, share, spendingChart } from "./shared.mjs";
+
+// ---- Home -------------------------------------------------------------------
+
+const PERIODS = [["month", "This month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["year", "This year"], ["custom", "Custom period"]];
+const shortMoney = (cents, symbol = "$") => { const d = cents / 100; return Math.abs(d) >= 100000 && symbol === "₹" ? `₹${(d / 100000).toFixed(1)}L` : Math.abs(d) >= 1000 ? `${symbol}${(d / 1000).toFixed(1)}K` : `${symbol}${Math.round(d)}`; };
+
+// US and India are two separate sets of figures, each in its own currency.
+// The switch appears only when the sheet has India tabs.
+export const regionPicker = (region) => `<div class="seg" role="group" aria-label="Country">${[["us", "US"], ["india", "India"]].map(([key, label]) => `<button type="button" data-action="region" data-value="${key}" aria-pressed="${region === key}">${label}</button>`).join("")}</div>`;
+
+// Recorded spending over a chosen period: totals, a bar per month, and each
+// category with its month-by-month shape. Incomplete months are named.
+function overview(ctx) {
+  const { model, today, f, ui } = ctx;
+  const all = months(model);
+  if (!all.length) return empty("No spending recorded", "Your sheet has no Spending rows yet.");
+  const period = PERIODS.some(([key]) => key === ui.period) ? ui.period : "month";
+  const from = all.includes(ui.from) ? ui.from : all[Math.min(all.length - 1, 5)], to = all.includes(ui.to) ? ui.to : all[0];
+  const noHousing = Boolean(ui.noHousing);
+  const data = periodSpending(model, periodMonths(model, today, period, from, to), today);
+  const colorKey = colorOf(model);
+  const pick = (id, label, value) => `<label class="select"><span class="sr">${label}</span><select data-change="${id}">${all.map((m) => `<option value="${m}"${m === value ? " selected" : ""}>${esc(formatMonth(m))}</option>`).join("")}</select></label>`;
+  const controls = `<div class="ov-tools">
+    <label class="select"><span class="sr">Period</span><select data-change="period">${PERIODS.map(([key, label]) => `<option value="${key}"${key === period ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+    ${period === "custom" ? `${pick("from", "From", from)}<span class="meta">to</span>${pick("to", "To", to)}` : ""}
+    ${housingSwitch(noHousing)}</div>`;
+  if (!data.months.length) return `${controls}${empty("No spending recorded for this period", "Pick another period.")}`;
+
+  const value = (m) => (noHousing ? m.other : m.total);
+  const total = noHousing ? data.other : data.total;
+  const cats = data.categories.filter((c) => c.amount !== 0 && !(noHousing && c.housing));
+  const notes = [
+    ...data.months.filter((m) => m.limited).map((m) => `${formatMonth(m.month).split(" ")[0]} holds ${m.limited} records only`),
+    ...data.months.filter((m) => m.partial).map((m) => `${formatMonth(m.month).split(" ")[0]} is still in progress`),
+  ];
+  const coverage = regionSetting(model, "Spending coverage", "Spending history coverage", "Spending notes");
+  const caveat = `<p class="hint">Recorded spending only, not every account for every month.${notes.length ? ` ${esc(notes.join(". "))}.` : ""}${coverage ? ` ${rich(coverage)}` : ""}</p>`;
+
+  if (data.months.length === 1) {
+    const m = data.months[0];
+    const spend = monthSpending(model, m.month);
+    const shown = noHousing ? { ...spend, categories: spend.categories.filter((c) => !c.housing), total: spend.excludingHousing, housing: 0 } : spend;
+    return `${controls}<p class="ov-title">${esc(formatMonth(m.month))}${m.partial ? " so far" : ""}</p>${spendingChart(shown, f, colorKey, 7)}${caveat}`;
+  }
+
+  const stat = (label, amount, sub = "") => `<div><dt>${label}</dt><dd class="num">${f.money(amount)}</dd>${sub ? `<span class="meta">${sub}</span>` : ""}</div>`;
+  const stats = `<dl class="ov-stats">
+    ${stat(noHousing ? "Recorded, without housing" : "Total recorded", total, plural(data.months.length, "month"))}
+    ${stat("Average a month", Math.round(total / data.months.length))}
+    ${noHousing ? "" : stat("Housing", data.housing)}
+    ${noHousing ? "" : stat("Everything else", data.other)}</dl>`;
+
+  // Bars: everything else at the base, housing stacked on top.
+  const step = 64, barW = 30, top = 22, base = 132, height = 156;
+  // Few months keep their bar width: the drawing is never narrower than six slots.
+  const width = Math.max(6, data.months.length) * step, pad = (width - data.months.length * step) / 2;
+  const peak = Math.max(1, ...data.months.map(value));
+  const scale = (cents) => (Math.max(0, cents) / peak) * (base - top);
+  const bars = data.months.map((m, i) => {
+    const x = pad + i * step + (step - barW) / 2, other = scale(m.other), housing = noHousing ? 0 : scale(m.housing);
+    const label = `<text class="ov-x" x="${x + barW / 2}" y="${height - 6}" text-anchor="middle">${esc(formatMonth(m.month).slice(0, 3))}${m.limited || m.partial ? "*" : ""}</text>`;
+    if (f.masked) return label;
+    return `<rect class="ov-other" x="${x}" y="${(base - other).toFixed(1)}" width="${barW}" height="${other.toFixed(1)}" rx="4"/>
+      ${housing > 0 ? `<rect class="ov-housing" x="${x}" y="${(base - other - housing - 1).toFixed(1)}" width="${barW}" height="${housing.toFixed(1)}" rx="4"/>` : ""}
+      <text class="ov-v" x="${x + barW / 2}" y="${(base - other - housing - 7).toFixed(1)}" text-anchor="middle">${shortMoney(value(m), f.symbol)}</text>${label}`;
+  }).join("");
+  const chart = `<figure class="ov-chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Recorded spending by month">
+      <line class="ov-base" x1="0" x2="${width}" y1="${base + 0.5}" y2="${base + 0.5}"/>${bars}</svg>
+    <figcaption>${noHousing ? "" : '<span><i class="sw ov-sw-housing"></i>Housing</span>'}<span><i class="sw ov-sw-other"></i>${noHousing ? "Spending without housing" : "Everything else"}</span>${notes.length ? '<span class="meta">* incomplete month</span>' : ""}</figcaption></figure>`;
+
+  // Each category: total, monthly average, share, and its shape over the period.
+  const spark = (c) => {
+    const max = Math.max(1, ...c.byMonth);
+    return `<svg class="ov-spark ${colorKey(c.category)}" viewBox="0 0 ${c.byMonth.length * 7} 20" aria-hidden="true" focusable="false">${f.masked ? "" : c.byMonth.map((amount, i) => { const h = Math.max(1, (Math.max(0, amount) / max) * 18); return `<rect x="${i * 7}" y="${(20 - h).toFixed(1)}" width="5" height="${h.toFixed(1)}" rx="1"/>`; }).join("")}</svg>`;
+  };
+  const shownCats = cats.slice(0, 8);
+  const table = `<table class="ov-cats"><thead><tr><th scope="col">Category</th><th scope="col">By month</th><th scope="col" class="r">Total</th><th scope="col" class="r">A month</th><th scope="col" class="r">Share</th></tr></thead><tbody>
+    ${shownCats.map((c) => `<tr><th scope="row"><i class="sw ${colorKey(c.category)}"></i>${esc(c.category)}</th><td>${spark(c)}</td><td class="r num">${f.money(c.amount)}</td><td class="r num">${f.money(Math.round(c.amount / data.months.length))}</td><td class="r num meta">${total > 0 && !f.masked ? share(c.amount, total) : ""}</td></tr>`).join("")}
+    </tbody></table>${cats.length > shownCats.length ? `<p class="hint">${cats.length - shownCats.length} smaller categories are in Spending.</p>` : ""}`;
+  return `${controls}${stats}${chart}${table}${caveat}`;
+}
+
+
+export function home(ctx) {
+  const { model, today, f } = ctx;
+  const sums = totals(model);
+  const month = months(model)[0] ?? null;
+  const spend = month ? monthSpending(model, month) : null;
+  const dl = openDeadlines(buildDeadlines(model, today));
+  const plan = paymentPlan(model, today, { masked: f.masked });
+  const tips = insights(model, today, { masked: f.masked }).filter((i) => !i.tags.includes("bills")).slice(0, 3);
+  const count = (type) => model.accounts.filter((a) => a.type === type);
+
+  const whole = Math.max(1, sums.cash + sums.investments + sums.debt);
+  const seg = (value) => (f.masked ? 0 : (100 * Math.max(0, value)) / whole);
+  const mix = `<svg class="mix" width="100%" height="10" aria-hidden="true" focusable="false">
+      <rect class="mix-track" width="100%" height="10" rx="5"/>
+      <rect class="mix-cash" width="${seg(sums.cash).toFixed(2)}%" height="10" rx="5"/>
+      <rect class="mix-invest" x="${seg(sums.cash).toFixed(2)}%" width="${seg(sums.investments).toFixed(2)}%" height="10" rx="5"/>
+      <rect class="mix-debt" x="${(seg(sums.cash) + seg(sums.investments)).toFixed(2)}%" width="${seg(sums.debt).toFixed(2)}%" height="10" rx="5"/>
+    </svg>`;
+  const ICON = { cash: "accounts", invest: "trend", debt: "credit", spent: "bag" };
+  const stat = (key, label, value, sub) => `<div class="stat tint-${key}"><dt><span class="stat-icon">${icon(ICON[key])}</span>${label}</dt><dd class="num">${value}</dd><span class="meta">${sub}</span></div>`;
+  const creditCards = count("credit");
+  const owedParts = [creditCards.length ? plural(creditCards.length, "card") : "", sums.counts.loan ? plural(sums.counts.loan, "loan") : "", sums.counts.liability ? plural(sums.counts.liability, "other balance") : ""].filter(Boolean).join(", ");
+  const summary = `<section class="panel summary hero" aria-label="Financial summary">
+    <div class="summary-main">
+      <span class="label">Tracked net worth</span>
+      <strong class="figure num">${!sums.hasAccounts ? "No accounts" : Object.values(sums.coverage).some((g) => g.known > 0) ? f.money(sums.netWorth) : "Not recorded"}</strong>
+      ${mix}
+      <span class="meta">${sums.partial ? `Known balances only · ${esc(sums.missing.map((a) => a.name).join(", "))} not recorded` : "All listed accounts have a recorded balance"}</span>
+    </div>
+    <dl class="stats">
+      ${stat("cash", "In the bank", groupMoney(sums, "bank", sums.cash, f), plural(count("bank").length, "account"))}
+      ${stat("invest", "Investments", groupMoney(sums, "investment", sums.investments, f), plural(count("investment").length, "account"))}
+      ${stat("debt", sums.counts.loan || sums.counts.liability ? "Owed" : "Card balances", ["credit", "loan", "liability"].some((g) => sums.coverage[g].known > 0) || !["credit", "loan", "liability"].some((g) => sums.coverage[g].count > 0) ? f.money(sums.debt + sums.loans + sums.liabilities) : "Not recorded", sums.counts.loan || sums.counts.liability ? owedParts : `${creditCards.filter((a) => a.balance !== null).length} of ${plural(creditCards.length, "card")} recorded`)}
+      ${stat("spent", `Spent in ${month ? esc(formatMonth(month).split(" ")[0]) : "this month"}`, spend ? f.money(spend.total) : "No data", month && isPartialMonth(month, today) ? "so far" : "recorded")}
+    </dl>
+  </section>`;
+
+  const attention = panel("Upcoming payments", `
+    ${dl.length ? `<ul class="bills">${dl.slice(0, 3).map((d) => billRow(d, f)).join("")}</ul>` : empty("No open payments recorded", "Add due dates to the Deadlines tab to see them here.")}
+    <p class="hint">The date on the left is your pay-by date, two days before the official due date.</p>`,
+    { cls: "area-attention", aside: '<a class="more" href="#/credit">Credit & Bills</a>' });
+
+  const spending = panel("Spending overview", overview(ctx), { cls: "area-spending", aside: '<a class="more" href="#/spending">All spending</a>' });
+
+  // At most three things to do: the next payment first, then what the data flags.
+  const next = plan[0];
+  const todo = [
+    ...(next ? [{ tone: next.tone, title: next.title, action: next.why, page: "credit" }] : []),
+    // Not the same advice twice: skip a tip about the card the payment step covers.
+    ...tips.filter((t) => !(next && t.account === next.account && /utilization/i.test(`${t.title} ${next.title} ${next.why}`))).map((t) => ({ tone: t.tone, title: t.title, action: t.action, page: t.page })),
+  ].slice(0, 3);
+  const todoPanel = panel("What to do next", todo.length
+    ? `<ul class="insights todo">${todo.map((t) => `<li class="insight ${t.tone}"><a href="#/${esc(t.page || "credit")}"><strong>${esc(t.title)}</strong><p>${esc(t.action)}</p></a></li>`).join("")}</ul>`
+    : empty("Nothing needs attention", "No rule flagged anything in the current data."), { cls: "area-insights" });
+
+  const perks = benefitActions(model, today);
+  const perkPanel = perks.length ? panel("Don't miss your benefits", `<ul class="insights">${perks.map((p) => `<li class="insight mint-tone ${p.tone}"><a href="#/${p.page}"><strong>${esc(p.title)}</strong><p>${f.masked ? "Details hidden" : esc(p.text)}</p></a></li>`).join("")}</ul>`) : "";
+
+  // Refunds being waited for, as the sheet's Settings tab records them by
+  // hand: a row named "Refund follow-up - store" with what is expected.
+  const waiting = Object.entries(model.settings ?? {}).filter(([key, value]) => /^(refund (follow.?up|due|pending|expected|to chase)|(outstanding|pending|expected|open) refund)/i.test(key.trim()) && String(value).trim());
+  const refundPanel = waiting.length ? panel("Refunds to follow up", `<ul class="followups">${waiting.map(([key, value]) => `<li><strong>${esc(key.replace(/^(refund (follow.?up|due|pending|expected|to chase)|(outstanding|pending|expected|open) refund)s?\s*[-–—:·]*\s*/i, "") || "Refund")}</strong><span>${note(value, f)}</span></li>`).join("")}</ul>
+    <p class="hint">Tracked by hand in your sheet. Not counted as received until the refund appears in your transactions.</p>`, { cls: "area-refunds" }) : "";
+
+  return `${summary}<div class="home-grid"><div class="stack">${spending}${todoPanel}</div><div class="stack home-side">${attention}${refundPanel}${perkPanel}</div></div>`;
+}

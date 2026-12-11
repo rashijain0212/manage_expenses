@@ -81,20 +81,25 @@ export function statementDate(raw, dayFirst) {
 }
 
 // Returns { rows, errors }. Each row: { line, date, merchant, amount, category, type, needsReview }.
-export function parseImport(input, { dayFirst = false } = {}) {
-  const rows = [], errors = [];
+export function parseImport(input, { dayFirst = false, card = false, flip = null } = {}) {
+  const rows = [], errors = [], parsed = [];
   const lines = String(input ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return { rows, errors: ["Nothing to import. Paste transactions or CSV rows first."] };
-  const delimiter = lines[0].includes("\t") ? "\t" : lines[0].includes(",") && !DATE_AT_START.test(lines[0].replace(/,/g, "")) ? "," : null;
+  // Commas separate columns when the first line has three or more cells and
+  // starts with a date or a Date heading. "Dec 3, 2026 Store 21.50" does not.
+  const firstCells = splitCsvLine(lines[0], ",");
+  const commas = firstCells.length >= 3 && (/date/i.test(firstCells[0]) || statementDate(firstCells[0], dayFirst) !== null || firstCells.some((c) => /\bdate\b/i.test(c)));
+  const delimiter = lines[0].includes("\t") ? "\t" : commas ? "," : null;
 
   let columns = null, start = 0;
   if (delimiter) {
     const head = splitCsvLine(lines[0], delimiter).map((h) => h.toLowerCase());
-    const find = (...names) => head.findIndex((h) => names.some((n) => h.includes(n)));
+    // Names are tried in order, so Description wins over Details or Name.
+    const find = (...names) => { for (const n of names) { const i = head.findIndex((h) => h.includes(n)); if (i >= 0) return i; } return -1; };
     // A bank statement may give one amount, or separate money-out and money-in columns.
     const out = find("withdrawal", "debit", "paid out", "money out"), into = find("deposit", "credit", "paid in", "money in");
     if (find("date") >= 0 && (find("amount") >= 0 || out >= 0 || into >= 0)) {
-      columns = { date: find("date"), merchant: find("merchant", "description", "narration", "particulars", "details", "remarks", "name"), amount: find("amount"), out, into, type: find("type"), category: find("category") };
+      columns = { date: find("date"), merchant: find("description", "merchant", "narration", "particulars", "details", "remarks", "name"), amount: find("amount"), out, into, type: find("type"), category: find("category"), ref: find("transaction id", "reference", "ref no", "confirmation") };
       start = 1;
       if (columns.merchant < 0) return { rows, errors: ["The header needs a Description, Narration or Merchant column."] };
     }
@@ -102,7 +107,7 @@ export function parseImport(input, { dayFirst = false } = {}) {
 
   for (let i = start; i < lines.length; i++) {
     const line = lines[i];
-    let rawDate, rawMerchant, rawAmount, rawType = "", rawCategory = "";
+    let rawDate, rawMerchant, rawAmount, rawType = "", rawCategory = "", rawRef = "", split = false;
     if (delimiter) {
       const cells = splitCsvLine(line, delimiter);
       if (columns) {
@@ -110,11 +115,13 @@ export function parseImport(input, { dayFirst = false } = {}) {
         rawType = columns.type >= 0 ? cells[columns.type] ?? "" : "";
         const paid = columns.out >= 0 ? cells[columns.out] ?? "" : "", got = columns.into >= 0 ? cells[columns.into] ?? "" : "";
         if (columns.amount < 0 || !String(rawAmount).trim()) {
-          if (toCents(paid)) rawAmount = paid;
-          else if (toCents(got)) { rawAmount = got; rawType = rawType || "deposit"; }
+          if (toCents(paid)) { rawAmount = paid; split = true; }
+          // Money in on a card is a refund or a repayment, never income.
+          else if (toCents(got)) { rawAmount = got; rawType = rawType || (card ? "refund" : "deposit"); split = true; }
           else continue; // a line with no money on it (opening balance, page total)
         }
         rawCategory = columns.category >= 0 ? cells[columns.category] ?? "" : "";
+        rawRef = columns.ref >= 0 ? cells[columns.ref] ?? "" : "";
       } else {
         [rawDate, rawMerchant, rawAmount, rawType = ""] = cells;
       }
@@ -130,44 +137,107 @@ export function parseImport(input, { dayFirst = false } = {}) {
     if (!date) { errors.push(`Line ${i + 1}: "${rawDate ?? ""}" is not a readable date.`); continue; }
     if (amount === null) { errors.push(`Line ${i + 1}: "${rawAmount ?? ""}" is not an amount.`); continue; }
     if (!merchant) { errors.push(`Line ${i + 1}: merchant is empty.`); continue; }
-    const guess = classify(merchant, amount, rawType);
+    parsed.push({ line: i + 1, date, merchant, rawMerchant, amount, rawType, rawCategory, rawRef, split });
+  }
+  // Some card exports write purchases as negative numbers. When most plain
+  // lines (not payments, refunds or deposits by their own wording) are
+  // negative, the whole statement is read that way. `flip` overrides it.
+  const plain = parsed.filter((p) => !p.split && !MONEY_IN_WORDS.test(`${p.rawType} ${p.rawCategory} ${p.merchant}`));
+  const negative = plain.filter((p) => p.amount < 0).length;
+  const detected = plain.length >= 3 && negative * 2 > plain.length;
+  const flipped = flip ?? detected;
+  // A reference identifies a line only when it is long enough to be one
+  // and no other line of this statement carries it.
+  const refCount = new Map();
+  for (const p of parsed) { const r = cleanRef(p.rawRef); if (r) refCount.set(r, (refCount.get(r) ?? 0) + 1); }
+  for (const p of parsed) {
+    const amount = flipped && !p.split ? -p.amount : p.amount;
+    // A statement's own category says when a line is not spending at all.
+    const fromCategory = /payment|repay/i.test(p.rawCategory) ? "payment" : /transfer/i.test(p.rawCategory) ? "transfer" : /income|salary|payroll|paycheck|deposit|interest earned/i.test(p.rawCategory) ? "deposit" : "";
+    const statedType = /payment|repay|transfer|deposit|refund|return|reversal/i.test(p.rawType) ? p.rawType : fromCategory || p.rawType;
+    const guess = classify(p.merchant, amount, statedType);
+    const ref = cleanRef(p.rawRef);
     rows.push({
-      line: i + 1, date, merchant, original: String(rawMerchant ?? "").trim(),
+      line: p.line, date: p.date, merchant: p.merchant, original: String(p.rawMerchant ?? "").trim(),
       amount: Math.abs(amount),
-      category: rawCategory || guess.category,
+      // The amount as the statement wrote it, sign included (after the
+      // statement's sign convention is applied).
+      raw: amount, ref: ref && refCount.get(ref) === 1 ? ref : "", statedType: String(p.rawType).trim(),
+      category: fromCategory && guess.type !== "purchase" && guess.type !== "refund" ? guess.category : p.rawCategory || guess.category,
       type: guess.type,
-      needsReview: !rawCategory && !guess.confident,
+      needsReview: !p.rawCategory && !guess.confident,
     });
   }
-  return { rows, errors };
+  return { rows, errors, flipped, signUnclear: flip === null && plain.length >= 4 && negative > 0 && negative < plain.length && Math.min(negative, plain.length - negative) * 4 >= plain.length };
 }
 
-const key = (row) => `${row.date}|${Math.abs(row.amount ?? 0)}|${normalizeMerchant(row.merchant).toLowerCase().replace(/[^a-z0-9]/g, "")}`;
+const MONEY_IN_WORDS = /payment|repay|autopay|refund|return|reversal|credit|deposit|salary|payroll|interest|cashback|transfer/i;
+const cleanRef = (v) => { const r = String(v ?? "").replace(/[^A-Za-z0-9]+/g, ""); return r.length >= 6 ? r : ""; };
+
+const flatText = (v) => normalizeMerchant(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+// A statement line is compared by its own wording. A ledger row keeps that
+// wording in Description and a tidied name in Merchant, so either may match.
+const texts = (row) => [...new Set([row.original, row.description, row.merchant].filter(Boolean).map(flatText))];
+const key = (row, t = texts(row)[0] ?? "") => `${row.date}|${Math.abs(row.amount ?? 0)}|${t}`;
 const looseKey = (row) => `${row.date}|${Math.abs(row.amount ?? 0)}`;
 
-// Flags rows as "duplicate" (same date, amount and merchant), "possible"
+// Flags rows as "duplicate" (same date, amount and wording), "possible"
 // (same date and amount) or "new". Flagging only: the caller decides.
 // A row is a duplicate only as often as it is already in the sheet. Two
 // real purchases of the same amount at the same store on one day stay two:
-// the second is flagged only if the sheet already holds two. A statement's
-// own transaction ID, when both sides have one, decides on its own.
-export function flagDuplicates(rows, existing) {
+// the second is flagged only if the sheet already holds two. A transaction
+// ID, when both sides have one, decides on its own. With `account`, only
+// that account's rows in the sheet are compared.
+export function flagDuplicates(rows, existing, account = null) {
   const count = (map, k) => map.set(k, (map.get(k) ?? 0) + 1);
   const exact = new Map(), loose = new Map(), ids = new Set();
-  const full = (row) => `${key(row)}|${row.type ?? ""}|${String(row.account ?? "").toLowerCase()}`;
-  for (const row of existing) {
-    if (row.ref) ids.add(String(row.ref).toLowerCase());
-    if (row.date) { count(exact, key(row)); count(loose, looseKey(row)); }
+  const full = (row) => `${key(row)}|${row.type ?? ""}`;
+  const same = (row) => !account || !row.account || row.account === account.name || (account.id && String(row.accountId ?? "").toLowerCase() === account.id.toLowerCase());
+  for (const row of existing.filter(same)) {
+    for (const id of [row.ref, row.id]) if (id) ids.add(String(id).toLowerCase());
+    if (row.date) { for (const t of texts(row)) count(exact, key(row, t)); count(loose, looseKey(row)); }
   }
-  const used = new Map(), usedLoose = new Map();
-  return rows.map((row) => {
-    if (row.ref && ids.size) return { ...row, duplicate: ids.has(String(row.ref).toLowerCase()) ? "duplicate" : "new" };
+  const seen = new Map(), totals = new Map();
+  for (const row of rows) count(totals, full(row));
+  const used = new Map(), usedByLoose = new Map(), usedLoose = new Map();
+  // First the certain matches: by transaction ID, then by date, amount and
+  // wording, each only as often as the sheet holds that line.
+  const out = rows.map((row) => {
+    // The n-th identical line of one statement, so its ID stays the same
+    // each time that statement is imported.
+    count(seen, full(row));
+    const id = importId(row, account, seen.get(full(row)));
     const k = key(row), l = looseKey(row);
     let duplicate = "new";
-    if ((used.get(k) ?? 0) < (exact.get(k) ?? 0)) { duplicate = "duplicate"; count(used, k); }
-    else if ((usedLoose.get(l) ?? 0) < (loose.get(l) ?? 0) - (used.get(k) ?? 0)) { duplicate = "possible"; count(usedLoose, l); }
-    return { ...row, duplicate, repeat: rows.filter((r) => full(r) === full(row)).length > 1 };
+    if ((row.ref && ids.has(String(row.ref).toLowerCase())) || ids.has(id.toLowerCase())) duplicate = "duplicate";
+    else if ((used.get(k) ?? 0) < (exact.get(k) ?? 0)) duplicate = "duplicate";
+    if (duplicate === "duplicate") { count(used, k); count(usedByLoose, l); }
+    return { ...row, id, duplicate, repeat: duplicate === "duplicate" ? false : totals.get(full(row)) > 1 };
   });
+  // Then the doubtful ones: same date and amount as a sheet row that no
+  // certain match above has already accounted for.
+  for (const row of out) {
+    if (row.duplicate !== "new") continue;
+    const l = looseKey(row);
+    if ((usedLoose.get(l) ?? 0) < (loose.get(l) ?? 0) - (usedByLoose.get(l) ?? 0)) { row.duplicate = "possible"; count(usedLoose, l); }
+  }
+  return out;
+}
+
+// A short, stable fingerprint of some text (FNV-1a). Not a secret.
+function hash(value) {
+  let h = 0x811c9dc5;
+  for (const ch of String(value)) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36).padStart(7, "0");
+}
+
+// The same statement line always gets the same ID: the statement's own
+// reference when it has one, otherwise the account, date, amount, wording
+// and its position among identical lines.
+export function importId(row, account, nth = 1) {
+  const who = String(account?.id || account?.name || "account").toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (cleanRef(row.ref)) return `IMP-${who}-${cleanRef(row.ref)}`;
+  return `IMP-${who}-${row.date.replace(/-/g, "")}-${hash(`${row.raw ?? row.amount}|${flatText(row.original || row.merchant)}`)}-${nth}`;
 }
 
 export function summarize(rows) {
@@ -183,15 +253,38 @@ export function summarize(rows) {
   };
 }
 
-// Tab-separated rows in the Zolve Activity column order, ready to paste.
 // Text that a spreadsheet would run as a formula is pasted as plain text.
 // Statement descriptions are not trusted input.
-export const safeCell = (value) => { const s = String(value ?? "").replace(/[\t\r\n]+/g, " "); return /^[=+\-@]/.test(s) && !/^-?\d[\d,]*(\.\d+)?$/.test(s) ? `'${s}` : s; };
+export const safeCell = (value) => { const s = String(value ?? "").replace(/[\t\r\n]+/g, " "); return /^["\s]*[=+\-@]/.test(s) && !/^-?\d[\d,]*(\.\d+)?$/.test(s) ? `'${s}` : s; };
 
-export function toSheetRows(rows, source = "Manual import") {
-  const label = { purchase: "Purchase", refund: "Refund", payment: "Payment", transfer: "Transfer", deposit: "Deposit" };
-  return rows.map((r) => [r.date, "", r.merchant, (r.amount / 100).toFixed(2), r.category, label[r.type] ?? "Purchase", source, ""].map(safeCell).join("\t")).join("\n");
+// The US Transactions tab, column for column.
+export const LEDGER_HEADER = ["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Account ID", "Transaction ID", "Merchant", "Subcategory", "Spending status", "Original category", "Category confidence", "Transfer reference", "Currency", "Review note"];
+const LEDGER_TYPE = { purchase: "Purchase", refund: "Refund", payment: "Card repayment", transfer: "Transfer", deposit: "Income" };
+
+// What the ledger should hold for an imported row. Money out is positive
+// and money in is negative, as in the rest of the tab. Anything not clearly
+// classified is marked Review, so it is listed but never counted.
+export function ledgerRow(row, account) {
+  const card = account?.type === "credit";
+  const fee = row.type === "purchase" && /\bfees?\b|interest charge|finance charge/i.test(`${row.category} ${row.statedType ?? ""}`);
+  const out = row.type === "purchase" || (row.type === "payment" && !card) || (row.type === "transfer" && !((row.raw ?? 1) < 0));
+  const reasons = [];
+  if (row.needsReview || (!row.category && (row.type === "purchase" || row.type === "refund"))) reasons.push("Category not recognised");
+  if (row.duplicate === "possible") reasons.push("Same date and amount as a row already in the sheet");
+  const status = reasons.length ? "Review" : row.type === "purchase" || row.type === "refund" ? "Included" : "Excluded";
+  return [
+    row.date, row.original || row.merchant, ((out ? 1 : -1) * Math.abs(row.amount) / 100).toFixed(2), row.category, fee ? "Fee" : LEDGER_TYPE[row.type] ?? "Purchase",
+    account?.name ?? "", "MoneySpace import", account?.id ?? "", row.id ?? importId(row, account), row.merchant, "", status,
+    row.category, row.needsReview || !row.category ? "Low" : "Rule match", "", "USD", reasons.join("; "),
+  ];
 }
+
+// Tab-separated rows in the US Transactions column order, ready to paste.
+export const toLedgerRows = (rows, account) => rows.map((r) => ledgerRow(r, account).map(safeCell).join("\t")).join("\n");
+
+// The same rows as a CSV file, for keeping or checking outside the sheet.
+const csvCell = (value) => { const s = safeCell(value); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+export const toCsv = (header, rows) => [header, ...rows].map((cells) => cells.map(csvCell).join(",")).join("\r\n");
 
 // ---- Investment holdings ----------------------------------------------------
 // A holdings export (a Zerodha Console CSV, or any sheet with a name and a

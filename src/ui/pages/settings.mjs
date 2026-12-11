@@ -1,0 +1,79 @@
+// Settings: data freshness, data checks, the import helper and this device.
+
+import { esc, panel, empty } from "../html.mjs";
+import { formatDate, relativeDays } from "../../dates.mjs";
+import { REGIONS, setting } from "../../schema.mjs";
+import { freshness } from "../../calc.mjs";
+import { VAULT_LINK, plural } from "./shared.mjs";
+
+export function settings(ctx) {
+  const { model, today, f, mode, checkedAt, standalone, ui = {} } = ctx;
+  const fresh = freshness(model, today);
+  const time = checkedAt ? new Date(checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "Not yet";
+  const data = panel("Data and freshness", `<dl class="facts wide">
+      <div><dt>Sheet last read</dt><dd>${mode === "sample" ? "Sample data, no sheet" : esc(time)}</dd></div>
+      <div><dt>Bank data snapshot</dt><dd class="${fresh.level === "stale" || fresh.level === "unknown" ? "warn-text" : ""}">${fresh.snapshot ? `${esc(formatDate(fresh.snapshot, { year: true }))}, ${esc(relativeDays(-fresh.age))}` : "Not recorded"}</dd></div>
+      <div><dt>Source of records</dt><dd>${esc(fresh.source || "Not recorded")}</dd></div>
+      <div><dt>Coverage</dt><dd>${esc(setting(model, "Coverage") || "Not recorded")}</dd></div>
+    </dl>
+    <p class="hint">Two separate steps keep this current. Bank data reaches your Google Sheet through ChatGPT Finances. MoneySpace then reads the sheet, about once a minute while open. Refresh here re-reads the sheet. It does not contact your banks.</p>
+    ${fresh.lagging.length ? `<p class="hint warn-text">Older or undated snapshots: ${esc(fresh.lagging.map((a) => a.name).join(", "))}.</p>` : ""}`);
+
+  const problems = panel("Data checks", model.warnings.length && f.masked ? `<p class="hint">${plural(model.warnings.length, "note")} about the sheet. Hidden while amounts are hidden, because they can quote rows.</p>` : model.warnings.length
+    ? `<ul class="plain">${model.warnings.slice(0, 20).map((w) => `<li>${esc(w)}</li>`).join("")}</ul>${model.warnings.length > 20 ? `<p class="hint">${model.warnings.length - 20} more not shown.</p>` : ""}`
+    : empty("No problems found", "Every row in the sheet was readable."));
+
+  // What is typed here is kept while the page refreshes, in memory only.
+  const draft = ui.importDraft ?? {};
+  const importer = panel("Import helper", `
+    <p class="hint">Paste lines from a bank or card statement. MoneySpace sorts them, flags possible duplicates and prepares rows for the US Transactions tab, in that tab's own columns. It cannot write to the sheet, and nothing leaves this device.</p>
+    <label class="field block"><span>Account the statement is from</span><select id="import-account" data-input="import-account"><option value="">Choose an account</option>${model.accounts.filter((a) => !a.derived).map((a) => `<option value="${esc(a.name)}"${draft.account === a.name ? " selected" : ""}>${esc(a.name)}</option>`).join("")}</select></label>
+    <label class="field block"><span>Statement lines</span><textarea id="import-text" rows="5" spellcheck="false" placeholder="2026-12-03, Example Store, 21.50" data-input="import-text">${esc(draft.text ?? "")}</textarea></label>
+    ${REGIONS.india ? `<div class="import-opts">
+      <label class="check"><input type="checkbox" id="import-dayfirst"> Dates are day first, as on Indian statements</label>
+      <label class="field inline"><span>Holdings source</span><input id="import-source" type="text" autocomplete="off" placeholder="Broker"></label>
+    </div>` : ""}
+    <div class="actions"><button type="button" class="btn" data-action="import-review">Review</button><span id="import-note" class="hint" role="status"></span></div>
+    <div id="import-result" aria-live="polite"></div>`);
+
+  const install = panel("On your phone and Mac", `
+    <p class="hint">${standalone ? "MoneySpace is running as an installed app." : "iPhone: open MoneySpace in Safari, tap Share, then Add to Home Screen. Mac: in Safari choose File, Add to Dock, or in Chrome use the install button in the address bar."}</p>
+    <p class="hint">Each device signs in to Google on its own. The installed app cannot send payment reminders. Use calendar reminders for your target dates.</p>`);
+
+  const privacy = panel("Privacy on this device", `
+    <label class="field block"><span>Sign out by itself after no use for</span><select data-change="auto-signout">${[[0, "Never"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"]].map(([v, t]) => `<option value="${v}"${(ctx.autoSignOut ?? 0) === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+    <p class="hint">Signing out clears every figure from this tab; Google sign-in brings it back. Whatever you choose, the screen is covered whenever MoneySpace is in the background, and Hide amounts hides figures, notes and data checks while you look.</p>`);
+
+  const session = panel("This device", `
+    <div class="actions">
+      ${mode === "sample" ? '<button type="button" class="btn" data-action="signout">Leave sample data</button>' : '<button type="button" class="btn" data-action="signout">Sign out</button><button type="button" class="btn quiet" data-action="forget">Sign out and forget this sheet</button>'}
+    </div>
+    <p class="hint">Signing out clears all financial data from this tab. The access token is kept in memory only and is never stored. Only your privacy setting and the sheet's ID are remembered on this device.</p>`);
+
+  return `${VAULT_LINK}<div class="two-col"><div class="stack">${data}${problems}</div><div class="stack">${importer}${privacy}${install}${session}</div></div>`;
+}
+
+export function importResult(result, f) {
+  if (!result) return "";
+  if (result.holdings) {
+    const h = result.holdings;
+    const rupees = (n) => (n === null ? "" : f.masked ? "Hidden" : esc(`₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`));
+    return `${h.errors.length ? `<ul class="plain bad-text">${h.errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
+      ${h.rows.length ? `<p class="lede">${h.rows.length} holding${h.rows.length === 1 ? "" : "s"} read. The same security on two lines is merged.</p>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Holding</th><th scope="col" class="r">Quantity</th><th scope="col" class="r">Invested</th><th scope="col" class="r">Value</th></tr></thead>
+      <tbody>${h.rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="r num">${f.masked ? "Hidden" : esc(String(Math.round(r.quantity * 10000) / 10000))}</td><td class="r num">${rupees(r.invested)}</td><td class="r num">${rupees(r.value)}</td></tr>`).join("")}</tbody></table></div>
+      <div class="actions"><button type="button" class="btn" data-action="import-copy">Copy rows for India Investments</button><span id="import-copied" class="hint" role="status"></span></div>
+      <p class="hint">Replace this source's old rows in the India Investments tab with these. Columns: ${esc(result.header.join(", "))}.</p>` : ""}`;
+  }
+  const { rows, errors, summary } = result;
+  const flag = { new: "New", duplicate: "Already in sheet", possible: "Possible duplicate, check" };
+  return `
+    ${errors.length ? `<ul class="plain bad-text">${errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
+    ${rows.length ? `<p class="lede">${summary.fresh} new, ${summary.duplicates} already in sheet, ${summary.possible} possible duplicate${summary.possible === 1 ? "" : "s"}${summary.needsReview ? `, ${summary.needsReview} need a category` : ""}</p>
+    <p class="hint">${result.flipped ? "Purchases in this statement are written as negative numbers, so they were read that way." : result.signUnclear ? "This statement mixes positive and negative amounts. Check that purchases and refunds are the right way round." : "Purchases are read as positive amounts and money back as negative."} <button type="button" class="btn quiet" data-action="import-flip">Read amounts the other way</button></p>
+    <p class="hint">New rows: purchases ${f.money(summary.purchases)}, refunds ${f.money(summary.refunds)}, payments ${f.money(summary.payments)}.</p>
+    <div class="table-wrap"><table><thead><tr><th scope="col">Copy</th><th scope="col">Date</th><th scope="col">Merchant</th><th scope="col">Category</th><th scope="col">Type</th><th scope="col" class="r">Amount</th><th scope="col">Check</th></tr></thead>
+    <tbody>${rows.map((r, i) => `<tr><td><input type="checkbox" data-import-row="${i}" aria-label="Include ${esc(r.merchant)}"${r.keep ?? r.duplicate !== "duplicate" ? " checked" : ""}></td><td>${esc(formatDate(r.date))}</td><td>${esc(r.merchant)}</td><td>${r.category ? esc(r.category) : '<span class="warn-text">Needs review</span>'}</td><td>${esc(r.type)}</td><td class="r num">${f.money(r.amount)}</td><td class="${r.duplicate === "new" && !r.needsReview ? "" : "warn-text"}">${flag[r.duplicate]}${r.needsReview ? `${r.duplicate === "new" ? "" : "; "}goes in as Review` : ""}</td></tr>`).join("")}</tbody></table></div>
+    <div class="actions"><button type="button" class="btn" data-action="import-copy">Copy ticked rows for the sheet</button><button type="button" class="btn quiet" data-action="import-csv">Download as CSV</button><span id="import-copied" class="hint" role="status"></span></div>
+    <p class="hint">For ${esc(result.account)}. Paste below the last row of the US Transactions tab. Each row has its own transaction ID, so importing the same statement again adds nothing twice. Rows without a recognised category go in as Review and are not counted until you set one.</p>` : ""}`;
+}

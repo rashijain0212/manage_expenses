@@ -22,22 +22,12 @@ export function sampleValues(today) {
     ],
     spending: [
       ["Month", "Category", "Net USD", "Source"],
-      [month, "Housing", 1650, "Northgate Bank"],
-      [month, "Groceries", 284.36, "Maple Rewards Visa"],
-      [month, "Shopping", 312.9, "Maple Rewards Visa"],
-      [month, "Software & AI", 148, "Cedar Card"],
-      [month, "Dining", 96.45, "Cedar Card"],
-      [month, "Health & Wellness", 80, "Cedar Card"],
-      [month, "Bank fees", 12, "Harbor Credit Union"],
-      [month, "Transportation", 77.9, "Cedar Card"],
-      [month, "Entertainment", 15.99, "Cedar Card"],
-      [prior, "Housing", 1650, "Northgate Bank"],
-      [prior, "Groceries", 402.11, "Maple Rewards Visa"],
-      [prior, "Shopping", 188.4, "Maple Rewards Visa"],
-      [prior, "Software & AI", 96, "Cedar Card"],
-      [prior, "Dining", 143.2, "Cedar Card"],
-      [prior, "Travel", 265, "Maple Rewards Visa"],
-      [prior, "Health & Wellness", 160, "Cedar Card"],
+      // An older month known only as totals: no transactions behind it.
+      [previousMonth(previousMonth(prior)), "Housing", 1650, "Northgate Bank"],
+      [previousMonth(previousMonth(prior)), "Groceries", 402.11, "Maple Rewards Visa"],
+      [previousMonth(previousMonth(prior)), "Shopping", 188.4, "Maple Rewards Visa"],
+      [previousMonth(previousMonth(prior)), "Dining", 143.2, "Cedar Card"],
+      [previousMonth(previousMonth(prior)), "Travel", 265, "Maple Rewards Visa"],
     ],
     deadlines: [
       ["Account", "Due date", "Statement USD", "Minimum USD", "Status", "Notes", "Pay/check by"],
@@ -81,28 +71,38 @@ export function sampleValues(today) {
     transactions: (() => {
       const two = previousMonth(prior);
       const day = (m, d) => `${m}-${String(d).padStart(2, "0")}`;
-      const rows = [["Transaction ID", "Date", "Description", "Amount USD", "Category", "Subcategory", "Type", "Account", "Source"]];
+      const rows = [["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Account ID", "Transaction ID", "Merchant", "Subcategory", "Spending status", "Original category", "Category confidence", "Transfer reference", "Currency", "Review note"]];
       let n = 0;
-      const add = (date, merchant, amount, category, type = "Purchase", account = "Maple Rewards Visa", sub = "") => rows.push([`S-${String(++n).padStart(4, "0")}`, date, merchant, amount, category, sub, type, account, "Sample"]);
+      const TIDY = [[/greenleaf/i, "Greenleaf Market"], [/harbor fuel/i, "Harbor Fuel"], [/pine stream/i, "Pine Stream TV"], [/quickbite/i, "QuickBite Delivery"]];
+      const add = (date, merchant, amount, category, type = "Purchase", account = "Maple Rewards Visa", sub = "", status = "Included", note = "") => rows.push([date, merchant, amount, category, type, account, "Sample", "", `S-${String(++n).padStart(4, "0")}`, TIDY.find(([p]) => p.test(merchant))?.[1] ?? merchant, sub, status, category, "Sample", "", "USD", note]);
       for (const [m, scale] of [[two, 1.1], [prior, 1.25], [month, 1]]) {
         const d = (x) => (m === month ? inMonth(x) : day(m, x));
+        add(d(1), "Lakeview Apartments rent", 1650, "Housing", "Purchase", "Everyday Checking");
         add(d(1), "GREENLEAF MARKET #204", Math.round(8840 * scale) / 100, "Groceries");
         add(d(2), "Greenleaf Market", Math.round(6420 * scale) / 100, "Groceries");
         add(d(3), "Harbor Fuel 0031", 41.2, "Transportation", "Purchase", "Maple Rewards Visa", "Gas");
-        add(d(4), "PINE STREAM TV", 15.99, "Entertainment", "Purchase", "Cedar Card");
+        add(d(4), "PINE STREAM TV", 15.99, "Subscriptions", "Purchase", "Cedar Card");
         add(d(4), "Cloud Notes Pro", 48, "Software & AI", "Purchase", "Cedar Card");
         add(d(5), "Northside General Store", Math.round(5210 * scale) / 100, "Shopping");
         add(d(6), "Northside General Store", 36.4, "Groceries");
+        add(d(6), "Stillwater Massage", 80, "Health & Wellness", "Purchase", "Cedar Card");
         add(d(7), "QuickBite Delivery", Math.round(2890 * scale) / 100, "Dining", "Purchase", "Cedar Card", "Food delivery");
         add(d(8), "QUICKBITE DELIVERY*ORDER", 19.75, "Dining", "Purchase", "Cedar Card", "Food delivery");
         add(d(8), "City Rides", 14.6, "Transportation", "Purchase", "Cedar Card", "Rides");
         add(d(9), "City Rides", 22.1, "Transportation", "Purchase", "Cedar Card", "Rides");
         add(d(9), "Parcel Depot Online", Math.round(7460 * scale) / 100, "Shopping");
+        add(d(2), "Monthly maintenance fee", 8, "Bank fees", "Fee", "Harbor Checking");
+        // Not spending: pay, a repayment and both of its sides, transfers.
+        add(d(1), "Brightside Studio payroll", -3200, "Salary", "Income", "Everyday Checking", "", "Excluded");
+        add(d(3), "Rainy Day Savings interest", -6.4, "Interest", "Income", "Rainy Day Savings", "", "Excluded");
+        add(d(5), "Cedar Card payment", 350, "Card payment", "Card repayment", "Everyday Checking", "", "Excluded");
+        add(d(5), "Payment received, thank you", -350, "Card payment", "Card repayment", "Cedar Card", "", "Excluded");
+        add(d(5), "Summit Brokerage transfer", 500, "Investment", "Transfer", "Everyday Checking", "", "Excluded");
+        add(d(7), "Transfer to family", 400, "Family transfer", "Transfer", "Everyday Checking", "", "Excluded");
       }
-      add(day(prior, 12), "Parcel Depot Online", 31.5, "Shopping", "Refund");
+      add(day(prior, 12), "Parcel Depot Online", -31.5, "Shopping", "Refund");
       add(day(prior, 14), "Skyline Air", 265, "Travel");
-      add(inMonth(5), "Summit Brokerage transfer", 500, "Investment", "Transfer", "Everyday Checking");
-      add(inMonth(5), "Cedar Card payment", 350, "Card payment", "Payment", "Everyday Checking");
+      add(inMonth(8), "Card adjustment", 0.11, "", "Adjustment", "Cedar Card", "", "Review", "Purpose not clear from the statement");
       return rows;
     })(),
     offers: [

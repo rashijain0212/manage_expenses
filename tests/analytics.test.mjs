@@ -155,12 +155,16 @@ test("fees marked Included count; detail above the summary is shown, not capped;
   assert.deepEqual(a.categories.find((c) => c.category === "Financial fees").total, 1550);
   assert.equal(a.total, 30550);
   // Detail is larger than the summary: the ratio is above 1, never clipped.
-  assert.deepEqual([a.coverage.recorded, a.coverage.detailed], [30550, 30550]);
+  // Each month uses whichever source records more, never both: October
+  // from its transactions, November from its summary, December from its
+  // transactions because they add up to more than the summary.
+  assert.deepEqual([...m.spendingBasis].map(([k, v]) => [k, v.basis]).sort(), [["2024-12", "ledger"], ["2026-10", "ledger"], ["2026-11", "summary"], ["2026-12", "ledger"]]);
+  assert.deepEqual([a.coverage.recorded, a.coverage.detailed], [39550, 30550]);
   const dec = analyze(m, { months: ["2026-12"] }).coverage;
-  assert.deepEqual([dec.recorded, dec.detailed], [21550, 26550]);
-  assert.ok(dec.ratio > 1);
+  assert.deepEqual([dec.recorded, dec.detailed], [26550, 26550]);
+  assert.equal(dec.ratio, 1);
   assert.deepEqual(dec.byCategory.map((r) => [r.key, r.recorded, r.detailed, r.difference]), [["Groceries", 20000, 25000, 5000], ["Financial fees", 1550, 1550, 0]]);
-  assert.deepEqual(dec.byAccount.map((r) => [r.key, r.difference]), [["Red Card", 5000], ["Blue Card", 0]]);
+  assert.deepEqual(dec.byAccount, [], "a Source written in words is never read as an account");
   // By month: a summary with no transactions, and transactions with no
   // summary, are each said so instead of being shown as zero.
   assert.deepEqual(a.coverage.byMonth.map((r) => [r.key, r.recorded, r.detailed, r.difference]), [["2026-10", null, 4000, null], ["2026-11", 9000, null, null], ["2026-12", 21550, 26550, 5000]]);
@@ -171,11 +175,13 @@ test("fees marked Included count; detail above the summary is shown, not capped;
   const { formatters } = await import("../src/ui/html.mjs");
   const ctx = (ui, masked = false) => ({ model: m, today: TODAY, f: formatters(masked, "USD"), ui: { month: "2026-12", ...ui }, mode: "live", checkedAt: 0, standalone: false });
   const html = views.spending(ctx({}));
-  assert.match(html, /which is <strong class="num">\$50\.00<\/strong> more than/);
+  assert.match(html, /<strong class="figure num">\$265\.50<\/strong>/, "the page total is the ledger's, not the smaller summary");
+  assert.match(html, /Added up from 3 transactions/);
+  assert.doesNotMatch(html, /more than the/);
   assert.match(html, /<option value="y2024">2024<\/option>/);
   const range = views.spending(ctx({ tx: { period: "3" } }));
   assert.match(range, /November 2026<\/span><span class="rank-bar"><\/span><span class="rank-sum"><span class="meta">No records/);
-  assert.match(range, /Average month<\/dt><dd class="num">Not shown/, "the one complete month has no transactions, so no average is made from partial ones");
+  assert.doesNotMatch(range, /Average complete month/, "the one complete month has no transactions, so no average is made from partial ones");
   assert.match(views.spending(ctx({ tx: { period: "y2024" } })), /\$30\.00/);
 });
 
@@ -186,6 +192,8 @@ test("the Vault lists where details are kept and never the details", async () =>
   v.accounts[0].push("Account number", "Vault item");
   v.accounts[1].push("123456789012", "Alpha checking entry");
   v.accounts[5].push("3782 822463 10005", "https://vault.example/item/abc");
+  v.accounts[2].push("", "https://my.1password.com/vaults/abc/allitems/def");
+  v.accounts[3].push("", "https://1password.com.evil.example/login");
   v.accounts[6].push("", "javascript:alert(1)");
   const m = decode(v);
   const ctx = (masked) => ({ model: m, today: TODAY, f: formatters(masked, "USD"), ui: {}, mode: "live", checkedAt: 0, standalone: false });
@@ -194,11 +202,15 @@ test("the Vault lists where details are kept and never the details", async () =>
   assert.match(html, /••••0005/, "a 15-digit card number shows its last four only");
   assert.doesNotMatch(html, /123456789012|3782|822463/);
   assert.match(html, /Alpha checking entry/);
-  assert.match(html, /<a href="https:\/\/vault\.example\/item\/abc" target="_blank" rel="noopener noreferrer">Open the entry<\/a>/);
+  // A link opens only when it points to a recognised password manager.
+  assert.match(html, /<a href="https:\/\/my\.1password\.com\/vaults\/abc\/allitems\/def" target="_blank" rel="noopener noreferrer">Open in 1password\.com<\/a>/);
+  assert.doesNotMatch(html, /vault\.example|evil\.example/, "an unknown or look-alike address is neither linked nor shown");
+  assert.equal((html.match(/Link not opened/g) ?? []).length, 2);
+  assert.equal(m.warnings.filter((w) => /does not point to a recognised password manager/.test(w)).length, 2);
   assert.doesNotMatch(html, /href="javascript/, "only https links become links");
   assert.ok(m.warnings.some((w) => /full account number is in the sheet/.test(w)));
   const hidden = views.vault(ctx(true));
-  assert.doesNotMatch(hidden, /••••\d|Alpha checking entry|vault\.example/);
+  assert.doesNotMatch(hidden, /••••\d|Alpha checking entry|vault\.example|1password/);
 });
 
 test("the Spending page: one filter set, drill-down, coverage, privacy and country separation", async () => {
@@ -211,7 +223,7 @@ test("the Spending page: one filter set, drill-down, coverage, privacy and count
   ), inTransactions: [["Date", "Description", "Amount INR", "Category", "Type", "Account"], ["2026-12-02", "Fresh Basket", 1840.5, "Groceries", "Purchase", "Lotus Savings"]], inSpending: [["Month", "Category", "Net INR", "Source"], ["2026-12", "Groceries", 1840.5, "Lotus Savings"]] });
   const ctx = (mod, ui = {}, masked = false) => ({ model: mod, today: TODAY, f: formatters(masked, mod.currency), ui: { month: "2026-12", ...ui }, mode: "live", checkedAt: 0, standalone: false });
   const html = views.spending(ctx(m));
-  assert.match(html, /Where your money goes/);
+  assert.match(html, /Spending and refunds/);
   assert.match(html, /<strong>Uber Eats<\/strong>/);
   assert.match(html, /Food delivery/);
   assert.match(html, /Merchant detail covers/);
@@ -223,7 +235,7 @@ test("the Spending page: one filter set, drill-down, coverage, privacy and count
   const one = views.spending(ctx(m, { tx: { merchant: "Corner Grocer" } }));
   assert.doesNotMatch(one, /<strong>Uber Eats<\/strong>/);
   assert.match(one, /Clear 1 filter/);
-  assert.match(one, /1 in December 2026/);
+  assert.match(one, /1 transaction in December 2026/);
   // Hide amounts leaves no figure and no bar length behind.
   const hidden = views.spending(ctx(m, {}, true));
   assert.doesNotMatch(hidden, /\$\s?\d/);

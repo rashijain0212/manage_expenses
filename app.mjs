@@ -10,16 +10,16 @@ import { formatDate, todayISO } from "./src/dates.mjs";
 import { toCents } from "./src/money.mjs";
 import { freshness, utilizationAfter } from "./src/calc.mjs";
 import { setting } from "./src/schema.mjs";
-import { HOLDINGS_HEADER, flagDuplicates, holdingsToSheetRows, looksLikeHoldings, parseHoldings, parseImport, summarize, toSheetRows } from "./src/importer.mjs";
+import { HOLDINGS_HEADER, LEDGER_HEADER, flagDuplicates, holdingsToSheetRows, ledgerRow, looksLikeHoldings, parseHoldings, parseImport, summarize, toCsv, toLedgerRows } from "./src/importer.mjs";
 import { esc, formatters, icon } from "./src/ui/html.mjs";
 import * as views from "./src/ui/views.mjs";
 
-const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
+const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault directory", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit"];
 // The sidebar has room for the Vault; the phone tab bar keeps five items
 // and reaches the Vault from Accounts and Settings.
 const SIDE_NAV = [...NAV, "vault"];
-const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing";
+const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing", KEY_LOCK = "moneyspace.autoSignOut";
 
 // Only display preferences and the sheet's ID are ever stored. Never tokens or data.
 const store = {
@@ -37,7 +37,9 @@ const state = {
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
   region: REGIONS.india && store.get(KEY_REGION) === "india" ? "india" : "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: store.get(KEY_HOUSING) === "1" }, importRows: null,
 };
-let timer = null, expiryTimer = null, lastError = null;
+let timer = null, expiryTimer = null, lastError = null, idleTimer = null, lastActive = Date.now();
+// Minutes without use before signing out by itself. 0 is off. A preference only.
+const lockMinutes = () => { const n = Number(store.get(KEY_LOCK)); return [5, 15, 30].includes(n) ? n : 0; };
 
 // ---- Errors in plain language ----------------------------------------------
 
@@ -93,8 +95,10 @@ const refresher = createRefresher({
 });
 
 function endSession() {
-  clearTimeout(timer); clearTimeout(expiryTimer);
+  clearTimeout(timer); clearTimeout(expiryTimer); clearTimeout(idleTimer);
   refresher.reset();
+  // What was typed or filtered belongs to the session that is ending.
+  Object.assign(state.ui, { tx: {}, importDraft: null, cardQuery: "", cardAmount: "" });
   Object.assign(state, { mode: "out", session: null, model: null, checkedAt: null, busy: false, expired: false, loadProblem: null, candidates: null, needLink: false, importRows: null });
   lastError = null;
 }
@@ -112,7 +116,13 @@ async function refreshNow(showBusy = true) {
 }
 
 async function startLive(session) {
+  // A new sign-in may be a different Google account. Nothing read with the
+  // earlier one stays on screen or in memory while the new one loads, and
+  // an answer still on its way for the earlier one is thrown away.
+  refresher.reset();
+  state.model = null; state.checkedAt = null; state.importRows = null; state.loadProblem = null;
   state.session = session; state.mode = "live"; state.expired = false; state.authProblem = null; state.busy = true;
+  armIdle();
   clearTimeout(expiryTimer);
   expiryTimer = setTimeout(() => { state.expired = true; state.session = null; clearTimeout(timer); render(); }, Math.max(0, session.expiresAt - Date.now()));
   if (!state.sheetId) {
@@ -160,6 +170,26 @@ async function signIn() {
   }
 }
 
+// Optional: sign out after a set time without use. Signing out is the lock:
+// it clears every figure from memory, and Google sign-in opens it again.
+function armIdle() {
+  clearTimeout(idleTimer);
+  lastActive = Date.now();
+  const minutes = lockMinutes();
+  if (!minutes || state.mode !== "live") return;
+  idleTimer = setTimeout(idleCheck, minutes * 60_000);
+}
+function idleCheck() {
+  const minutes = lockMinutes();
+  if (!minutes || state.mode !== "live") return;
+  const left = minutes * 60_000 - (Date.now() - lastActive);
+  if (left > 0) { idleTimer = setTimeout(idleCheck, left); return; }
+  signOut();
+  state.authProblem = { title: "Signed out after a while without use", text: `MoneySpace signs out after ${minutes} minutes without use. Your data was cleared from this tab. Sign in to continue.` };
+  render();
+}
+for (const type of ["pointerdown", "keydown", "scroll"]) document.addEventListener(type, () => { lastActive = Date.now(); }, { passive: true, capture: true });
+
 function signOut({ forget = false } = {}) {
   const token = state.session?.token;
   endSession();
@@ -185,7 +215,7 @@ function inView() {
 
 function context() {
   const model = inView();
-  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone };
+  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes() };
 }
 
 function navLinks(withLabels, list = NAV) {
@@ -251,6 +281,12 @@ function render() {
   renderChrome();
   const view = $("view");
   const focusId = document.activeElement?.id;
+  // A refresh redraws the page. What was open, and where the page was
+  // scrolled to, is put back, so reading is not interrupted.
+  const samePage = view.dataset.page === state.page;
+  const keyOf = (d, i) => d.dataset.keep || `${d.querySelector("summary")?.textContent.trim().slice(0, 48)}#${i}`;
+  const opened = new Map(samePage ? [...view.querySelectorAll("details")].map((d, i) => [keyOf(d, i), d.open]) : []);
+  const scrollY = window.scrollY;
   if (state.mode === "out" || state.mode === "choose") {
     view.innerHTML = views.signIn({ busy: state.busy, error: state.authProblem, candidates: state.candidates, needLink: state.needLink, standalone });
     document.title = "MoneySpace";
@@ -260,8 +296,12 @@ function render() {
       : skeleton();
   } else {
     view.innerHTML = views[state.page](context());
+    view.dataset.page = state.page;
     if (state.page === "settings" && state.importRows) renderImport();
+    [...view.querySelectorAll("details")].forEach((d, i) => { const was = opened.get(keyOf(d, i)); if (was !== undefined) d.open = was; });
+    if (samePage && window.scrollY !== scrollY) window.scrollTo(0, scrollY);
   }
+  if (state.mode === "out" || state.mode === "choose" || !state.model) delete view.dataset.page;
   if (focusId && $(focusId) && document.activeElement !== $(focusId)) $(focusId).focus({ preventScroll: true });
 }
 
@@ -285,7 +325,7 @@ const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
-  "tx-clear": () => { const { period, from, to, sort } = state.ui.tx ?? {}; state.ui.tx = { period, from, to, sort }; render(); },
+  "tx-clear": () => { const { period, from, to, sort, q } = state.ui.tx ?? {}; state.ui.tx = { period, from, to, sort, q }; render(); },
   "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; store.set(KEY_HOUSING, state.ui.noHousing ? "1" : "0"); render(); },
   // Months and periods differ per country, so those choices start over.
   region: (el) => { state.region = REGIONS.india && el.dataset.value === "india" ? "india" : "us"; store.set(KEY_REGION, state.region); Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },
@@ -300,16 +340,22 @@ const actions = {
   "dismiss-hint": () => { store.set(KEY_HINT, "1"); renderChrome(); },
   "import-review": () => {
     const input = $("import-text").value;
-    if (looksLikeHoldings(input)) {
-      state.importRows = { holdings: parseHoldings(input, { source: $("import-source").value.trim() || "Zerodha", asOf: todayISO() }), header: HOLDINGS_HEADER };
+    if (REGIONS.india && looksLikeHoldings(input)) {
+      state.importRows = { holdings: parseHoldings(input, { source: $("import-source")?.value.trim() || "Broker", asOf: todayISO() }), header: HOLDINGS_HEADER };
       renderImport();
       return;
     }
-    const parsed = parseImport(input, { dayFirst: $("import-dayfirst").checked });
-    const rows = flagDuplicates(parsed.rows, state.model?.zolve ?? []);
-    state.importRows = { rows, errors: parsed.errors, summary: summarize(rows) };
+    // Every row belongs to an account, so the account comes first.
+    const account = state.model?.accounts.find((a) => a.name === $("import-account").value) ?? null;
+    if (!account) { $("import-note").textContent = "Choose the account this statement is from first."; $("import-account").focus(); return; }
+    $("import-note").textContent = "";
+    const parsed = parseImport(input, { dayFirst: Boolean($("import-dayfirst")?.checked), card: account.type === "credit", flip: state.ui.importDraft?.flip ?? null });
+    const rows = flagDuplicates(parsed.rows, state.model?.transactions ?? [], account);
+    state.importRows = { rows, errors: parsed.errors, summary: summarize(rows), account: account.name, flipped: parsed.flipped, signUnclear: parsed.signUnclear };
     renderImport();
   },
+  // The statement's sign convention, turned round by hand when the guess is wrong.
+  "import-flip": () => { state.ui.importDraft = { ...state.ui.importDraft, flip: !state.importRows?.flipped }; actions["import-review"](); },
   "import-copy": async () => {
     if (state.importRows?.holdings) {
       const status = $("import-copied");
@@ -317,13 +363,37 @@ const actions = {
       catch { status.textContent = "Copy was blocked by the browser. Select the rows in the table and copy them by hand."; }
       return;
     }
-    const picked = [...document.querySelectorAll("[data-import-row]")].filter((box) => box.checked).map((box) => state.importRows.rows[Number(box.dataset.importRow)]);
+    const picked = pickedImport();
     const note = $("import-copied");
     if (!picked.length) { note.textContent = "No rows are ticked."; return; }
-    try { await navigator.clipboard.writeText(toSheetRows(picked)); note.textContent = `${picked.length} row${picked.length > 1 ? "s" : ""} copied. Paste into the Zolve Activity tab.`; }
-    catch { note.textContent = "Copy was blocked by the browser. Select the rows in the table and copy them by hand."; }
+    try { await navigator.clipboard.writeText(toLedgerRows(picked, importAccount())); note.textContent = `${picked.length} row${picked.length > 1 ? "s" : ""} copied. Paste below the last row of the US Transactions tab.`; }
+    catch { note.textContent = "Copy was blocked by the browser. Use Download as CSV instead."; }
+  },
+  "import-csv": () => {
+    const picked = pickedImport();
+    if (!picked.length) { $("import-copied").textContent = "No rows are ticked."; return; }
+    download("moneyspace-import.csv", toCsv(LEDGER_HEADER, picked.map((r) => ledgerRow(r, importAccount()))));
+    $("import-copied").textContent = `${picked.length} row${picked.length > 1 ? "s" : ""} saved as a file on this device.`;
+  },
+  "tx-more": () => { state.ui.tx = { ...state.ui.tx, shown: (Number(state.ui.tx?.shown) || 100) + 100 }; $("tx-list").innerHTML = views.transactionList(context()); },
+  "tx-export": () => {
+    const data = views.transactionExport(context());
+    if (!data?.rows.length) { $("tx-exported").textContent = "Nothing to export."; return; }
+    download("moneyspace-transactions.csv", toCsv(data.header, data.rows));
+    $("tx-exported").textContent = `${data.rows.length} transactions saved as a file on this device.`;
   },
 };
+
+const importAccount = () => state.model?.accounts.find((a) => a.name === state.importRows?.account) ?? null;
+const pickedImport = () => (state.importRows?.rows ?? []).filter((r) => r.keep ?? r.duplicate !== "duplicate");
+
+// Saves text as a file on this device. Nothing is sent anywhere.
+function download(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest("[data-action]");
@@ -333,9 +403,14 @@ document.addEventListener("click", (event) => {
 document.addEventListener("change", (event) => {
   const key = event.target.dataset.change;
   if (["month", "period", "from", "to"].includes(key)) { state.ui[key] = event.target.value; render(); }
-  if (key?.startsWith("tx-")) { state.ui.tx = { ...state.ui.tx, [key.slice(3)]: event.target.value }; render(); }
+  // A new filter starts the list again from its first page.
+  if (key?.startsWith("tx-")) { state.ui.tx = { ...state.ui.tx, [key.slice(3)]: event.target.value, shown: 0 }; render(); }
+  if (key === "auto-signout") { store.set(KEY_LOCK, event.target.value); armIdle(); }
+  if (event.target.dataset.importRow !== undefined && state.importRows?.rows) state.importRows.rows[Number(event.target.dataset.importRow)].keep = event.target.checked;
+  if (event.target.dataset.input === "import-account") state.ui.importDraft = { ...state.ui.importDraft, account: event.target.value };
 });
 
+let searchTimer = null;
 document.addEventListener("input", (event) => {
   const el = event.target;
   if (el.dataset.input === "calc") {
@@ -352,6 +427,12 @@ document.addEventListener("input", (event) => {
     $("guide-result").innerHTML = views.cardGuideResult(context());
     if (wasOpen && $("guide-more")) $("guide-more").open = true;
     for (const chip of document.querySelectorAll('[data-action="card-pick"]')) chip.setAttribute("aria-pressed", String(chip.dataset.value.toLowerCase() === state.ui.cardQuery.trim().toLowerCase()));
+  }
+  if (el.dataset.input === "import-text") state.ui.importDraft = { ...state.ui.importDraft, text: el.value, flip: null };
+  if (el.dataset.input === "tx-search") {
+    state.ui.tx = { ...state.ui.tx, q: el.value, shown: 0 };
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { if ($("tx-list")) $("tx-list").innerHTML = views.transactionList(context()); }, 120);
   }
   if (el.dataset.input === "search") {
     const term = el.value.trim().toLowerCase();
@@ -371,8 +452,17 @@ document.addEventListener("submit", (event) => {
   else { state.mode = "out"; render(); }
 });
 
+// While MoneySpace is in the background its figures are covered, so the
+// app switcher and a glance at a parked tab show nothing.
+const cover = (on) => { if (on) document.documentElement.dataset.cover = "1"; else delete document.documentElement.dataset.cover; };
+window.addEventListener("pagehide", () => cover(true));
+window.addEventListener("pageshow", () => cover(false));
+
 document.addEventListener("visibilitychange", () => {
+  cover(document.hidden);
   if (document.hidden) { clearTimeout(timer); return; }
+  // Time spent in the background counts towards signing out.
+  if (lockMinutes() && state.mode === "live" && Date.now() - lastActive >= lockMinutes() * 60_000) { idleCheck(); return; }
   if (state.mode !== "live" || state.expired) return;
   if (isExpired(state.session)) { state.expired = true; state.session = null; render(); return; }
   if (!refresher.lastSuccess || Date.now() - refresher.lastSuccess > 30_000) refreshNow(false).then(schedule); else schedule();

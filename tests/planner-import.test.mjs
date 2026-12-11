@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { model, TODAY, values } from "./fixtures.mjs";
 import { decode } from "../src/schema.mjs";
 import { insights, paymentPlan } from "../src/planner.mjs";
-import { flagDuplicates, parseImport, summarize, toSheetRows } from "../src/importer.mjs";
+import { LEDGER_HEADER, flagDuplicates, parseImport, summarize, toLedgerRows } from "../src/importer.mjs";
 
 test("plan order: target dates first, optional utilization payments after", () => {
   const plan = paymentPlan(model(), TODAY);
@@ -62,14 +62,14 @@ test("duplicates are flagged, never removed", () => {
   const rows = flagDuplicates(parsed.rows, existing);
   assert.equal(rows.length, 4);
   // Two identical lines in one statement are two purchases, not a duplicate.
-  assert.deepEqual(rows.map((r) => r.duplicate), ["duplicate", "possible", "new", "new"]);
+  assert.deepEqual(rows.map((r) => r.duplicate), ["duplicate", "new", "new", "new"]);
   assert.equal(rows[3].repeat, true);
   const s = summarize(rows);
-  assert.deepEqual([s.fresh, s.duplicates, s.possible, s.purchases], [2, 1, 1, 1998]);
+  assert.deepEqual([s.fresh, s.duplicates, s.possible, s.purchases], [3, 1, 0, 3998]);
   // Pasting the same statement twice flags only as many rows as the sheet holds.
   const again = flagDuplicates(parseImport("2026-12-03 Tool Shop 20.00\n2026-12-03 Tool Shop 20.00").rows, existing);
   assert.deepEqual(again.map((r) => r.duplicate), ["duplicate", "new"]);
-  assert.equal(toSheetRows([rows[2]]).split("\t").length, 8, "matches the Zolve Activity columns");
+  assert.equal(toLedgerRows([rows[2]], { name: "Red Card", id: "RED-1", type: "credit" }).split("\t").length, LEDGER_HEADER.length, "matches the US Transactions columns");
 });
 
 test("refunds reduce nothing on import by themselves; they are typed", () => {
@@ -443,12 +443,12 @@ test("one transaction list, a housing switch that reaches every figure, and hone
 
   // US: one Transactions list, no card-specific section, totals-only accounts named.
   const us = views.spending(ctx(m));
-  assert.match(us, /<h2>Transactions<\/h2>/);
+  assert.match(us, /<h3>Transactions<\/h3>/);
   assert.doesNotMatch(us, /Zolve card transactions/);
   assert.match(us, /Corner Grocer/);
   assert.doesNotMatch(us, /Bus Pass/, "another month's row is not listed by default");
   assert.match(views.spending(ctx(m, { tx: { period: "all" } })), /Bus Pass/);
-  assert.match(us, /Only monthly totals are recorded for [^<]*Alpha Bank/);
+  assert.doesNotMatch(us, /Only monthly totals are recorded/, "no warning is built from Source wording");
   assert.equal(m.transactions[0].account, "Zolve", "rows without an account column take the tab's name");
 
   // Exclude housing changes the total, the shares and the comparison together.

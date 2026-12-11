@@ -5,6 +5,7 @@
 
 import { storeName } from "./benefits.mjs";
 import { housingTest, monthSpending } from "./calc.mjs";
+import { isSpending, signed, section } from "./ledger.mjs";
 
 const SUBCATEGORIES = [
   [/uber\s*\*?\s*eats|doordash|grubhub|postmates|instacart|swiggy|zomato|deliveroo/i, "Food delivery"],
@@ -12,18 +13,7 @@ const SUBCATEGORIES = [
   [/\b(gas|fuel|petrol|shell|exxon|chevron|mobil)\b/i, "Gas"],
   [/parking|toll/i, "Parking and tolls"],
 ];
-const NOT_SPENDING = /invest|transfer|card payment|repay|remittance/i;
-
-// Purchases and their refunds are spending. Repayments, transfers, deposits
-// and investment purchases are not, whatever store they name.
-// A row the sheet marks Excluded or Review is never spending; one it marks
-// Included is, if it is a purchase or a refund.
-// Included covers fees and interest too, whatever their type says.
-export const isSpending = (row) => (row.status ? row.status === "included" : (row.type === "purchase" || row.type === "refund") && !NOT_SPENDING.test(row.category));
-
-// Purchases count up, refunds count down, whatever sign the sheet used.
-// A row the sheet classified keeps its own sign: money out is positive.
-export const signed = (row) => (row.amount === null ? 0 : row.type === "refund" ? -Math.abs(row.amount) : row.status && row.type !== "purchase" ? row.amount : Math.abs(row.amount));
+export { isSpending, signed, section } from "./ledger.mjs";
 
 const addMonths = (month, n) => { const [y, m] = month.split("-").map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`; };
 
@@ -44,9 +34,13 @@ export function analyze(model, { months, account = "", category = "", subcategor
   const named = inPeriod.map((r) => { const name = (r.named ? r.merchant : storeName(r.merchant, favourites)) || r.merchant || "No description"; return { ...r, name, sub: r.subcategory || SUBCATEGORIES.find(([p]) => p.test(r.merchant) || p.test(name))?.[1] || "" }; });
   const term = merchant.trim().toLowerCase();
   const rows = named.filter((r) => (!account || r.account === account) && (!category || r.category === category) && (!subcategory || r.sub === subcategory) && (!term || r.name.toLowerCase() === term)
-    && (!type || (type === "review" ? r.status === "review" : type === "moved" ? !isSpending(r) && r.status !== "review" : isSpending(r) && (type === "refund" ? signed(r) < 0 : signed(r) > 0))) && !(noHousing && housing(r.category)))
+    && (!type || (type === "review" ? r.status === "review" : type === "moved" ? !isSpending(r) && r.status !== "review" : isSpending(r) && (type === "refund" ? signed(r) < 0 : type === "fee" ? r.kind === "fee" : signed(r) > 0))) && !(noHousing && housing(r.category)))
     .sort((a, b) => b.date.localeCompare(a.date));
   const spend = rows.filter(isSpending);
+  // Everything in the period that is not spending, each row in one group.
+  const sections = { repayments: [], transfers: [], income: [], review: [] };
+  for (const r of named) { const where = section(r); if (where !== "spending") sections[where].push(r); }
+  for (const group of Object.values(sections)) group.sort((a, b) => b.date.localeCompare(a.date));
   const list = months ?? [...new Set(spend.map((r) => r.date.slice(0, 7)))].sort();
 
   const merchants = new Map(), categories = new Map(), accounts = new Map();
@@ -82,7 +76,7 @@ export function analyze(model, { months, account = "", category = "", subcategor
   const choices = named.filter(isSpending);
   const recorded = filtered || !months ? null : months.reduce((sum, m) => { const s = monthSpending(model, m); return sum + (noHousing ? s.excludingHousing : s.total); }, 0);
   return {
-    rows, months: list, total, count: purchases.length, filtered, review: rows.filter((r) => r.status === "review").length,
+    rows, spend, sections, months: list, total, count: purchases.length, filtered, review: rows.filter((r) => r.status === "review").length,
     // What each filter can be set to, from the whole period, so choosing
     // one filter never empties the others.
     options: { accounts: uniq(named.map((r) => r.account)), categories: uniq(choices.map((r) => r.category)), subcategories: uniq(choices.map((r) => r.sub)), merchants: uniq(choices.map((r) => r.name)) },
@@ -105,16 +99,15 @@ function reconcile(model, months, spend, noHousing, housing) {
   const flat = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
   const add = (map, key, field, value) => { const row = map.get(key) ?? { key, recorded: null, detailed: null }; row[field] = (row[field] ?? 0) + value; map.set(key, row); };
   const byMonth = new Map(months.map((m) => [m, { key: m, recorded: null, detailed: null }])), byCategory = new Map(), byAccount = new Map();
-  const names = new Map((model.accounts ?? []).map((a) => [flat(a.name), a.name]));
-  for (const m of months) {
-    const s = monthSpending(model, m);
-    for (const r of s.rows) {
-      if (noHousing && housing(r.category)) continue;
-      add(byMonth, m, "recorded", r.amount);
-      add(byCategory, r.category, "recorded", r.amount);
-      const account = names.get(flat(String(r.source).replace(/\s+refunds?$/i, "")));
-      if (account) add(byAccount, account, "recorded", r.amount);
-    }
+  // A summary row is tied to an account only by its Account ID. What its
+  // Source column says in words is never read as an account.
+  const ids = new Map((model.accounts ?? []).filter((a) => a.id).map((a) => [flat(a.id), a.name]));
+  for (const r of model.summary ?? model.spending) {
+    if (!months.includes(r.month) || (noHousing && housing(r.category))) continue;
+    add(byMonth, r.month, "recorded", r.amount);
+    add(byCategory, r.category, "recorded", r.amount);
+    const account = r.accountId ? ids.get(flat(r.accountId)) : null;
+    if (account) add(byAccount, account, "recorded", r.amount);
   }
   for (const r of spend) {
     add(byMonth, r.date.slice(0, 7), "detailed", signed(r));
@@ -123,27 +116,44 @@ function reconcile(model, months, spend, noHousing, housing) {
   }
   const rows = (map, sort) => [...map.values()].map((r) => ({ ...r, difference: r.recorded === null || r.detailed === null ? null : r.detailed - r.recorded })).sort(sort);
   const size = (a, b) => Math.max(b.recorded ?? 0, b.detailed ?? 0) - Math.max(a.recorded ?? 0, a.detailed ?? 0);
-  return { byMonth: rows(byMonth, (a, b) => a.key.localeCompare(b.key)), byCategory: rows(byCategory, size), byAccount: rows(byAccount, size) };
+  // Accounts are compared only when the summaries carry Account IDs.
+  const tied = [...byAccount.values()].some((r) => r.recorded !== null);
+  return { byMonth: rows(byMonth, (a, b) => a.key.localeCompare(b.key)), byCategory: rows(byCategory, size), byAccount: tied ? rows(byAccount, size) : [] };
 }
 
-// Charges that come back month after month. "confirmed" when the sheet
-// itself files the store under subscriptions or memberships and it was
-// charged in at least two months. "possible" when nothing says so, but the
-// store was charged once a month, three months or more, for nearly the
-// same amount: a pattern, not a fact.
+// Charges that come back month after month, one line per charge. A store
+// that bills several things (two plans, a plan and a storage add-on) is
+// split by amount, so each is its own line.
+//   confirmed  the sheet files the store under subscriptions or memberships
+//              and the charge appears in at least two months
+//   possible   nothing says so, but it was charged once a month, three
+//              months or more, for nearly the same amount: a pattern only
+//   ended      either of the above whose last charge is over two months
+//              older than the newest transaction in the sheet
 export function recurring(model) {
   const all = analyze(model, {});
-  return all.merchants.map((m) => {
-    const buys = m.rows.filter((r) => signed(r) > 0);
-    const monthsSeen = new Set(buys.map((r) => r.date.slice(0, 7)));
-    if (monthsSeen.size < 2) return null;
-    const amounts = buys.map((r) => Math.abs(r.amount)).sort((a, b) => a - b);
-    const typical = amounts[Math.floor(amounts.length / 2)];
+  const newest = all.spend.map((r) => r.date).sort().pop() ?? "";
+  const cutoff = newest ? addMonths(newest.slice(0, 7), -2) + newest.slice(7) : "";
+  const out = [];
+  for (const m of all.merchants) {
+    const buys = m.rows.filter((r) => signed(r) > 0).sort((a, b) => Math.abs(a.amount) - Math.abs(b.amount));
     const filed = m.rows.some((r) => /subscri|membership|streaming/i.test(`${r.category} ${r.sub}`));
-    const steady = amounts[amounts.length - 1] <= typical * 1.1 && amounts[0] >= typical * 0.9;
-    const monthly = buys.length === monthsSeen.size;
-    const kind = filed ? "confirmed" : steady && monthly && monthsSeen.size >= 3 ? "possible" : null;
-    if (!kind) return null;
-    return { name: m.name, kind, typical, months: monthsSeen.size, last: buys.map((r) => r.date).sort().pop(), category: m.category };
-  }).filter(Boolean).sort((a, b) => (a.kind === b.kind ? b.typical - a.typical : a.kind === "confirmed" ? -1 : 1));
+    // Charges within a tenth of each other are one charge whose price moved.
+    // A filed subscription billed once a month is one charge even when its
+    // price changes; anything else is split by amount.
+    const groups = filed && buys.length === new Set(buys.map((r) => r.date.slice(0, 7))).size ? [buys] : [];
+    if (!groups.length) for (const r of buys) { const g = groups[groups.length - 1]; if (g && Math.abs(r.amount) <= Math.abs(g[0].amount) * 1.1) g.push(r); else groups.push([r]); }
+    const found = [];
+    for (const g of groups) {
+      const monthsSeen = new Set(g.map((r) => r.date.slice(0, 7)));
+      const monthly = g.length === monthsSeen.size;
+      const kind = filed && monthsSeen.size >= 2 ? "confirmed" : monthly && monthsSeen.size >= 3 ? "possible" : null;
+      if (!kind) continue;
+      const last = g.map((r) => r.date).sort().pop();
+      found.push({ name: m.name, kind, typical: Math.abs(g[Math.floor(g.length / 2)].amount), months: monthsSeen.size, last, category: m.category, ended: Boolean(cutoff && last < cutoff) });
+    }
+    for (const item of found) out.push({ ...item, several: found.length > 1 });
+  }
+  const rank = (r) => (r.ended ? 2 : r.kind === "confirmed" ? 0 : 1);
+  return out.sort((a, b) => rank(a) - rank(b) || b.typical - a.typical);
 }
