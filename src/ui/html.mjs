@@ -36,7 +36,28 @@ export function formatters(masked) {
 // a fixed slot; anything else is spread over the palette by a stable hash.
 const CATEGORY_SLOTS = [[/rent|hous|mortgage/i, 0], [/grocer/i, 1], [/shop/i, 2], [/software|subscri|\bai\b/i, 3], [/dining|restaurant|food/i, 4], [/health|wellness|medical/i, 5], [/fee|uncategor|other/i, 6], [/travel|transport|transit/i, 7]];
 const hash = (text) => { let h = 0; for (const ch of String(text)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
-export const colorKey = (name) => { for (const [pattern, slot] of CATEGORY_SLOTS) if (pattern.test(name)) return `k${slot}`; return `k${hash(name) % 8}`; };
+const SLOTS = 12;
+export const colorKey = (name) => { for (const [pattern, slot] of CATEGORY_SLOTS) if (pattern.test(name)) return `k${slot}`; return `k${hash(name) % SLOTS}`; };
+
+// One distinct colour per category across the whole app. Known names keep
+// their usual slot; the rest take the next free one in alphabetical order, so
+// two categories only share a colour once all twelve are in use.
+export function palette(names) {
+  const map = new Map(), used = new Set();
+  const list = [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  for (const name of list) {
+    const fixed = CATEGORY_SLOTS.find(([pattern]) => pattern.test(name));
+    if (fixed && !used.has(fixed[1])) { map.set(name, fixed[1]); used.add(fixed[1]); }
+  }
+  let next = 0;
+  for (const name of list) {
+    if (map.has(name)) continue;
+    while (used.has(next) && used.size < SLOTS) next += 1;
+    const slot = used.size < SLOTS ? next : hash(name) % SLOTS;
+    map.set(name, slot); used.add(slot);
+  }
+  return (name) => (map.has(name) ? `k${map.get(name)}` : "k6");
+}
 
 // Up to two letters standing in for an institution logo.
 export const avatar = (name) => {

@@ -218,7 +218,10 @@ export function monthComparison(model, month, today) {
   const current = monthSpending(model, month);
   const partial = isPartialMonth(month, today);
   if (!prior.hasData) return { available: false, reason: "No earlier month is recorded to compare with.", previous, partial };
-  if (partial) return { available: false, reason: "This month is still in progress, so it is not compared with a full month.", previous, partial, priorTotal: prior.total };
+  // What the earlier month's total covers, so it is never called a full
+  // month when it holds one card's history.
+  const priorLimited = limitedCoverage(model, previous);
+  if (partial) return { available: false, reason: "This month is still in progress, so it is not compared yet.", previous, partial, priorTotal: prior.total, priorLimited };
   // One-institution months are not comparable with months that cover more.
   const limited = [month, previous].filter((m) => limitedCoverage(model, m));
   if (limited.length && current.sources.join() !== prior.sources.join()) {

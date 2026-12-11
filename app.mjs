@@ -209,6 +209,7 @@ function freshnessLine() {
 }
 
 // Header, navigation and banners. Cheap, so it also runs on unchanged refreshes.
+let lastTools = null;
 function renderChrome() {
   const signedIn = (state.mode === "live" || state.mode === "sample");
   $("app").dataset.signedIn = String(signedIn);
@@ -218,6 +219,10 @@ function renderChrome() {
   const owner = state.model ? setting(state.model, "Name", "First name") : "";
   $("page-title").textContent = state.page === "home" ? (owner ? `Hello, ${owner}` : "Hello") : PAGES[state.page];
   $("freshness").textContent = freshnessLine();
+  // Page controls sit beside the title. Only rewritten when they change, so
+  // an open dropdown is not closed by a background refresh.
+  const tools = state.page === "spending" && state.model ? views.monthPicker(context()) : "";
+  if (tools !== lastTools) { $("page-tools").innerHTML = tools; lastTools = tools; }
   $("side-nav").innerHTML = navLinks(PAGES);
   $("tabbar").innerHTML = navLinks({ ...PAGES, credit: "Credit" });
   for (const el of document.querySelectorAll('[data-nav="settings"]')) state.page === "settings" ? el.setAttribute("aria-current", "page") : el.removeAttribute("aria-current");

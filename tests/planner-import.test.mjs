@@ -156,3 +156,12 @@ test("offers sit with their account, goals never nag, progress is never guessed"
   assert.match(actions[0].text, /by Dec 20/);
   assert.ok(!actions.some((a) => /Monthly savings|Gift card/.test(a.title)), "goals and used offers are not actions");
 });
+
+test("every category gets its own colour until the palette runs out", async () => {
+  const { palette } = await import("../src/ui/html.mjs");
+  const names = ["Housing", "Groceries", "Shopping", "Software & AI", "Dining", "Health & Wellness", "Bank fees", "Travel", "Education", "Gifts", "Pets", "Insurance"];
+  const key = palette(names);
+  assert.equal(new Set(names.map(key)).size, 12);
+  assert.equal(key("Housing"), "k0");
+  assert.equal(palette([...names].reverse())("Gifts"), key("Gifts"), "order of rows does not change a colour");
+});

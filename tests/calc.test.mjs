@@ -138,6 +138,11 @@ test("a month recorded from one card only is not compared as a full month", () =
   const mixed = monthComparison(m, "2026-11", TODAY);
   assert.equal(mixed.available, false);
   assert.match(mixed.reason, /October 2026 has Red spending only/);
+  // A month in progress never calls a one-card month a full month.
+  const dec = monthComparison(model({ spending: [...spending, ["2026-12", "Housing", 1500, "Alpha Bank"], ["2026-12", "Groceries", 90, "Red Card"], ["2026-11", "Groceries", 1, "Red Card"]].filter((r) => !(r[0] === "2026-11" && r[3] === "Alpha Bank")) }), "2026-12", TODAY);
+  assert.equal(dec.available, false);
+  assert.equal(dec.priorLimited, "Red");
+  assert.doesNotMatch(dec.reason, /full month/);
   const like = monthComparison(m, "2026-10", TODAY);
   assert.equal(like.available, true, "two months from the same single source compare");
   assert.equal(like.delta, 5000);

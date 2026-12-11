@@ -1,7 +1,7 @@
 // Page renderers. Each returns an HTML string built from the decoded model.
 // All sheet text is escaped; all amounts go through the masking formatters.
 
-import { avatar, colorKey, donut, esc, panel, ring, stub, empty } from "./html.mjs";
+import { avatar, donut, esc, palette, panel, ring, stub, empty } from "./html.mjs";
 import { addDays, daysBetween, formatDate, formatMonth, relativeDays } from "../dates.mjs";
 import { sumCents, toCents } from "../money.mjs";
 import { setting } from "../schema.mjs";
@@ -40,6 +40,13 @@ function insightItem(i, compact = false) {
   return `<li class="insight ${i.tone}"><strong>${esc(i.title)}</strong><p>${esc(i.what)} ${esc(i.why)}</p><p class="do">${esc(i.action)}</p><span class="meta">${esc(i.account)}</span></li>`;
 }
 
+// Category colours are worked out once per sheet read and reused everywhere.
+const palettes = new WeakMap();
+function colorOf(model) {
+  if (!palettes.has(model)) palettes.set(model, palette([...model.spending.map((r) => r.category), ...model.zolve.map((r) => r.category)]));
+  return palettes.get(model);
+}
+
 const share = (amount, total) => { const p = (100 * Math.max(0, amount)) / total; return p > 0 && p < 1 ? "<1%" : `${Math.round(p)}%`; };
 
 // One offer or benefit, shown inside the account it belongs to. Amounts in
@@ -64,7 +71,7 @@ const fold = (title, meta, body) => `<details class="panel fold"><summary><h2>${
 
 // Donut plus a legend that carries every number, so the chart is never the
 // only place a figure lives.
-function spendingChart(spend, f, limit = 0) {
+function spendingChart(spend, f, colorKey, limit = 0) {
   if (!spend.hasData) return empty("No spending recorded", `Your sheet has no Spending rows for ${formatMonth(spend.month)}.`);
   let list = spend.categories.filter((c) => c.amount !== 0);
   if (limit && list.length > limit) {
@@ -119,7 +126,7 @@ export function home(ctx) {
     { cls: "area-attention", aside: '<a class="more" href="#/credit">Credit & Bills</a>' });
 
   const spending = panel(month ? `Where ${formatMonth(month).split(" ")[0]} went` : "Where your money goes",
-    spend ? spendingChart(spend, f, 7) : empty("No spending recorded", "Your sheet has no Spending rows yet."),
+    spend ? spendingChart(spend, f, colorOf(model), 7) : empty("No spending recorded", "Your sheet has no Spending rows yet."),
     { cls: "area-spending", aside: '<a class="more" href="#/spending">All spending</a>' });
 
   // At most three things to do: the next payment first, then what the data flags.
@@ -140,6 +147,15 @@ export function home(ctx) {
 
 // ---- Spending ---------------------------------------------------------------
 
+// The month control lives in the page header, next to the title.
+export function monthPicker(ctx) {
+  const { model, ui } = ctx;
+  const all = months(model);
+  if (all.length < 2) return "";
+  const month = all.includes(ui.month) ? ui.month : all[0];
+  return `<label class="select"><span class="sr">Month</span><select id="month" data-change="month">${all.map((m) => { const one = limitedCoverage(model, m); return `<option value="${m}"${m === month ? " selected" : ""}>${esc(formatMonth(m))}${one ? ` (${esc(one)} only)` : ""}</option>`; }).join("")}</select></label>`;
+}
+
 export function spending(ctx) {
   const { model, today, f, ui } = ctx;
   const all = months(model);
@@ -149,14 +165,14 @@ export function spending(ctx) {
   const cmp = monthComparison(model, month, today);
   const partial = isPartialMonth(month, today);
   const only = limitedCoverage(model, month);
+  const colorKey = colorOf(model);
 
   const compareText = cmp.available
     ? `${cmp.delta === 0 ? "Same as" : `${f.money(Math.abs(cmp.delta))} ${cmp.delta > 0 ? "more" : "less"} than`} ${formatMonth(cmp.previous)} (${f.money(cmp.priorTotal)})`
-    : `${esc(cmp.reason)}${cmp.priorTotal !== undefined ? ` ${formatMonth(cmp.previous)} full month: ${f.money(cmp.priorTotal)}.` : ""}`;
+    : `${esc(cmp.reason)}${cmp.priorTotal !== undefined ? ` ${formatMonth(cmp.previous)}${cmp.priorLimited ? `, ${esc(cmp.priorLimited)} card only` : ""}: ${f.money(cmp.priorTotal)}.` : ""}`;
 
   const head = `<section class="strip" aria-label="Month totals">
-    <label class="field tile plain"><span class="tile-label">Month</span><select id="month" data-change="month">${all.map((m) => { const one = limitedCoverage(model, m); return `<option value="${m}"${m === month ? " selected" : ""}>${esc(formatMonth(m))}${one ? ` (${esc(one)} only)` : ""}</option>`; }).join("")}</select></label>
-    <div class="tile lav"><span class="tile-label">Recorded spending${partial ? " so far" : ""}</span><div><strong class="num">${f.money(spend.total)}</strong></div></div>
+    <div class="tile lav"><span class="tile-label">${only ? `${esc(only)} card spending` : "Total spending"}${partial ? " so far" : ""}</span><div><strong class="num">${f.money(spend.total)}</strong></div></div>
     <div class="tile butter"><span class="tile-label">Housing</span><div><strong class="num">${f.money(spend.housing)}</strong></div></div>
     <div class="tile mint"><span class="tile-label">Everything else</span><div><strong class="num">${f.money(spend.excludingHousing)}</strong></div></div>
   </section>
@@ -164,8 +180,8 @@ export function spending(ctx) {
   <p class="hint wide">${compareText}</p>`;
 
   const sources = [...new Set(spend.rows.map((r) => r.source).filter(Boolean))];
-  const breakdown = panel("By category", `${spendingChart(spend, f)}
-    <p class="hint">Net of refunds and credits. Card repayments and transfers are not counted as spending. ${sources.length ? `Sources: ${esc(sources.join(", "))}.` : ""} The sheet holds category totals, not every merchant, so this is recorded spending only.</p>`);
+  const breakdown = panel("By category", `${spendingChart(spend, f, colorKey)}
+    <details class="more-facts"><summary>About these numbers</summary><p class="hint">Net of refunds and credits. Card repayments and transfers are not counted as spending. ${sources.length ? `Sources: ${esc(sources.join(", "))}.` : ""} The sheet holds category totals, not every merchant, so this is recorded spending only.</p></details>`);
 
   const activity = model.zolve.filter((r) => r.date && r.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
   const typeTag = { purchase: "", refund: '<span class="tag good">Refund</span>', payment: '<span class="tag later">Card payment, not spending</span>', other: '<span class="tag check">Other</span>' };
@@ -466,18 +482,20 @@ export function importResult(result, f) {
 
 // ---- Sign-in ----------------------------------------------------------------
 
+const GOOGLE_MARK = '<svg class="g-mark" viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" focusable="false"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/></svg>';
+
 export function signIn({ busy, error, candidates, needLink, standalone }) {
   const chooser = candidates?.length ? `<div class="chooser"><p>More than one MoneySpace spreadsheet was found. Choose the one to use on this device.</p>
       <ul>${candidates.map((c) => `<li><button type="button" class="btn wide" data-action="choose-sheet" data-id="${esc(c.id)}"><span>${esc(c.name)}</span><span class="meta">${c.ownedByMe ? "Owned by this account" : "Shared with this account"} · edited ${esc(c.modified)}</span></button></li>`).join("")}</ul></div>` : "";
   const link = needLink ? `<form class="link-form" data-submit="sheet-link"><label class="field block"><span>Paste your private MoneySpace link or sheet link once</span><input id="sheet-link" type="url" autocomplete="off" required></label><button class="btn" type="submit">Use this sheet</button><p class="hint">It is remembered on this device only. Google permissions still decide who can read it.</p></form>` : "";
   return `<section class="signin">
     <div class="signin-box">
-      <img src="./icons/icon.svg" width="48" height="48" alt="">
+      <img src="./icons/icon.svg" width="56" height="56" alt="">
       <h1>MoneySpace</h1>
-      <p>Sign in with the Google account that can open your finance sheet.</p>
+      <p class="signin-lede">Sign in with the Google account that can open your finance sheet.</p>
       ${error ? `<div class="alert bad" role="alert"><strong>${esc(error.title)}</strong><p>${esc(error.text)}</p></div>` : ""}
       ${chooser}${link}
-      ${chooser ? "" : `<button type="button" class="btn primary wide" data-action="signin"${busy ? " disabled" : ""}>${busy ? "Waiting for Google" : "Continue with Google"}</button>`}
+      ${chooser ? "" : `<button type="button" class="btn primary wide" data-action="signin"${busy ? " disabled" : ""}>${GOOGLE_MARK}<span>${busy ? "Waiting for Google" : "Continue with Google"}</span></button>`}
       <button type="button" class="btn quiet wide" data-action="sample">View with sample data</button>
       ${standalone ? '<button type="button" class="btn quiet wide" data-action="signin-redirect">Google window not working? Use full-page sign-in</button>' : ""}
       <p class="hint">Read-only access to Google Sheets. No bank passwords are involved.</p>

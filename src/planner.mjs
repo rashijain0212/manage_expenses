@@ -4,7 +4,7 @@
 import { formatCents, formatPercent, sumCents } from "./money.mjs";
 import { daysBetween, formatDate, formatMonth, previousMonth, relativeDays } from "./dates.mjs";
 import {
-  cards as buildCards, categoryAmount, deadlines as buildDeadlines, freshness, isPartialMonth,
+  cards as buildCards, categoryAmount, deadlines as buildDeadlines, freshness, isPartialMonth, limitedCoverage,
   monthSpending, months, openDeadlines, payToReach, totals,
 } from "./calc.mjs";
 
@@ -179,7 +179,9 @@ export function insights(model, today, { masked = false } = {}) {
     const software = /software|subscription|\bai\b/i;
     const now = categoryAmount(model, month, software);
     const before = categoryAmount(model, previousMonth(month), software);
-    if (now > 0 && before > 0 && now > before) {
+    // Only when both months cover the same institutions.
+    const comparable = !limitedCoverage(model, month) && !limitedCoverage(model, previousMonth(month));
+    if (comparable && now > 0 && before > 0 && now > before) {
       const partial = isPartialMonth(month, today);
       add(5, "info", ["spending"], {
         title: partial ? "Software spending is already above last month" : "Software spending went up",
