@@ -7,7 +7,7 @@ import { sumCents } from "../money.mjs";
 import { setting } from "../schema.mjs";
 import {
   aggregateUtilization, cards as buildCards, deadlines as buildDeadlines, freshness, isCardPayment, isPartialMonth,
-  isRemittance, monthComparison, monthSpending, months, openDeadlines, payToReach, totals, utilizationAfter,
+  isRemittance, limitedCoverage, monthComparison, monthSpending, months, openDeadlines, payToReach, totals, utilizationAfter,
 } from "../calc.mjs";
 import { HIGH_UTILIZATION, insights, paymentPlan } from "../planner.mjs";
 
@@ -124,6 +124,7 @@ export function spending(ctx) {
   const spend = monthSpending(model, month);
   const cmp = monthComparison(model, month, today);
   const partial = isPartialMonth(month, today);
+  const only = limitedCoverage(model, month);
 
   const compareText = cmp.available
     ? `${cmp.delta === 0 ? "Same as" : `${f.money(Math.abs(cmp.delta))} ${cmp.delta > 0 ? "more" : "less"} than`} ${formatMonth(cmp.previous)} (${f.money(cmp.priorTotal)})`
@@ -135,7 +136,7 @@ export function spending(ctx) {
     <div><span class="label">Housing</span><strong class="figure-md num">${f.money(spend.housing)}</strong></div>
     <div><span class="label">Everything else</span><strong class="figure-md num">${f.money(spend.excludingHousing)}</strong></div>
   </section>
-  <p class="hint wide">${compareText}</p>`;
+  <p class="hint wide">${compareText}${only ? ` ${esc(formatMonth(month))} holds ${esc(only)} card history only. Spending at other institutions is not recorded for this month.` : ""}</p>`;
 
   const sources = [...new Set(spend.rows.map((r) => r.source).filter(Boolean))];
   const breakdown = panel("By category", `${spendingBars(spend, f)}
@@ -266,6 +267,7 @@ export function credit(ctx) {
         ${fact("Official due date", d && d.due ? esc(formatDate(d.due, { year: true })) : "Not recorded", !d || !d.due)}
         ${fact("Your target date", d && d.payBy ? esc(formatDate(d.payBy, { year: true })) : "Not recorded", !d || !d.payBy)}
         ${fact("Statement closing date", c.closing ? esc(formatDate(c.closing, { year: true })) : "Check issuer", !c.closing)}
+        ${c.activityThrough ? fact("Card activity", `${c.activityThrough.count} records through ${esc(formatDate(c.activityThrough.date))}`, false) : ""}
         ${fact("Last payment", c.lastPayment ? `${f.money(c.lastPayment.amount)} on ${esc(formatDate(c.lastPayment.date))}` : "None recorded", false)}
       </dl>
       ${c.missing.length ? `<p class="hint warn-text">Missing: ${esc(c.missing.join(", "))}.</p>` : ""}

@@ -2,7 +2,7 @@
 // cents; null always means "unknown" and is never silently treated as zero.
 
 import { sumCents } from "./money.mjs";
-import { addDays, daysBetween, parseDate, previousMonth } from "./dates.mjs";
+import { addDays, daysBetween, parseDate, previousMonth, formatMonth } from "./dates.mjs";
 import { setting } from "./schema.mjs";
 
 export const DEFAULT_BUFFER_DAYS = 2;
@@ -106,6 +106,14 @@ export function isRemittance(transfer) {
   return /international|remit/i.test(transfer.type) || /crobo/i.test(transfer.description);
 }
 
+// Latest dated row in the card's activity tab, when it has one. Activity
+// history is separate from the live balance: one can exist without the other.
+function activityThrough(model, account) {
+  if (!/zolve/i.test(account.name) && !/zolve/i.test(account.institution)) return null;
+  const dates = model.zolve.map((r) => r.date).filter(Boolean).sort();
+  return dates.length ? { date: dates[dates.length - 1], count: dates.length } : null;
+}
+
 function lastPayment(model, account) {
   const found = [];
   if (/zolve/i.test(account.name) || /zolve/i.test(account.institution)) {
@@ -148,6 +156,7 @@ export function cards(model, today) {
       utilization: utilization(account.balance, account.limit),
       deadline, closing, apr,
       lastPayment: lastPayment(model, account),
+      activityThrough: activityThrough(model, account),
       missing,
     };
   });
@@ -173,7 +182,28 @@ export function monthSpending(model, month) {
   const categories = [...map.values()].map((c) => ({ ...c, sources: [...c.sources] })).sort((a, b) => b.amount - a.amount);
   const total = sumCents(categories.map((c) => c.amount));
   const housing = sumCents(categories.filter((c) => c.housing).map((c) => c.amount));
-  return { month, rows, categories, total, housing, excludingHousing: total - housing, hasData: rows.length > 0 };
+  return { month, rows, categories, total, housing, excludingHousing: total - housing, hasData: rows.length > 0, sources: monthSources(rows) };
+}
+
+// Institutions a month's rows come from, by the first word of the Source
+// column ("Red Card refund" and "Red Card" are one source).
+function monthSources(rows) {
+  const names = new Map();
+  for (const row of rows) {
+    const word = (row.source ?? "").trim().split(/\s+/)[0];
+    if (word) names.set(word.toLowerCase(), word);
+  }
+  return [...names.values()].sort();
+}
+
+// A month recorded from a single institution, while the sheet has months with
+// several, is treated as incomplete: it holds one card's history, not all
+// spending. Returns that institution's name, or null.
+export function limitedCoverage(model, month) {
+  const own = monthSpending(model, month).sources;
+  if (own.length !== 1) return null;
+  const widest = Math.max(...months(model).map((m) => monthSpending(model, m).sources.length));
+  return widest > 1 ? own[0] : null;
 }
 
 // A month is partial while it is still in progress on the snapshot date.
@@ -189,6 +219,12 @@ export function monthComparison(model, month, today) {
   const partial = isPartialMonth(month, today);
   if (!prior.hasData) return { available: false, reason: "No earlier month is recorded to compare with.", previous, partial };
   if (partial) return { available: false, reason: "This month is still in progress, so it is not compared with a full month.", previous, partial, priorTotal: prior.total };
+  // One-institution months are not comparable with months that cover more.
+  const limited = [month, previous].filter((m) => limitedCoverage(model, m));
+  if (limited.length && current.sources.join() !== prior.sources.join()) {
+    const m = limited[0];
+    return { available: false, reason: `${formatMonth(m)} has ${limitedCoverage(model, m)} spending only, so the two months are not compared.`, previous, partial };
+  }
   return { available: true, previous, partial, priorTotal: prior.total, delta: current.total - prior.total };
 }
 

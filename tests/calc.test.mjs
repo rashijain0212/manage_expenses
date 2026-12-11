@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { model, TODAY, values } from "./fixtures.mjs";
 import {
   aggregateUtilization, cards, deadlines, freshness, isCardPayment, isRemittance, monthComparison, monthSpending,
-  payToReach, totals, utilization, utilizationAfter,
+  limitedCoverage, payToReach, totals, utilization, utilizationAfter,
 } from "../src/calc.mjs";
 import { decode, SchemaError } from "../src/schema.mjs";
 
@@ -117,10 +117,36 @@ test("a month in progress is not compared with a full month", () => {
   const partial = monthComparison(model(), "2026-12", TODAY);
   assert.equal(partial.available, false);
   assert.equal(partial.priorTotal, 186000);
-  const full = monthComparison(model(), "2026-11", TODAY);
+  const rows = values().spending;
+  const full = monthComparison(model({ spending: [...rows, ["2026-10", "Groceries", 100, "Red Card"]] }), "2026-11", TODAY);
   assert.equal(full.available, true);
-  assert.equal(full.delta, 186000 - 150000);
+  assert.equal(full.delta, 186000 - 160000);
   assert.equal(monthComparison(model(), "2026-10", TODAY).available, false, "no earlier month recorded");
+});
+
+test("a month recorded from one card only is not compared as a full month", () => {
+  const spending = [
+    ["Month", "Category", "Net USD", "Source"],
+    ["2026-11", "Housing", 1500, "Alpha Bank"],
+    ["2026-11", "Groceries", 300, "Red Card"],
+    ["2026-10", "Groceries", 250, "Red Card statement"],
+    ["2026-09", "Groceries", 200, "Red Card statement"],
+  ];
+  const m = model({ spending });
+  assert.equal(limitedCoverage(m, "2026-10"), "Red");
+  assert.equal(limitedCoverage(m, "2026-11"), null);
+  const mixed = monthComparison(m, "2026-11", TODAY);
+  assert.equal(mixed.available, false);
+  assert.match(mixed.reason, /October 2026 has Red spending only/);
+  const like = monthComparison(m, "2026-10", TODAY);
+  assert.equal(like.available, true, "two months from the same single source compare");
+  assert.equal(like.delta, 5000);
+});
+
+test("card activity rows are never added to spending totals", () => {
+  const withActivity = monthSpending(model(), "2026-12").total;
+  const without = monthSpending(model({ zolve: [["Date", "Merchant", "Amount USD"]] }), "2026-12").total;
+  assert.equal(withActivity, without);
 });
 
 test("stale and lagging data is reported", () => {
