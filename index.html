@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; connect-src https://sheets.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; img-src 'self' data: https://accounts.google.com; base-uri 'none'; object-src 'none'; form-action 'none'">
+<title>MoneySpace — Personal finance</title>
+<link rel="stylesheet" href="./styles.css">
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script type="module" src="./app.mjs"></script>
+</head>
+<body>
+<div class="shell">
+<aside class="rail">
+<div class="brand"><span class="mark" aria-hidden="true">M</span><div>MoneySpace<small>PERSONAL FINANCE</small></div></div>
+<nav aria-label="Main navigation" id="nav">
+<button data-page="overview" aria-current="page">Overview</button><button data-page="spending">Spending</button><button data-page="credit">Credit health</button><button data-page="accounts">Accounts</button><button data-page="transfers">Transfers</button><button data-page="settings">Settings</button>
+</nav>
+<div class="rail-footer"><span class="dot"></span> Private by design<br><small>Read-only Google Sheets access</small></div>
+</aside>
+<main>
+<header class="top"><div><p class="eyebrow">YOUR MONEY, MADE CLEAR</p><h1 id="page-title">Overview</h1></div><div class="actions"><button id="hide" type="button" class="secondary" aria-pressed="false">Hide amounts</button><button id="refresh" class="primary" disabled>Refresh data</button><button id="logout" class="secondary" hidden>Sign out</button></div></header>
+<div id="status" role="status" aria-live="polite" class="status">Connect your private Google Sheet or explore the sample dashboard.</div>
+<section id="setup" class="panel setup" aria-labelledby="setup-title">
+<div><p class="eyebrow">ONE-TIME SETUP</p><h2 id="setup-title">Your finances. Your account.</h2><p>Authorize Google to read your private finance spreadsheet. No bank passwords, no Plaid credentials and no financial data in GitHub.</p><button class="secondary" id="demo">Explore sample data</button></div>
+<form id="connect-form">
+<label for="client">Google OAuth web client ID</label><input id="client" placeholder="…apps.googleusercontent.com" required autocomplete="off">
+<label for="sheet">Private Google Sheet URL or ID</label><input id="sheet" placeholder="https://docs.google.com/spreadsheets/d/…" required autocomplete="off">
+<button class="primary" id="connect">Connect with Google</button><p class="hint">Only the client ID and Sheet ID are remembered on this browser. Access tokens and financial data stay in memory.</p>
+</form>
+</section>
+<section id="dashboard" hidden aria-label="Finance dashboard"></section>
+<footer>MoneySpace · USD · Data freshness is shown, not assumed. Financial information is for personal tracking.</footer>
+</main></div>
+<noscript>This dashboard requires JavaScript.</noscript>
+</body></html>
