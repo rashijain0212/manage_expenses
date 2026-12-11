@@ -19,6 +19,10 @@ const PATHS = {
 export const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${PATHS[name] ?? ""}</svg>`;
 
 // Formatters bound to the privacy setting, so masking is applied in one place.
+// Escaped text in which a web address becomes a short link, so a long
+// address never fills a row. Only https links are made clickable.
+export const rich = (text) => esc(text).replace(/https:\/\/[^\s<]+[^\s<.,;)]/g, (url) => ` <a href="${url}" target="_blank" rel="noopener noreferrer">${/mail|statement|pdf|certificate/i.test(url) ? "View statement" : "View source"}</a>`);
+
 export function formatters(masked, currency = "USD") {
   return {
     currency, symbol: currency === "INR" ? "₹" : "$",

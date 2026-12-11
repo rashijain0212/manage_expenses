@@ -16,9 +16,9 @@ import * as views from "./src/ui/views.mjs";
 
 const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit"];
-const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint";
+const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing";
 
-// Only two preferences and the sheet's ID are ever stored. Never tokens or data.
+// Only display preferences and the sheet's ID are ever stored. Never tokens or data.
 const store = {
   get: (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
@@ -32,7 +32,7 @@ const state = {
   mode: "out", session: null, sheetId: "", model: null, checkedAt: null, page: "home",
   masked: store.get(KEY_MASK) === "1", busy: false, expired: false,
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
-  region: "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: false }, importRows: null,
+  region: store.get(KEY_REGION) === "india" ? "india" : "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: store.get(KEY_HOUSING) === "1" }, importRows: null,
 };
 let timer = null, expiryTimer = null, lastError = null;
 
@@ -230,7 +230,7 @@ function renderChrome() {
   const tools = (state.model?.india && state.page !== "settings" ? views.regionPicker(state.region) : "") + (state.page === "spending" && state.model ? views.monthPicker(context()) : "");
   if (tools !== lastTools) { $("page-tools").innerHTML = tools; lastTools = tools; }
   $("side-nav").innerHTML = navLinks(PAGES);
-  $("tabbar").innerHTML = navLinks({ ...PAGES, credit: "Credit" });
+  $("tabbar").innerHTML = `${navLinks({ ...PAGES, credit: "Cards" })}<a href="#/settings" data-nav="settings"${state.page === "settings" ? ' aria-current="page"' : ""}>${icon("settings")}<span>Settings</span></a>`;
   for (const el of document.querySelectorAll('[data-nav="settings"]')) state.page === "settings" ? el.setAttribute("aria-current", "page") : el.removeAttribute("aria-current");
   const hide = $("hide");
   hide.innerHTML = `${icon(state.masked ? "eyeOff" : "eye")}<span>${state.masked ? "Show amounts" : "Hide amounts"}</span>`;
@@ -282,9 +282,9 @@ const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
-  "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; render(); },
+  "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; store.set(KEY_HOUSING, state.ui.noHousing ? "1" : "0"); render(); },
   // Months and periods differ per country, so those choices start over.
-  region: (el) => { state.region = el.dataset.value === "india" ? "india" : "us"; Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },
+  region: (el) => { state.region = el.dataset.value === "india" ? "india" : "us"; store.set(KEY_REGION, state.region); Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },
   // Fallback for installed apps where the Google window cannot report back.
   "signin-redirect": () => signInWithRedirect({ lookup: !state.sheetId }),
   sample: startSample,

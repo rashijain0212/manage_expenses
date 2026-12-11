@@ -29,10 +29,14 @@ export const PURCHASES = [
   { key: "other", label: "Everything else", words: null },
 ];
 
-const GENERAL = /\b(other|everything|elsewhere|all purchases|general|regular|base|standard)\b/i;
+const GENERAL = /\b(other|everything|elsewhere|all purchases|all other|general|any purchase)\b/i;
 // A label in brackets such as "(standard)" or "(promotional)" describes the
 // rate, not where it applies, so it does not make a store rule an everyday one.
-const isGeneral = (covered) => { const c = covered.replace(/\((standard|regular|base|normal|ordinary|promo\w*|doubled?)[^)]*\)/gi, " ").trim(); return !c || GENERAL.test(c) || CARD_ONLY.test(c); };
+// Words such as "standard", "base" or "promotional" describe the rate, not
+// where it applies. They are set aside first, so "Standard: Brand and
+// partners" stays a store rule and a bare "Standard rate" is an everyday one.
+const RATE_WORDS = /\b(standard|regular|base|normal|ordinary|usual|default|promo(tion(al)?)?|doubled?|double daily cash|daily cash|rate|rewards?|cash ?back|\d+(\.\d+)?\s*%)\b/gi;
+const isGeneral = (covered) => { const c = covered.replace(RATE_WORDS, " ").replace(/[^a-z0-9&' ]/gi, " ").replace(/\s+/g, " ").trim(); return !c || GENERAL.test(c) || CARD_ONLY.test(c); };
 // A rate for paying with the card itself rather than a phone wallet is the
 // card's everyday rate.
 const CARD_ONLY = /card number|physical card|titanium|plastic card|without (apple|google|samsung) pay|non[- ]?apple pay/i;
@@ -54,7 +58,7 @@ function scope(rule) {
 
 // A rule counts as confirmed unless its own status says otherwise. Standard
 // issuer terms with a plain or empty status are not flagged.
-export const isConfirmed = (rule) => !/unverif|unconfirm|not (yet )?(verified|confirmed)|to be (confirmed|verified)|needs? (confirm|verif)|(pending|awaiting) (confirm|verif)|verify|tentative|assum|user.?report|\breported\b|estimate/i.test(rule.status);
+export const isConfirmed = (rule) => rule.verified ?? !/unverif|unconfirm|not (yet )?(verified|confirmed)|to be (confirmed|verified)|needs? (confirm|verif)|(pending|awaiting) (confirm|verif)|verify|tentative|assum|user.?report|\breported\b|estimate/i.test(rule.status);
 
 const WALLET = /\b(apple pay|google pay|samsung pay|paypal|mobile wallet)\b/i;
 
@@ -63,8 +67,8 @@ const WALLET = /\b(apple pay|google pay|samsung pay|paypal|mobile wallet)\b/i;
 export const isMultiplier = (rule) => /cash ?back match|\bmatch(es|ed|ing)?\b.*cash ?back|\bmultiplier\b/i.test(`${rule.category} ${rule.unit ?? ""}`);
 
 // The sheet says the rule's cap is used up: it no longer applies.
-export const isExhausted = (rule) => /cap (is |was )?(reached|exhausted|used|met)|exhausted|fully used|maxed out/i.test(`${rule.status} ${rule.notes}`);
-const usesWallet = (rule) => WALLET.test(`${rule.category} ${rule.notes}`);
+export const isExhausted = (rule) => rule.capRemaining === 0 || /cap (is |was )?(reached|exhausted|used|met)|exhausted|fully used|maxed out/i.test(`${rule.status} ${rule.notes}`);
+const usesWallet = (rule) => (rule.method ? rule.method === "wallet" : WALLET.test(`${rule.category} ${rule.notes}`));
 
 // Where a store limits how you can pay. General, public facts about the
 // store, not about the user.
@@ -77,7 +81,7 @@ const cardNetwork = (card, account) => (account?.network || (/visa/i.test(card) 
 
 // A rule that names only a way to pay ("Apple Pay purchases") applies at any
 // store that takes it, so it is treated as an everyday rate with a condition.
-const walletOnly = (rule) => WALLET.test(rule.category) && !rule.category.replace(new RegExp(WALLET.source, "gi"), " ").replace(/\b(eligible|standard|all|other|purchases?|payments?|with|using|via|paid|through|made|when|you|pay|everywhere|else|daily cash)\b/gi, " ").replace(/[^a-z]/gi, "");
+const walletOnly = (rule) => WALLET.test(rule.category) && !rule.category.replace(new RegExp(WALLET.source, "gi"), " ").replace(RATE_WORDS, " ").replace(/[:;,.()\-–]/g, " ").replace(/\b(eligible|standard|all|other|purchases?|payments?|with|using|via|paid|through|made|when|you|pay|everywhere|else|daily cash)\b/gi, " ").replace(/[^a-z]/gi, "");
 
 // The conditions that come with a rule, most important first.
 export function ruleConditions(rule, { masked = false, method = "any" } = {}) {
@@ -88,11 +92,13 @@ export function ruleConditions(rule, { masked = false, method = "any" } = {}) {
   if (wallet && method !== "wallet") out.push(`Only when paying with ${wallet[1].replace(/\b\w/g, (c) => c.toUpperCase())}`);
   if (rule.end) out.push(`Ends ${formatDate(rule.end, { year: true })}${rule.endEstimated ? " (estimated)" : ""}`);
   else if (rule.endText) out.push(rule.endText);
+  if (rule.capRemaining !== null && rule.capRemaining !== undefined && !masked) out.push(`${formatCents(rule.capRemaining)} of the cap is left`);
+  if (rule.capGroup) out.push("The cap is shared with this card's other rates in the same promotion");
   if (rule.cap && !masked) out.push(`Cap: ${rule.cap}${/remaining|used|left/i.test(`${rule.notes} ${rule.status}`) ? "" : " (how much is used is not recorded)"}`);
   return out;
 }
 export const isPoints = (rule) => /point|mile|×|\bx\b/i.test(rule.unit);
-export const needsActivation = (rule) => /activat/i.test(`${rule.notes} ${rule.category}`);
+export const needsActivation = (rule) => (rule.activation ? rule.activation === "required" : /activat/i.test(`${rule.notes} ${rule.category}`));
 
 export function ruleState(rule, today) {
   if (rule.end && rule.end < today) return "expired";
@@ -110,6 +116,18 @@ function match(rule, query, category = "") {
   const { covered, excluded } = scope(rule);
   const term = query.trim();
   if (!term) return null;
+  // Structured columns decide on their own when they are filled in.
+  if (rule.merchants?.length || rule.types?.length) {
+    const flat = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+    const q = flat(term);
+    if (rule.merchants?.some((m) => flat(m) && (q === flat(m) || q.startsWith(flat(m)) || flat(m).startsWith(q) && q.length > 3))) return { kind: "name" };
+    const type = rule.types?.length ? PURCHASES.find((p) => rule.types.some((t) => flat(t) === flat(p.label) || flat(t) === flat(p.key))) : null;
+    if (type) {
+      if (flat(type.label) === q || flat(type.key) === q) return { kind: "name" };
+      if (type.words && !type.store && (type.words.test(term) || (category && type.words.test(category)))) return { kind: "category", label: type.label };
+    }
+    return null;
+  }
   // "Apple Pay" in a rule is a way to pay, not the Apple store.
   const text = /\bpay\b/i.test(term) ? covered : covered.replace(/(apple|google|samsung) pay/gi, " ");
   const words = term.split(/\s+/);
@@ -132,7 +150,7 @@ function match(rule, query, category = "") {
 // category rules and the everyday rates applies. Rules that have ended, whose
 // cap is used up, or that need a way to pay the store does not take or the
 // user did not choose, are left out, so the ordinary rates take over.
-export function recommend(model, today, query, amount = null, { masked = false, category = "", method = "any" } = {}) {
+export function recommend(model, today, query, amount = null, { masked = false, category = "", method = "any", inner = false } = {}) {
   const active = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active" && !isExhausted(r));
   const rules = active.filter((r) => !isMultiplier(r));
   const accounts = buildCards(model, today);
@@ -145,7 +163,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   const options = [];
   for (const [card, all] of byCard) {
     const list = noWallet ? all.filter((r) => !usesWallet(r)) : all;
-    const everyday = (r) => isGeneral(scope(r).covered) || walletOnly(r);
+    const everyday = (r) => (r.appliesTo ? r.appliesTo === "everyday" : r.merchants?.length || r.types?.length ? false : isGeneral(scope(r).covered) || walletOnly(r));
     const kinds = new Map(list.map((r) => [r, everyday(r) ? null : match(r, query, category)]));
     // A partner rate is earned through the phone wallet only.
     const named = list.filter((r) => kinds.get(r)?.kind === "name" && !(noWallet && kinds.get(r).partner));
@@ -199,7 +217,13 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   const usable = options.filter((o) => !o.blocked);
   const best = usable.find((o) => !o.points) ?? usable[0] ?? null;
   const notes = [store.wallet === false && method !== "card" ? store.note : "", store.networks ? store.note : ""].filter(Boolean);
-  return { query, options, matched, best, notes };
+  // When the best rate depends on something not confirmed (activation, how
+  // the store is coded, whether it takes the phone wallet), also name the
+  // best rate that needs none of that: the card itself, at a confirmed rate.
+  const sure = !inner && best?.conditional
+    ? usable.find((o) => !o.conditional && !o.points) ?? recommend(model, today, query, amount, { masked, category, method: "card", inner: true }).options.find((o) => !o.blocked && !o.conditional && !o.points) ?? null
+    : null;
+  return { query, options, matched, best, sure, notes };
 }
 
 // The strongest active rules per card, for display under each card.

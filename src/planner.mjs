@@ -137,6 +137,15 @@ export function insights(model, today, { masked = false } = {}) {
     });
   }
 
+  // Money owed outside cards and loans has no bill to remind about it, so
+  // it gets an action of its own even without a due date.
+  for (const a of model.accounts.filter((a) => a.type === "liability" && a.balance > 0)) {
+    add(2, "warn", ["owed"], {
+      title: `Settle the ${a.name} balance`, what: `${money(a.balance)} is recorded as owed, with no due date.`,
+      why: "A balance like this can keep adding late charges until it is cleared.", action: "Check the latest amount with the institution and pay it there.", account: a.name, page: "accounts",
+    });
+  }
+
   if (fresh.level === "stale" || fresh.level === "unknown") {
     add(2, "warn", ["data"], {
       title: fresh.level === "unknown" ? "Bank data date is unknown" : `Bank data is ${fresh.age} days old`,

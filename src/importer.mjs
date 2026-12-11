@@ -36,11 +36,15 @@ export function normalizeMerchant(raw) {
 export function classify(merchant, amount, givenType = "") {
   const t = String(givenType).toLowerCase();
   if (t === "deposit") { const known = CATEGORY_RULES.find(([pattern, result]) => result.type === "deposit" && pattern.test(merchant)); return { category: known ? known[1].category : "Money in", type: "deposit", confident: Boolean(known) }; }
-  for (const [pattern, result] of CATEGORY_RULES) {
-    if (pattern.test(merchant)) return { ...result, confident: true };
-  }
-  if (/payment|repay/.test(t)) return { category: "Card payment", type: "payment", confident: true };
-  if (/refund|credit|reversal/.test(t) || (amount !== null && amount < 0)) return { category: "", type: "refund", confident: false };
+  // What the statement says a row is comes first. The store only decides
+  // the category, so a refund from a known store stays a refund.
+  const known = CATEGORY_RULES.find(([pattern]) => pattern.test(merchant))?.[1] ?? null;
+  if (/payment|repay/.test(t)) return { category: known?.type === "payment" ? known.category : "Card payment", type: "payment", confident: true };
+  if (/transfer/.test(t)) return { category: known?.type === "transfer" ? known.category : "Transfer", type: "transfer", confident: true };
+  const moneyBack = /refund|credit|reversal|return|cashback/.test(t) || (amount !== null && amount < 0);
+  if (known && known.type !== "purchase") return { ...known, confident: true };
+  if (moneyBack) return { category: known?.category ?? "", type: "refund", confident: Boolean(known) };
+  if (known) return { ...known, confident: true };
   return { category: "", type: "purchase", confident: false };
 }
 
@@ -143,15 +147,26 @@ const looseKey = (row) => `${row.date}|${Math.abs(row.amount ?? 0)}`;
 
 // Flags rows as "duplicate" (same date, amount and merchant), "possible"
 // (same date and amount) or "new". Flagging only: the caller decides.
+// A row is a duplicate only as often as it is already in the sheet. Two
+// real purchases of the same amount at the same store on one day stay two:
+// the second is flagged only if the sheet already holds two. A statement's
+// own transaction ID, when both sides have one, decides on its own.
 export function flagDuplicates(rows, existing) {
-  const exact = new Set(), loose = new Set();
-  for (const row of existing) { if (row.date) { exact.add(key(row)); loose.add(looseKey(row)); } }
+  const count = (map, k) => map.set(k, (map.get(k) ?? 0) + 1);
+  const exact = new Map(), loose = new Map(), ids = new Set();
+  const full = (row) => `${key(row)}|${row.type ?? ""}|${String(row.account ?? "").toLowerCase()}`;
+  for (const row of existing) {
+    if (row.ref) ids.add(String(row.ref).toLowerCase());
+    if (row.date) { count(exact, key(row)); count(loose, looseKey(row)); }
+  }
+  const used = new Map(), usedLoose = new Map();
   return rows.map((row) => {
+    if (row.ref && ids.size) return { ...row, duplicate: ids.has(String(row.ref).toLowerCase()) ? "duplicate" : "new" };
+    const k = key(row), l = looseKey(row);
     let duplicate = "new";
-    if (exact.has(key(row))) duplicate = "duplicate";
-    else if (loose.has(looseKey(row))) duplicate = "possible";
-    exact.add(key(row)); loose.add(looseKey(row));
-    return { ...row, duplicate };
+    if ((used.get(k) ?? 0) < (exact.get(k) ?? 0)) { duplicate = "duplicate"; count(used, k); }
+    else if ((usedLoose.get(l) ?? 0) < (loose.get(l) ?? 0) - (used.get(k) ?? 0)) { duplicate = "possible"; count(usedLoose, l); }
+    return { ...row, duplicate, repeat: rows.filter((r) => full(r) === full(row)).length > 1 };
   });
 }
 
@@ -169,9 +184,13 @@ export function summarize(rows) {
 }
 
 // Tab-separated rows in the Zolve Activity column order, ready to paste.
+// Text that a spreadsheet would run as a formula is pasted as plain text.
+// Statement descriptions are not trusted input.
+export const safeCell = (value) => { const s = String(value ?? "").replace(/[\t\r\n]+/g, " "); return /^[=+\-@]/.test(s) && !/^-?\d[\d,]*(\.\d+)?$/.test(s) ? `'${s}` : s; };
+
 export function toSheetRows(rows, source = "Manual import") {
   const label = { purchase: "Purchase", refund: "Refund", payment: "Payment", transfer: "Transfer", deposit: "Deposit" };
-  return rows.map((r) => [r.date, "", r.merchant, (r.amount / 100).toFixed(2), r.category, label[r.type] ?? "Purchase", source, ""].join("\t")).join("\n");
+  return rows.map((r) => [r.date, "", r.merchant, (r.amount / 100).toFixed(2), r.category, label[r.type] ?? "Purchase", source, ""].map(safeCell).join("\t")).join("\n");
 }
 
 // ---- Investment holdings ----------------------------------------------------
@@ -231,5 +250,5 @@ export function parseHoldings(input, { source = "", asOf = "" } = {}) {
 }
 
 export function holdingsToSheetRows(result) {
-  return result.rows.map((e) => result.cells(e).join("\t")).join("\n");
+  return result.rows.map((e) => result.cells(e).map(safeCell).join("\t")).join("\n");
 }

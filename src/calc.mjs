@@ -14,7 +14,11 @@ const firstWord = (s) => String(s ?? "").trim().toLowerCase().split(/\s+/)[0] ||
 export function sameAccount(label, account) {
   const a = squash(label), b = squash(account.name);
   if (!a || !b) return false;
-  if (a === b || a.includes(b) || b.includes(a)) return true;
+  // An Account ID or the exact name is the account. A partial name is only
+  // accepted when it is not exactly some other account.
+  if (a === b || (account.id && a === squash(account.id))) return true;
+  if (account.others?.includes(a)) return false;
+  if (a.includes(b) || b.includes(a)) return true;
   return account.type === "credit" && firstWord(label) === firstWord(account.institution) && firstWord(label).length > 2;
 }
 
@@ -236,11 +240,31 @@ function monthSources(rows) {
 // several, is treated as incomplete: it holds one card's history, not all
 // spending. Returns that institution's name, or null.
 export function limitedCoverage(model, month) {
+  // A month the sheet declares complete is taken at its word.
+  if (completeMonths(model)?.has(month)) return null;
   const own = monthSpending(model, month).sources;
   if (own.length !== 1) return null;
   const widest = Math.max(...months(model).map((m) => monthSpending(model, m).sources.length));
   return widest > 1 ? own[0] : null;
 }
+
+// Months the sheet declares as fully recorded, from the Settings row
+// "Complete spending months" (for India, "India complete spending months"):
+// months as YYYY-MM, separated by commas, with "2026-06 to 2026-11" for a
+// range. Null when the row is absent, so nothing is assumed either way.
+export function completeMonths(model) {
+  const raw = regionSetting(model, "Complete spending months", "Complete months");
+  if (!raw.trim()) return null;
+  const out = new Set();
+  for (const part of raw.split(/[,;]/)) {
+    const found = part.match(/\d{4}-\d{2}/g) ?? [];
+    if (found.length === 2 && /to|through|\.\.|–|—|-\s*\d{4}/i.test(part.replace(found[0], ""))) {
+      for (let m = found[0]; m <= found[1]; m = nextMonth(m)) out.add(m);
+    } else found.forEach((m) => out.add(m));
+  }
+  return out;
+}
+const nextMonth = (m) => { const [y, mo] = m.split("-").map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`; };
 
 // A month is partial while it is still in progress on the snapshot date.
 export function isPartialMonth(month, today) {
@@ -259,6 +283,10 @@ export function monthComparison(model, month, today, { noHousing = false } = {})
   // month when it holds one card's history.
   const priorLimited = limitedCoverage(model, previous);
   if (partial) return { available: false, reason: "This month is still in progress, so it is not compared yet.", previous, partial, priorTotal: amount(prior), priorLimited };
+  // Where the sheet says which months are complete, only those are compared.
+  const complete = completeMonths(model);
+  const open = complete ? [month, previous].filter((m) => !complete.has(m)) : [];
+  if (open.length) return { available: false, reason: `${open.map(formatMonth).join(" and ")} ${open.length > 1 ? "are" : "is"} not recorded in full, so the two months are not compared.`, previous, partial };
   // One-institution months are not comparable with months that cover more.
   const limited = [month, previous].filter((m) => limitedCoverage(model, m));
   if (limited.length && current.sources.join() !== prior.sources.join()) {

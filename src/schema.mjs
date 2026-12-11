@@ -132,6 +132,7 @@ function readCore(tabs, values, warnings) {
       source,
       manual: /manual|statement|pasted/i.test(source),
       notes: text(row.find(/note/)),
+      id: text(row.find(/^(account )?id$/)),
       ...directory(row, tabs[0].name, warnings),
     });
   }
@@ -151,7 +152,7 @@ function readCore(tabs, values, warnings) {
     const account = text(row.get("account"));
     if (!account) continue;
     out.deadlines.push({
-      account,
+      account, accountId: text(row.find(/account id/)),
       due: t.date(row, "due date"),
       statement: t.money(row, "statement usd"),
       minimum: t.money(row, "minimum usd"),
@@ -171,7 +172,28 @@ function readCore(tabs, values, warnings) {
     });
   }
 
+  linkAccounts(out.accounts, out.deadlines, "account", tabs[2].name, warnings);
   return out;
+}
+
+const flatName = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// Rows that refer to an account are tied to exactly one: by Account ID, then
+// by the exact name, then by a partial name only when one account fits. A
+// reference that fits several is reported instead of guessed.
+function linkAccounts(accounts, rows, key, tabName, warnings, loose = true) {
+  for (const a of accounts) a.others = accounts.filter((o) => o !== a).map((o) => flatName(o.name));
+  const told = new Set();
+  for (const row of rows) {
+    const ref = row[key];
+    if (!ref) continue;
+    const hit = accounts.find((a) => a.id && flatName(a.id) === flatName(row.accountId || ref)) ?? accounts.find((a) => flatName(a.name) === flatName(ref));
+    if (hit) { row[key] = hit.name; continue; }
+    if (!loose) continue;
+    const partial = accounts.filter((a) => flatName(a.name).includes(flatName(ref)) || flatName(ref).includes(flatName(a.name)));
+    if (partial.length === 1) row[key] = partial[0].name;
+    else if (partial.length > 1 && !told.has(ref)) { told.add(ref); warnings.push(`${tabName}: "${ref}" fits more than one account (${partial.map((a) => a.name).join(", ")}). Use the exact account name or its Account ID.`); }
+  }
 }
 
 // Individual transactions from one tab. Shown as a list only: spending
@@ -248,6 +270,32 @@ function readHoldings(values, warnings) {
   return list;
 }
 
+// Optional structured columns for a reward rule. Where one is filled in, the
+// engine uses it and does not read meaning out of the rule's wording.
+//   Rule ID · Merchants (comma list of names and aliases) · Purchase types
+//   Applies to (Everyday / Merchants / Purchase types) · Payment method
+//   Activation (Activated / Required / Not needed) · Cap group
+//   Cap remaining · Verified (Yes / No)
+function ruleFields(row) {
+  const list = (pattern) => text(row.find(pattern)).split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
+  const applies = text(row.find(/^(applies to|scope)$/)).toLowerCase();
+  const pay = text(row.find(/payment method|pay method|^method$/)).toLowerCase();
+  const act = text(row.find(/^activat/)).toLowerCase();
+  const sure = text(row.find(/^verif/)).toLowerCase();
+  const left = text(row.find(/cap (remaining|left)|remaining (cap|allowance)/));
+  return {
+    ruleId: text(row.find(/^rule id$/)),
+    merchants: list(/^merchants?( aliases| list)?$/),
+    types: list(/^purchase types?$/),
+    appliesTo: /every|all|other|general/.test(applies) ? "everyday" : /merchant|store/.test(applies) ? "merchants" : /type|categor/.test(applies) ? "types" : "",
+    method: /wallet|apple pay|google pay|contactless phone/.test(pay) ? "wallet" : /card|number|physical|titanium/.test(pay) ? "card" : /any|either|all/.test(pay) ? "any" : "",
+    activation: !act ? "" : /not (needed|required)|none|n\/a|automatic/.test(act) ? "none" : /^(activated|active|yes|on|done|enrolled)/.test(act) ? "done" : "required",
+    capGroup: text(row.find(/cap group/)),
+    capRemaining: left === "" ? null : toCents(left),
+    verified: !sure ? null : /^(yes|y|true|verified|confirmed)/.test(sure),
+  };
+}
+
 // `byKey` maps a TABS key to its raw values array (header row first).
 export function decode(byKey) {
   const warnings = [];
@@ -293,6 +341,7 @@ export function decode(byKey) {
         status: text(row.get("status")),
         source: text(row.find(/source/)),
         checked: text(row.get("checked")),
+        ...ruleFields(row),
       });
     }
   }
@@ -319,7 +368,7 @@ export function decode(byKey) {
 
   // A promotional rate with no end date of its own takes the date recorded
   // for that card's promotion in Account Offers, and says when it is an estimate.
-  const flatName = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+  linkAccounts(model.accounts, model.offers, "account", "Account Offers", [], false);
   for (const rule of model.benefits) {
     if (rule.end || !/promo|double|intro|first.year|bonus|limited/i.test(`${rule.category} ${rule.notes} ${rule.status} ${rule.endText}`)) continue;
     const offer = model.offers.find((o) => o.deadline && flatName(o.account) && (flatName(o.account).includes(flatName(rule.card)) || flatName(rule.card).includes(flatName(o.account))) && /promo|double|daily cash|intro|first.year|match/i.test(`${o.offer} ${o.reward}`));
@@ -336,10 +385,21 @@ export function decode(byKey) {
     // as one investment account worth the sum of its recorded values.
     for (const source of [...new Set(holdings.map((h) => h.source))]) {
       const flat = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (core.accounts.some((a) => [a.name, a.institution].some((n) => flat(n) && (flat(n).includes(flat(source)) || flat(source).includes(flat(n)))))) continue;
       const mine = holdings.filter((h) => h.source === source);
       const valued = mine.filter((h) => h.value !== null && !h.record);
-      core.accounts.push({ name: source, institution: source, type: "investment", typeLabel: "Investment", balance: valued.length ? valued.reduce((sum, h) => sum + h.value, 0) : null, limit: null, snapshot: mine.map((h) => h.asOf).filter(Boolean).sort().pop() ?? null, source: "Holdings", manual: true, number: "", routing: "", ifsc: "", cardRef: "", vault: "", derived: true });
+      // One valuation per account. A balance typed into India Accounts is
+      // the total and holdings are its detail; where that balance is blank,
+      // the verified holdings values are the total. Never both.
+      const listed = core.accounts.filter((a) => a.type === "investment" && [a.name, a.institution].some((n) => flat(n) && (flat(n).includes(flat(source)) || flat(source).includes(flat(n)))));
+      if (listed.length) {
+        const blank = listed.filter((a) => a.balance === null);
+        if (valued.length && blank.length === listed.length) {
+          Object.assign(blank[0], { balance: valued.reduce((sum, h) => sum + h.value, 0), derived: true, snapshot: blank[0].snapshot ?? valued.map((h) => h.asOf).filter(Boolean).sort().pop() ?? null });
+          if (valued.length < mine.filter((h) => !h.record).length) warnings.push(`India Investments: ${source} has holdings without a value, so its total covers only the valued ones.`);
+        }
+        continue;
+      }
+      core.accounts.push({ name: source, institution: source, type: "investment", typeLabel: "Investment", balance: valued.length ? valued.reduce((sum, h) => sum + h.value, 0) : null, limit: null, snapshot: (mine.some((h) => !h.record) ? mine.filter((h) => !h.record) : mine).map((h) => h.asOf).filter(Boolean).sort().pop() ?? null, source: "Holdings", manual: true, number: "", routing: "", ifsc: "", cardRef: "", vault: "", derived: true });
     }
     let inTransactions = [], cashFlow = [];
     try { inTransactions = readActivity(tab("inTransactions"), byKey.inTransactions, warnings) ?? []; } catch (error) { warnings.push(`${error.message} That tab is skipped.`); }

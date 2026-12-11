@@ -2,24 +2,26 @@
    that each carry one meaning. 4px spacing grid. */
 
 :root {
-  --bg: #f6f3fc;
+  /* Neutral surfaces. Colour is kept for charts, warnings and states. */
+  --bg: #f5f5f7;
   --surface: #ffffff;
-  --raised: #f0ecf8;
-  --ink: #221a3d;
-  --ink-2: #554e6e;
-  --ink-3: #6f6887;
-  --line: #e9e4f5;
-  --line-strong: #d6cfe8;
+  --raised: #f2f2f5;
+  --ink: #17151c;
+  --ink-2: #4f4c59;
+  --ink-3: #74717e;
+  --line: #e7e6eb;
+  --line-strong: #d4d2da;
   --plum: #2a1838;
   --accent: #5a48c0;
-  --accent-soft: #ebe6ff;
+  --accent-ink: #3a2a8c;
+  --accent-soft: #eeebfb;
 
-  --lav: #e6dfff;    --lav-ink: #2a1c6e;
-  --mint: #d3f2e4;   --mint-ink: #0f4f3c;
-  --sky: #d6e9fb;    --sky-ink: #12406e;
-  --coral: #ffdcd2;  --coral-ink: #7a2a18;
-  --butter: #fdf0bf; --butter-ink: #5e4706;
-  --pink: #fbdbe8;   --pink-ink: #7a1f4a;
+  --lav: #f2f2f5;    --lav-ink: #17151c;
+  --mint: #e4f3ec;   --mint-ink: #0f4f3c;
+  --sky: #f2f2f5;    --sky-ink: #17151c;
+  --coral: #fde9e3;  --coral-ink: #7a2a18;
+  --butter: #fbf2d2; --butter-ink: #5e4706;
+  --pink: #f2f2f5;   --pink-ink: #17151c;
 
   --c-violet: #7c6ad6; --c-green: #2fa58a; --c-orange: #e98a5b; --c-blue: #3f8fd6;
   --c-gold: #d9a520;   --c-pink: #d9669a;  --c-grey: #8a8f9c;   --c-teal: #2aa3b5;
@@ -30,14 +32,14 @@
   --warn: #b0502c;
   --bad: #b3261e;
 
-  --r-control: 10px;
-  --r-tile: 16px;
-  --r-card: 20px;
+  --r-control: 8px;
+  --r-tile: 10px;
+  --r-card: 14px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
-  font-family: "Avenir Next", Avenir, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  font-size: 15px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
   line-height: 22px;
   color: var(--ink);
   background: var(--bg);
@@ -612,4 +614,184 @@ table.flow th[scope="row"] { font-weight: 500; white-space: nowrap; }
 @media (max-width: 860px) { .fold > summary { padding-right: 48px; } .fold > summary::after { right: 16px; } }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+
+/* ==== Design system, second pass =============================================
+   One neutral ramp, one accent, hairlines instead of fills. Compact rhythm:
+   12px between panels, 20px inside them. Numbers are tabular everywhere. */
+body { font-variant-numeric: tabular-nums; }
+.shell { grid-template-columns: 208px minmax(0, 1fr); }
+.side { padding: 16px 12px 12px calc(12px + env(safe-area-inset-left, 0px)); }
+.brand { font-size: 16px; padding: 4px 8px 20px; gap: 8px; }
+.brand img { width: 24px; height: 24px; border-radius: 7px; }
+.side nav { gap: 2px; }
+.side nav a, .side-settings { height: 36px; padding: 0 10px; font-size: 14px; }
+.side a[aria-current="page"] { color: var(--accent-ink); }
+.main { padding: 24px 32px 48px; max-width: 1240px; margin: 0 auto; }
+.top { align-items: center; margin-bottom: 16px; }
+.top h1 { font-size: 22px; line-height: 28px; letter-spacing: -0.01em; }
+#freshness { font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.btn, .select select, .field select { min-height: 36px; font-size: 13px; }
+.btn.primary { min-height: 44px; }
+.btn.icon-only { width: 36px; }
+.seg button { min-height: 28px; padding: 0 12px; font-size: 13px; }
+.chip { min-height: 32px; padding: 0 12px; font-size: 13px; border-radius: var(--r-control); }
+.chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.panel { padding: 20px; }
+.panel h2 { font-size: 15px; line-height: 22px; }
+.panel-head { margin-bottom: 12px; }
+.stack, .home-grid, .two-col, .acct-grid { gap: 12px; }
+.hint { font-size: 12px; line-height: 18px; }
+.callout { font-size: 13px; padding: 10px 14px; margin: 0 0 12px; }
+
+/* Summary: one figure, then the numbers that explain it, in one panel. */
+.summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 24px; align-items: center; margin-bottom: 12px; }
+.summary-main { min-width: 0; }
+.summary .label { display: block; font-size: 13px; line-height: 20px; color: var(--ink-2); }
+.summary .figure { font-size: 32px; line-height: 40px; margin: 0 0 8px; color: var(--ink); letter-spacing: -0.02em; }
+.summary .mix { margin-bottom: 8px; }
+.summary .meta { display: block; font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.mix-track { fill: var(--raised); }
+.mix-cash, .dot.cash { fill: var(--c-green); background: var(--c-green); }
+.mix-invest, .dot.invest { fill: var(--c-blue); background: var(--c-blue); }
+.mix-debt, .dot.debt { fill: var(--c-orange); background: var(--c-orange); }
+.dot.spent { background: var(--c-violet); }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+.stat { padding: 2px 16px; border-left: 1px solid var(--line); min-width: 0; }
+.stat dt { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.stat dd { font-size: 18px; line-height: 26px; font-weight: 600; overflow-wrap: anywhere; }
+.stat .meta { font-size: 12px; line-height: 16px; }
+.stat .unknown { font-size: 13px; white-space: normal; }
+.spend-summary { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; }
+.summary-tools { display: flex; align-items: center; }
+.switch { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 4px; border: 0; background: none; font-size: 13px; font-weight: 500; color: var(--ink); cursor: pointer; }
+.switch-track { position: relative; width: 36px; height: 22px; border-radius: 11px; background: var(--line-strong); flex: none; transition: background-color 140ms var(--ease); }
+.switch-thumb { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(23, 21, 28, 0.24); transition: transform 140ms var(--ease); }
+.switch[aria-checked="true"] .switch-track { background: var(--accent); }
+.switch[aria-checked="true"] .switch-thumb { transform: translateX(14px); }
+.ov-tools { margin-bottom: 16px; }
+.ov-stats > div { background: none; border-left: 1px solid var(--line); border-radius: 0; padding: 2px 14px; }
+.ov-other { fill: var(--accent); }
+.ov-sw-other { background: var(--accent); }
+.ov-housing { fill: var(--line-strong); }
+.ov-sw-housing { background: var(--line-strong); }
+
+/* Spending: breakdown beside the transaction list. */
+.spend-grid { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 12px; align-items: start; }
+.chart { grid-template-columns: 128px minmax(0, 1fr); gap: 24px; justify-content: stretch; }
+.donut { width: 128px; height: 128px; }
+.donut-mid { padding: 0 24px; }
+.donut-mid span { font-size: 11px; line-height: 14px; }
+.donut-mid strong { font-size: 13px; line-height: 18px; }
+.legend { gap: 6px; }
+.legend li { font-size: 13px; }
+.fold > summary { padding: 16px 48px 16px 20px; }
+.fold-body { padding: 0 20px 20px; }
+.activity th, .activity td, .flow th, .flow td { padding: 8px 8px 8px 0; font-size: 13px; }
+.tx-tools .select select { max-width: 160px; }
+
+.panel.fold { padding: 0; }
+.activity td:first-child, .flow td, .flow th { white-space: nowrap; }
+.activity td:first-child { color: var(--ink-3); }
+.insights.todo { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+/* Accounts: a heading and a total, no coloured band. */
+.group-head, .group-head.mint, .group-head.sky, .group-head.coral, .group-head.lav, .group-head.butter { background: none; color: var(--ink); margin: 0; padding: 0 0 12px; border-radius: 0; border-bottom: 1px solid var(--line); }
+.group-head h2 { font-size: 15px; }
+.group-head span { color: var(--ink-3); opacity: 1; }
+.group-head strong { font-size: 18px; line-height: 26px; text-align: right; }
+.group-head .partial, .group-head .unknown { color: var(--ink-2); }
+.acct-main strong, .acct-side strong { font-size: 14px; }
+.accts li { padding: 10px 0; }
+.records li { font-size: 13px; padding: 8px 0; }
+.records li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.records li > .num { flex: none; text-align: right; white-space: nowrap; }
+.history summary { font-weight: 500; }
+
+/* Actions and notices: a white row with a coloured edge, not a filled card. */
+.insights li, .insights li.warn, .insights li.bad, .insights li.mint-tone, .insights li.mint-tone.warn,
+.plan li, .plan li.warn, .plan li.bad, .plan li.optional { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-tile); box-shadow: inset 3px 0 0 var(--edge, var(--line-strong)); padding: 12px 14px 12px 16px; }
+.insights li.warn, .insights li.mint-tone.warn, .plan li.warn { --edge: var(--c-gold); }
+.insights li.bad, .plan li.bad { --edge: var(--bad); }
+.insights li.mint-tone, .plan li.optional { --edge: var(--c-green); }
+.insights p, .plan p { color: var(--ink-2); }
+.offer, .offer.goal, .offer.expected { background: var(--raised); color: var(--ink); }
+.offer.fee.unmet { background: var(--coral); color: var(--coral-ink); }
+.offer .bar-track { fill: var(--line-strong); }
+
+/* Credit: the guide first, with the picked card as the page's one accent. */
+.credit-grid { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 12px; align-items: start; }
+.credit-grid .card-grid { grid-template-columns: repeat(auto-fit, minmax(216px, 1fr)); gap: 12px; }
+.ccard-face, .ccard-face.lav, .ccard-face.sky, .ccard-face.coral, .ccard-face.mint, .ccard-face.butter, .ccard-face.pink { background: var(--raised); color: var(--ink); min-height: 0; padding: 16px; border-radius: 12px; }
+.ccard-face strong { font-size: 20px; line-height: 28px; }
+.pick.best { background: var(--plum); color: #fff; border-radius: 12px; }
+.pick.best .pick-head .rate { font-size: 28px; line-height: 32px; }
+.pick.best .tag { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.pick-sure { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.2); }
+.day { background: var(--raised); border-radius: 8px; }
+
+/* Wide screens keep a readable measure; narrow desktops stack. */
+@media (max-width: 1100px) {
+  .spend-grid, .credit-grid { grid-template-columns: minmax(0, 1fr); }
+  .summary, .spend-summary { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .stat:first-child { border-left: 0; padding-left: 0; }
+  .summary-tools { border-top: 1px solid var(--line); padding-top: 8px; }
+}
+
+/* ---- Phone: its own layout, not the desktop squeezed. ---- */
+@media (max-width: 860px) {
+  :root { font-size: 15px; }
+  .main { padding: calc(12px + var(--safe-t)) calc(16px + env(safe-area-inset-right, 0px)) calc(88px + var(--safe-b)) calc(16px + env(safe-area-inset-left, 0px)); }
+  .top { margin-bottom: 12px; align-items: flex-start; }
+  .top h1 { font-size: 22px; line-height: 28px; }
+  .top .top-settings { display: none; }
+  .tabbar { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; padding: 4px 4px calc(4px + var(--safe-b)); }
+  .tabbar a { min-height: 48px; padding: 6px 0 4px; font-size: 10px; line-height: 12px; border-radius: 10px; align-content: center; }
+  .tabbar a[aria-current="page"] { background: none; color: var(--accent); }
+  .btn, .chip, .select select, .field select, .switch { min-height: 44px; }
+  .seg button { min-height: 38px; }
+  .select select, .field input, .field select, .field textarea, .tx-tools input { font-size: 16px; }
+  .panel { padding: 16px; }
+  .summary .figure { font-size: 30px; line-height: 36px; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 0; }
+  .stat { padding: 0 12px 0 0; border-left: 0; }
+  .stat dd { font-size: 17px; }
+  .chart { grid-template-columns: 112px minmax(0, 1fr); gap: 16px; justify-items: start; }
+  .donut { width: 112px; height: 112px; }
+  .donut-mid { padding: 0 18px; }
+  .legend li { grid-template-columns: 10px minmax(0, 1fr) auto; }
+  .legend .share { display: none; }
+  .group { padding: 16px; }
+  .group-head { margin: 0; }
+  .tx-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tx-tools .select, .tx-tools .select select { width: 100%; max-width: none; }
+  .tx-tools .field.search { grid-column: 1 / -1; max-width: none; }
+  .tx-tools .select select { padding: 0 32px 0 12px; text-overflow: ellipsis; }
+  /* Every row you can tap is at least 44px tall. */
+  .acct details > summary, .inst > summary, .fold-in > summary { min-height: 44px; }
+  .more-facts summary, .offer-more summary, .terms summary { min-height: 44px; display: flex; align-items: center; padding-top: 0; padding-bottom: 0; }
+  .fold > summary { padding: 14px 44px 14px 16px; }
+  .fold-body { padding: 0 16px 16px; }
+  /* Transactions become rows: store and amount, then the detail under them. */
+  table.activity, table.activity tbody { display: block; }
+  table.activity thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.activity tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  table.activity tr[hidden] { display: none; }
+  table.activity td { display: block; padding: 0; border: 0; min-width: 0; }
+  table.activity td:nth-child(2) { grid-area: 1 / 1; overflow-wrap: anywhere; }
+  table.activity td:nth-child(5) { grid-area: 1 / 2; font-weight: 600; }
+  table.activity td:nth-child(1) { grid-area: 2 / 2; text-align: right; font-size: 12px; color: var(--ink-3); }
+  table.activity td:nth-child(4) { grid-area: 2 / 1; font-size: 12px; }
+  table.activity td:nth-child(3) { grid-area: 3 / 1 / 4 / 3; font-size: 12px; color: var(--ink-3); }
+  .holdings th, .holdings td { padding: 8px 4px; font-size: 13px; }
+  .records li { flex-direction: column; gap: 2px; }
+  .records li > .num { text-align: left; }
+  .bills li { grid-template-columns: 48px minmax(0, 1fr) auto; gap: 12px; }
+  /* Holdings keep quantity and value; cost and gain stay on wider screens. */
+  .holdings th:nth-child(3), .holdings td:nth-child(3), .holdings th:nth-child(5), .holdings td:nth-child(5) { display: none; }
+  .credit-grid .card-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 860px) and (orientation: landscape) {
+  .main { padding-bottom: calc(72px + var(--safe-b)); }
+  .tabbar a { min-height: 44px; grid-auto-flow: column; justify-content: center; align-items: center; gap: 6px; font-size: 11px; }
 }

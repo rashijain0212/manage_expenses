@@ -61,9 +61,14 @@ test("duplicates are flagged, never removed", () => {
   const parsed = parseImport("2026-12-03 Tool Shop 20.00\n2026-12-03 Other Place 20.00\n2026-12-09 New Place 9.99\n2026-12-09 New Place 9.99");
   const rows = flagDuplicates(parsed.rows, existing);
   assert.equal(rows.length, 4);
-  assert.deepEqual(rows.map((r) => r.duplicate), ["duplicate", "possible", "new", "duplicate"]);
+  // Two identical lines in one statement are two purchases, not a duplicate.
+  assert.deepEqual(rows.map((r) => r.duplicate), ["duplicate", "possible", "new", "new"]);
+  assert.equal(rows[3].repeat, true);
   const s = summarize(rows);
-  assert.deepEqual([s.fresh, s.duplicates, s.possible, s.purchases], [1, 2, 1, 999]);
+  assert.deepEqual([s.fresh, s.duplicates, s.possible, s.purchases], [2, 1, 1, 1998]);
+  // Pasting the same statement twice flags only as many rows as the sheet holds.
+  const again = flagDuplicates(parseImport("2026-12-03 Tool Shop 20.00\n2026-12-03 Tool Shop 20.00").rows, existing);
+  assert.deepEqual(again.map((r) => r.duplicate), ["duplicate", "new"]);
   assert.equal(toSheetRows([rows[2]]).split("\t").length, 8, "matches the Zolve Activity columns");
 });
 
@@ -343,7 +348,7 @@ test("Indian statements and holdings exports are read for review", async () => {
   const { rows, errors } = parseImport(statement, { dayFirst: true });
   assert.deepEqual(errors, []);
   assert.deepEqual(rows.map((r) => [r.date, r.amount, r.category, r.type]), [["2026-12-05", 45000, "Dining", "purchase"], ["2026-12-06", 8500000, "Income", "deposit"], ["2026-12-05", 45000, "Dining", "purchase"]]);
-  assert.deepEqual(flagDuplicates(rows, []).map((r) => r.duplicate), ["new", "new", "duplicate"]);
+  assert.deepEqual(flagDuplicates(rows, []).map((r) => r.duplicate), ["new", "new", "new"], "two orders on one day, with different closing balances, are both real");
 
   const csv = "Symbol,ISIN,Sector,Quantity Available,Average Price,Previous Closing Price,Unrealized P&L\nALPHA,INE1,Tech,10,100,120,200\nALPHA,INE1,Tech,5,130,120,-50\nBETA,INE2,Bank,0,50,60,0\nTotal,,,15,,,150";
   assert.equal(looksLikeHoldings(csv), true);
@@ -464,7 +469,7 @@ test("one transaction list, a housing switch that reaches every figure, and hone
   assert.match(accounts, /Other liabilities/);
   assert.match(accounts, /Email statement/);
   assert.doesNotMatch(accounts, /Connected/);
-  assert.match(accounts, /Verified records/, "a lease certificate is a record, not a holding");
+  assert.match(accounts, /Investment history/, "a lease certificate is a record, not a holding");
   assert.equal(india.accounts[1].balance, null, "records are never added up as a balance");
   assert.match(views.home(ctx(india)), /Value not recorded/);
 
@@ -502,4 +507,101 @@ test("card engine reads short rule labels: partners, card-number rate, no wallet
   assert.deepEqual(pick("Walmart"), ["Apple Card", 2], "no Apple Pay, so the card-number rate");
   assert.deepEqual(pick("Online shop", { method: "card" }), ["Apple Card", 2]);
   assert.deepEqual(pick("Uber", { method: "card" }), ["Apple Card", 2], "the partner rate needs Apple Pay");
+});
+
+test("card engine: rate words in a label never turn a store rule into an everyday rate", async () => {
+  const { recommend } = await import("../src/benefits.mjs");
+  const head = ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status"];
+  // Labels as they were first written in the sheet, before they were tidied.
+  const m = model({ benefits: [head,
+    ["Apple Card", "Double Daily Cash promotion: Apple and select merchants with Apple Pay", 6, "%", "", "2027-11-25", "$1,000 extra, shared", "", "Active"],
+    ["Apple Card", "Double Daily Cash promotion: Apple Pay purchases", 4, "%", "", "2027-11-25", "$1,000 extra, shared", "", "Active"],
+    ["Apple Card", "Double Daily Cash promotion: physical card or card number", 2, "%", "", "2027-11-25", "$1,000 extra, shared", "", "Active"],
+    ["Apple Card", "Standard: Apple and select merchants with Apple Pay", 3, "%", "", "", "", "", "Active"],
+    ["Apple Card", "Standard Apple Pay purchases", 2, "%", "", "", "", "", "Active"],
+    ["Apple Card", "Standard rate: physical card or card number", 1, "%", "", "", "", "", "Active"],
+    ["River Visa", "Base rate", 1, "%", "", "", "", "", "Active"]] });
+  const pick = (q, o = {}, day = TODAY) => { const r = recommend(m, day, q, null, o).best; return [r.card, r.rate]; };
+  assert.deepEqual(pick("Apple"), ["Apple Card", 6]);
+  assert.deepEqual(pick("Uber Eats"), ["Apple Card", 6]);
+  assert.deepEqual(pick("India Bazaar", { category: "Groceries" }), ["Apple Card", 4], "an ordinary store gets the Apple Pay rate, never the Apple store rate");
+  assert.deepEqual(pick("Claude", { method: "card" }), ["Apple Card", 2]);
+  assert.deepEqual(pick("Walmart"), ["Apple Card", 2]);
+  assert.deepEqual(pick("Apple", {}, "2027-12-01"), ["Apple Card", 3], "after the promotion the standard rates return");
+  assert.deepEqual(pick("India Bazaar", {}, "2027-12-01"), ["Apple Card", 2]);
+  assert.deepEqual(pick("Claude", { method: "card" }, "2027-12-01"), ["Apple Card", 1]);
+  assert.equal(recommend(m, TODAY, "India Bazaar").best.conditional, true, "Apple Pay acceptance is a condition, not a promise");
+});
+
+test("review fixes: one valuation per account, declared coverage, sure pick, import safety, private notes", async () => {
+  const views = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const { totals, monthComparison, sameAccount } = await import("../src/calc.mjs");
+  const { recommend } = await import("../src/benefits.mjs");
+  const { classify, safeCell } = await import("../src/importer.mjs");
+
+  // Holdings fill a blank account balance; a typed balance is never added to.
+  const holdings = [["Source", "Type", "Name", "Quantity", "Current value INR", "As of", "Notes"],
+    ["Gold App", "Gold", "Gold", 51.9, 400000, "2026-11-04", "Bought for 3,50,000"],
+    ["Gold App", "Lease certificate", "Lease Dec", 0.26, "", "2026-12-01", ""],
+    ["Broker", "Stock", "ALPHA", 10, 5000, "2026-12-01", ""]];
+  const india = (accounts) => decode(values({ inAccounts: [["Account", "Institution", "Type", "Balance INR", "Snapshot", "Source"], ...accounts], inHoldings: holdings })).india;
+  const blank = india([["Gold App", "Gold App", "Investment", "", "", "Statement"], ["Broker", "Broker", "Investment", 9000, "2026-12-01", "Statement"]]);
+  assert.equal(totals(blank).investments, 40000000 + 900000, "blank balance takes the holdings value; the typed balance stands alone");
+  assert.equal(blank.accounts[0].snapshot, "2026-11-04", "the holdings date, not the later certificate");
+  assert.equal(totals(india([["Savings", "Lotus", "Bank", 100, "2026-12-01", "Statement"]])).investments, 40000000 + 500000, "sources with no account row are counted once");
+  const hidden = views.accounts({ model: blank, today: TODAY, f: formatters(true, "INR"), ui: { month: null }, mode: "live", checkedAt: 0, standalone: false });
+  assert.doesNotMatch(hidden, /3,50,000|51\.9/, "Hide amounts covers notes and quantities");
+
+  // Months are compared only when the sheet says both are complete.
+  const open = decode(values({ settings: [["Key", "Value"], ["Complete spending months", "2026-10"]] }));
+  const full = decode(values({ settings: [["Key", "Value"], ["Complete spending months", "2026-10 to 2026-11"]] }));
+  assert.equal(monthComparison(open, "2026-11", TODAY).available, false);
+  assert.match(monthComparison(open, "2026-11", TODAY).reason, /November 2026 is not recorded in full/);
+  assert.equal(monthComparison(full, "2026-11", TODAY).available, true);
+
+  // An exact name is never claimed by a longer one; ambiguity is reported.
+  const two = decode(values({ accounts: [["Account", "Institution", "Type", "Balance USD", "Credit limit USD", "Snapshot", "Source", "Account ID"],
+    ["Lotus Savings", "Lotus", "Bank", 10, "", "2026-12-10", "Manual", "A1"], ["Lotus Savings Plus", "Lotus", "Bank", 20, "", "2026-12-10", "Manual", "A2"]],
+    deadlines: [["Account", "Due date", "Statement USD", "Minimum USD", "Status", "Notes", "Pay/check by"], ["Lotus", "2026-12-20", 5, 1, "Upcoming", "", ""]] }));
+  assert.equal(sameAccount("Lotus Savings", two.accounts[1]), false);
+  assert.equal(sameAccount("A2", two.accounts[1]), true);
+  assert.match(two.warnings.join(" "), /"Lotus" fits more than one account/);
+
+  // A rate that needs activation is never the only answer.
+  const head = ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status"];
+  const m = model({ benefits: [head, ["Find Card", "Restaurants (quarterly)", 5, "%", "", "", "", "Activation required", "Active"], ["Find Card", "Other purchases", 1, "%", "", "", "", "", "Active"], ["River Visa", "Restaurants", 3, "%", "", "", "", "", "Active"]] });
+  const dining = recommend(m, TODAY, "Restaurants");
+  assert.equal(dining.best.conditional, true);
+  assert.deepEqual([dining.sure.card, dining.sure.rate], ["River Visa", 3]);
+
+  // The statement's own type wins over the store.
+  assert.deepEqual([classify("Amazon Marketplace", -1200).type, classify("Amazon Marketplace", -1200).category], ["refund", classify("Amazon Marketplace", 1200).category]);
+  assert.equal(classify("Corner Shop", 500, "Payment").type, "payment");
+  assert.equal(classify("SALARY DEC", 100, "deposit").type, "deposit");
+  assert.equal(safeCell("=HYPERLINK(1)"), "'=HYPERLINK(1)");
+  assert.equal(safeCell("+cmd"), "'+cmd");
+  assert.equal(safeCell("-12.50"), "-12.50");
+});
+
+test("card engine: structured rule columns decide without reading the wording", async () => {
+  const { recommend } = await import("../src/benefits.mjs");
+  const head = ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status", "Rule ID", "Applies to", "Merchants", "Purchase types", "Payment method", "Activation", "Cap group", "Cap remaining", "Verified"];
+  const rows = (left = "", activation = "Required") => [head,
+    ["Fruit Card", "Promo tier one", 6, "%", "", "2027-11-25", "$1,000", "", "", "R1", "Merchants", "Fruit Store, Ride App, Ride App Eats", "", "Apple Pay", "", "promo", left, "Yes"],
+    ["Fruit Card", "Promo tier two", 4, "%", "", "2027-11-25", "$1,000", "", "", "R2", "Everyday", "", "", "Apple Pay", "", "promo", left, "Yes"],
+    ["Fruit Card", "Promo tier three", 2, "%", "", "2027-11-25", "$1,000", "", "", "R3", "Everyday", "", "", "Card number", "", "promo", left, "Yes"],
+    ["Fruit Card", "Standard everything", 1, "%", "", "", "", "", "", "R4", "Everyday", "", "", "Any", "", "", "", "Yes"],
+    ["Find Card", "Quarter", 5, "%", "", "", "", "", "", "R5", "Purchase types", "", "Restaurants", "Any", activation, "", "", "Yes"],
+    ["Find Card", "Base", 1, "%", "", "", "", "", "", "R6", "Everyday", "", "", "Any", "", "", "", "Yes"]];
+  const pick = (m, q, o = {}) => { const r = recommend(m, TODAY, q, null, o).best; return [r.card, r.rate, r.conditional]; };
+  const m = model({ benefits: rows() });
+  assert.deepEqual(pick(m, "Ride App Eats", { method: "wallet" }), ["Fruit Card", 6, false]);
+  assert.deepEqual(pick(m, "Corner Shop", { method: "wallet" }), ["Fruit Card", 4, false]);
+  assert.deepEqual(pick(m, "Corner Shop", { method: "card" }), ["Fruit Card", 2, false]);
+  assert.deepEqual(pick(m, "Corner Shop"), ["Fruit Card", 4, true], "paying by phone is not yet known");
+  assert.deepEqual(pick(m, "Restaurants", { method: "card" }), ["Find Card", 5, true], "activation is not confirmed");
+  assert.deepEqual(pick(model({ benefits: rows("", "Activated") }), "Restaurants", { method: "card" }), ["Find Card", 5, false]);
+  assert.deepEqual(pick(model({ benefits: rows(0) }), "Ride App", { method: "wallet" }), ["Fruit Card", 1, false], "a used-up shared cap ends every tier of the promotion");
+  assert.match(recommend(m, TODAY, "Ride App", null, { method: "wallet" }).best.conditions.join(" "), /shared with this card's other rates/);
 });
