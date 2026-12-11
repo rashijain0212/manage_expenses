@@ -7,11 +7,14 @@ const saveSetting=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
 // OAuth client IDs are public identifiers, never secrets.
 const PUBLIC_CLIENT_ID="828978842767-490tv5kfam9qgmodvlan8f27gmog6vdn.apps.googleusercontent.com";
 $("client").value=PUBLIC_CLIENT_ID;
-$("client").readOnly=true;
 $("client").hidden=true;
+$("client").required=false;
 document.querySelector('label[for="client"]').hidden=true;
-// A private bookmark can carry the Sheet ID in the URL fragment. Fragments
-// are not sent to the hosting server; access still requires Google consent.
+$("sheet").hidden=true;
+$("sheet").required=false;
+document.querySelector('label[for="sheet"]').hidden=true;
+$("connect-form").noValidate=true;
+$("connect").textContent="Continue with Google";
 const bookmarkSheet=new URLSearchParams(location.hash.slice(1)).get("sheet");
 $("sheet").value=bookmarkSheet||readSetting("moneyspace.sheet");
 if(bookmarkSheet&&/^[\w-]{20,}$/.test(bookmarkSheet)){
@@ -44,11 +47,48 @@ const current=session;busy=true;$("refresh").disabled=true;status("Reading your 
 try{const id=parseSheet($("sheet").value);const url=new URL("https://sheets.googleapis.com/v4/spreadsheets/"+encodeURIComponent(id)+"/values:batchGet");ranges.forEach(r=>url.searchParams.append("ranges",r));url.searchParams.set("valueRenderOption","UNFORMATTED_VALUE");
 const r=await fetch(url,{headers:{Authorization:"Bearer "+token},cache:"no-store",credentials:"omit"});if(current!==session)return;
 if(r.status===401){clearSession();status("Google session expired. Connect again.",true);return}
-if(!r.ok)throw Error(r.status===403?"Google denied access. Check the Sheets API, OAuth consent and spreadsheet sharing.":"Unable to read the spreadsheet ("+r.status+").");
+if(!r.ok)throw Error(r.status===403||r.status===404?"Google cannot read this private spreadsheet. Check that the selected account has access, the Sheets API is enabled, and this account is an OAuth test user.":"Unable to read the spreadsheet ("+r.status+").");
 const data=await r.json();if(current!==session)return;const next=decode(data.valueRanges.map(v=>v.values||[]));state=next;$("setup").hidden=true;$("dashboard").hidden=false;$("logout").hidden=false;render();status("Sheet checked "+new Date().toLocaleTimeString()+" · Bank snapshot: "+(state.settings["Data refreshed"]||"Unknown"));
 }catch(e){if(current===session)status((state?"Showing previous data. ":"")+e.message,true)}finally{if(current===session){busy=false;$("refresh").disabled=false}}
 }
-$("connect-form").addEventListener("submit",e=>{e.preventDefault();try{const id=parseSheet($("sheet").value),cid=$("client").value.trim();if(!/^[\w-]+\.apps\.googleusercontent\.com$/.test(cid))throw Error("Enter a Google OAuth web client ID.");if(!window.google?.accounts?.oauth2)throw Error("Google authorization is not ready. Check your network and retry.");clearSession();const current=session;saveSetting("moneyspace.client",cid);saveSetting("moneyspace.sheet",id);$("sheet").value=id;client=google.accounts.oauth2.initTokenClient({client_id:cid,scope:"https://www.googleapis.com/auth/spreadsheets.readonly",callback:r=>{if(current!==session)return;if(r.error||!r.access_token){status("Google authorization was not completed.",true);return}token=r.access_token;expiry=Date.now()+Math.max(0,Number(r.expires_in||3600)-60)*1000;mode="live";$("logout").hidden=false;refresh()},error_callback:()=>{if(current===session)status("Google sign-in was interrupted. Retry.",true)}});client.requestAccessToken({prompt:""});}catch(err){status(err.message,true)}});
+async function discoverSheet(accessToken){
+const url=new URL("https://www.googleapis.com/drive/v3/files");
+url.searchParams.set("q","trashed = false and mimeType = 'application/vnd.google-apps.spreadsheet' and name = 'Personal Finance — Private Data'");
+url.searchParams.set("fields","nextPageToken,files(id,name)");
+url.searchParams.set("pageSize","100");
+const res=await fetch(url,{headers:{Authorization:"Bearer "+accessToken},cache:"no-store",credentials:"omit"});
+if(!res.ok)throw Error("Cannot find your finance spreadsheet. Enable Google Drive API in the MoneySpace Cloud project, then retry, or use your private dashboard bookmark.");
+const data=await res.json();
+if(data.nextPageToken||data.files?.length!==1)throw Error(data.files?.length?"More than one finance spreadsheet found. Use your private dashboard bookmark.":"No finance spreadsheet found. Sign in with the Google account that owns the sheet or has permission to view it.");
+return parseSheet(data.files[0].id);
+}
+$("connect-form").addEventListener("submit",e=>{
+e.preventDefault();
+try{
+if(!window.google?.accounts?.oauth2)throw Error("Google authorization has not loaded. Refresh the page and retry.");
+const configured=$("sheet").value.trim();
+const existing=configured?parseSheet(configured):"";
+clearSession();const current=session;
+status("Choose your Google account in the sign-in window.");
+client=google.accounts.oauth2.initTokenClient({
+client_id:PUBLIC_CLIENT_ID,
+scope:"https://www.googleapis.com/auth/spreadsheets.readonly"+(existing?"":" https://www.googleapis.com/auth/drive.metadata.readonly"),
+callback:async r=>{
+if(current!==session)return;
+if(r.error||!r.access_token){status("Google authorization failed: "+(r.error_description||r.error||"No access token"),true);return;}
+try{
+const id=existing||await discoverSheet(r.access_token);
+if(current!==session)return;
+$("sheet").value=id;saveSetting("moneyspace.sheet",id);
+token=r.access_token;expiry=Date.now()+Math.max(0,Number(r.expires_in||3600)-60)*1000;
+mode="live";$("logout").hidden=false;refresh();
+}catch(err){if(current===session)status(err.message,true)}
+},
+error_callback:err=>{if(current===session)status("Google sign-in interrupted: "+(err.type||"popup error")+". Allow pop-ups and try again.",true)}
+});
+client.requestAccessToken({prompt:"select_account"});
+}catch(err){status(err.message,true)}
+});
 $("demo").addEventListener("click",()=>{clearSession();mode="demo";state=sample();$("setup").hidden=true;$("dashboard").hidden=false;$("logout").hidden=false;render();status("SAMPLE MODE · No real financial information.")});
 $("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);$("hide").addEventListener("click",()=>{masked=!masked;$("hide").textContent=masked?"Show amounts":"Hide amounts";$("hide").setAttribute("aria-pressed",String(masked));render()});
 $("nav").addEventListener("click",e=>{const b=e.target.closest("button[data-page]");if(!b)return;page=b.dataset.page;document.querySelectorAll("#nav button").forEach(el=>el===b?el.setAttribute("aria-current","page"):el.removeAttribute("aria-current"));$("page-title").textContent=pages[page];render()});
