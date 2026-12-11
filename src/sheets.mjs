@@ -76,7 +76,8 @@ export async function readSheet(token, sheetId, fetchImpl = fetch) {
         if (error.code === "bad_range") throw new SheetsError("structure", `A required tab is missing from the spreadsheet. ${error.detail ?? ""}`.trim());
         throw error;
       }
-      if (gone.inr) absent.add(`${sheetId}|${gone.key}`);
+      // Optional tabs that are not there are not asked for again this session.
+      if (gone.inr || gone.key === "transactions") absent.add(`${sheetId}|${gone.key}`);
       tabs = tabs.filter((t) => t !== gone);
     }
   }

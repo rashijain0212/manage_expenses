@@ -26,6 +26,8 @@ export const TABS = [
   { key: "inHoldings", name: "India Investments", range: "'India Investments'!A1:Z1000", required: [], optional: true, inr: true },
   { key: "inTransactions", name: "India Transactions", range: "'India Transactions'!A1:Z3000", required: ["date", "amount usd"], optional: true, inr: true },
   { key: "inCashFlow", name: "India Cash Flow", range: "'India Cash Flow'!A1:Z1000", required: [], optional: true, inr: true },
+  // Every account's individual transactions, in one tab.
+  { key: "transactions", name: "US Transactions", range: "'US Transactions'!A1:Z20000", required: ["date", "amount usd"], optional: true },
 ];
 const tab = (key) => TABS.find((t) => t.key === key);
 
@@ -83,6 +85,8 @@ export function activityType(raw, cents) {
   const t = norm(raw);
   if (/payment|repay/.test(t)) return "payment";
   if (/refund|credit|reversal/.test(t)) return "refund";
+  if (/transfer|invest|remit/.test(t)) return "transfer";
+  if (/deposit|income|salary|interest/.test(t)) return "deposit";
   if (/purchase|debit|charge/.test(t)) return "purchase";
   if (t === "" && cents !== null) return cents < 0 ? "refund" : "purchase";
   return "other";
@@ -204,18 +208,31 @@ function readActivity(tabDef, values, warnings, account = "") {
   const list = [];
   for (const row of t.rows) {
     const amount = t.money(row, "amount usd");
-    const merchant = text(row.get("merchant")) || text(row.find(/description|narration|particulars|details|payee/));
+    const described = text(row.find(/description|narration|particulars|details|payee/));
+    const merchant = text(row.get("merchant")) || described;
     if (!merchant && amount === null) continue;
+    const status = norm(row.find(/spending status/));
+    let type = activityType(row.get("type"), amount);
+    // Amounts may be signed: money out is positive, a credit is negative.
+    if (type === "purchase" && amount !== null && amount < 0) type = "refund";
     list.push({
+      // A merchant name the sheet has already tidied is used as written.
+      named: Boolean(text(row.get("merchant")) && described),
+      description: described,
+      // Included, Excluded or Review, when the sheet classifies each row.
+      status: /^incl/.test(status) ? "included" : /^excl/.test(status) ? "excluded" : /review/.test(status) ? "review" : "",
       date: t.date(row, "date"),
       time: text(row.get("time")),
       merchant,
       amount,
       category: text(row.get("category")),
-      type: activityType(row.get("type"), amount),
+      type,
       source: text(row.get("source")),
       coverage: text(row.get("coverage")),
       account: text(row.find(/^(account|card|bank)$/)) || account,
+      accountId: text(row.find(/account id/)),
+      subcategory: text(row.find(/sub-?categor/)),
+      id: text(row.find(/transaction id|^(txn|tx) id$|^id$/)),
     });
   }
   return list;
@@ -315,6 +332,16 @@ export function decode(byKey) {
     model.hasZolveTab = true;
     model.zolve = activity;
     model.transactions = activity;
+  }
+  // When the sheet holds the unified tab it is the only source of
+  // individual transactions: the older card tab is not added to it, so no
+  // purchase can be listed twice.
+  let unified = null;
+  try { unified = readActivity(tab("transactions"), byKey.transactions, warnings); } catch (error) { warnings.push(`${error.message} That tab is skipped.`); }
+  if (unified?.length) {
+    for (const row of unified) { const a = model.accounts.find((x) => x.id && row.accountId && flatName(x.id) === flatName(row.accountId)); if (a) row.account = a.name; }
+    const seen = new Set();
+    model.transactions = unified.filter((r) => { const k = r.id.toLowerCase(); if (!k) return true; if (seen.has(k)) { warnings.push(`US Transactions lists transaction ${r.id} twice. It is counted once.`); return false; } seen.add(k); return true; });
   }
   t = table(TABS[6], byKey.benefits, warnings);
   if (t) {

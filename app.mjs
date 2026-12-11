@@ -282,6 +282,7 @@ const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
+  "tx-clear": () => { const { period, from, to, sort } = state.ui.tx ?? {}; state.ui.tx = { period, from, to, sort }; render(); },
   "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; store.set(KEY_HOUSING, state.ui.noHousing ? "1" : "0"); render(); },
   // Months and periods differ per country, so those choices start over.
   region: (el) => { state.region = el.dataset.value === "india" ? "india" : "us"; store.set(KEY_REGION, state.region); Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },

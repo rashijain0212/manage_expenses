@@ -447,7 +447,7 @@ test("one transaction list, a housing switch that reaches every figure, and hone
   assert.doesNotMatch(us, /Zolve card transactions/);
   assert.match(us, /Corner Grocer/);
   assert.doesNotMatch(us, /Bus Pass/, "another month's row is not listed by default");
-  assert.match(views.spending(ctx(m, { tx: { scope: "all" } })), /Bus Pass/);
+  assert.match(views.spending(ctx(m, { tx: { period: "all" } })), /Bus Pass/);
   assert.match(us, /Only monthly totals are recorded for [^<]*Alpha Bank/);
   assert.equal(m.transactions[0].account, "Zolve", "rows without an account column take the tab's name");
 
