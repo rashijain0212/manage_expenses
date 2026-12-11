@@ -334,7 +334,8 @@ export function periodMonths(model, today, period, from = null, to = null) {
   if (period === "year") return all.filter((m) => m.startsWith(current.slice(0, 4)));
   const count = period === "3" ? 3 : period === "6" ? 6 : 1;
   if (count === 1) return [all.includes(current) ? current : all[all.length - 1]];
-  const wanted = [current];
+  // Completed months only: the month in progress is not one of them.
+  const wanted = [previousMonth(current)];
   while (wanted.length < count) wanted.push(previousMonth(wanted[wanted.length - 1]));
   return all.filter((m) => wanted.includes(m));
 }

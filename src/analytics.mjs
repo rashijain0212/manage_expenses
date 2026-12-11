@@ -18,13 +18,17 @@ export { isSpending, signed, section } from "./ledger.mjs";
 const addMonths = (month, n) => { const [y, m] = month.split("-").map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`; };
 
 // The months a period covers, ending at `month`. "" is that month alone.
-export function periodOf(month, period, all, from = null, to = null) {
+export function periodOf(month, period, all, from = null, to = null, today = null) {
   if (period === "all") return [...all].sort();
   if (/^y\d{4}$/.test(period)) return all.filter((m) => m.startsWith(period.slice(1))).sort();
   if (period === "custom") { const lo = from && to && from > to ? to : from, hi = from && to && from > to ? from : to; return all.filter((m) => (!lo || m >= lo) && (!hi || m <= hi)).sort(); }
   if (period === "year") return all.filter((m) => m.slice(0, 4) === month.slice(0, 4) && m <= month).sort();
   const n = period === "3" ? 3 : period === "6" ? 6 : 1;
-  return Array.from({ length: n }, (_, i) => addMonths(month, i - n + 1));
+  if (n === 1) return [month];
+  // Completed months only: the month still in progress is left out, so a
+  // half-finished month never drags an average down.
+  const end = today && month >= today.slice(0, 7) ? addMonths(today.slice(0, 7), -1) : month;
+  return Array.from({ length: n }, (_, i) => addMonths(end, i - n + 1));
 }
 
 export function analyze(model, { months, account = "", category = "", subcategory = "", merchant = "", type = "", noHousing = false } = {}) {

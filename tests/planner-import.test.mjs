@@ -287,13 +287,17 @@ test("spending over a period: months, averages and incomplete months", async () 
   const m = model();
   assert.deepEqual(periodMonths(m, TODAY, "month"), [TODAY.slice(0, 7)]);
   const three = periodMonths(m, TODAY, "3");
-  assert.ok(three.length >= 2 && three.every((x) => x <= TODAY.slice(0, 7)));
+  // Completed months only: September, October and November 2026. The
+  // fixture has no September, so the two it holds.
+  assert.deepEqual(three, ["2026-10", "2026-11"]);
+  assert.deepEqual(periodMonths(m, TODAY, "6"), ["2026-10", "2026-11"]);
   assert.deepEqual(periodMonths(m, TODAY, "custom", three[0], three[0]), [three[0]]);
   const data = periodSpending(m, three, TODAY);
   assert.equal(data.total, data.months.reduce((sum, x) => sum + x.total, 0));
   assert.equal(data.total, data.housing + data.other);
   assert.equal(data.categories.reduce((sum, c) => sum + c.amount, 0), data.total);
-  assert.equal(data.months.at(-1).partial, true, "the month in progress is marked");
+  assert.ok(data.months.every((x) => x.partial === false), "no month in progress is in a completed-months range");
+  assert.equal(periodSpending(m, periodMonths(m, TODAY, "month"), TODAY).months.at(-1).partial, true, "the month in progress is marked");
   for (const c of data.categories) assert.equal(c.byMonth.reduce((a, b) => a + b, 0), c.amount);
 });
 

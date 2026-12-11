@@ -267,3 +267,27 @@ test("with amounts hidden the page holds no balance or limit in its markup", () 
   assert.ok(page(false).includes("data-balance"));
   assert.ok(!page(true).includes("data-balance") && !page(true).includes("data-limit"));
 });
+
+test("last 3 and last 6 months are completed months, and long ranges sit under Filters", async () => {
+  const { periodOf } = await import("../src/analytics.mjs");
+  const all = ["2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12"];
+  // Today is 11 December 2026, so December is still in progress.
+  assert.deepEqual(periodOf("2026-12", "3", all, null, null, TODAY), ["2026-09", "2026-10", "2026-11"]);
+  assert.deepEqual(periodOf("2026-12", "6", all, null, null, TODAY), ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]);
+  assert.deepEqual(periodOf("2026-12", "", all, null, null, TODAY), ["2026-12"]);
+  // Looking back from a finished month, that month is the last of the three.
+  assert.deepEqual(periodOf("2026-08", "3", all, null, null, TODAY), ["2026-06", "2026-07", "2026-08"]);
+  // Nothing is lost: full history and custom dates still return every month.
+  assert.deepEqual(periodOf("2026-12", "all", all, null, null, TODAY), all);
+  assert.deepEqual(periodOf("2026-12", "custom", all, "2026-05", "2026-06", TODAY), ["2026-05", "2026-06"]);
+  const page = (tx) => views.spending({ model: model(), today: TODAY, f: formatters(false, "USD"), ui: { month: "2026-12", tx }, mode: "live", checkedAt: 0, standalone: false });
+  const first = page({}).match(/<select data-change="tx-period">.*?<\/select>/s)[0];
+  assert.ok(/Last 3 completed months/.test(first) && /Last 6 completed months/.test(first) && !/Full history|Custom dates/.test(first));
+  const inFilters = page({}).split('<details class="filters"')[1];
+  assert.ok(/Full history/.test(inFilters) && /Custom dates/.test(inFilters));
+  // Home's balances and payments do not depend on the period chosen.
+  const home = (period) => views.home({ model: model(), today: TODAY, f: formatters(false, "USD"), ui: { month: "2026-12", period }, mode: "live", checkedAt: 0, standalone: false });
+  const fixedParts = (html) => [html.match(/Tracked net worth.*?<\/strong>/s)[0], html.match(/Upcoming payments.*?<\/section>/s)?.[0] ?? ""];
+  assert.deepEqual(fixedParts(home("month")), fixedParts(home("6")));
+  assert.ok(!/This year|Custom period/.test(home("month")));
+});

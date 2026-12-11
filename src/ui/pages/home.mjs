@@ -9,7 +9,9 @@ import { billRow, colorOf, groupMoney, housingSwitch, note, plural, share, spend
 
 // ---- Home -------------------------------------------------------------------
 
-const PERIODS = [["month", "This month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["year", "This year"], ["custom", "Custom period"]];
+// Full history, single years and custom dates are on the Spending page,
+// under Filters.
+const PERIODS = [["month", "This month"], ["3", "Last 3 completed months"], ["6", "Last 6 completed months"]];
 const shortMoney = (cents, symbol = "$") => { const d = cents / 100; return Math.abs(d) >= 100000 && symbol === "₹" ? `₹${(d / 100000).toFixed(1)}L` : Math.abs(d) >= 1000 ? `${symbol}${(d / 1000).toFixed(1)}K` : `${symbol}${Math.round(d)}`; };
 
 // US and India are two separate sets of figures, each in its own currency.

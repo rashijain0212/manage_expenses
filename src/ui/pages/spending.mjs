@@ -17,7 +17,9 @@ export function monthPicker(ctx) {
   return `<label class="select"><span class="sr">Month</span><select id="month" data-change="month">${all.map((m) => { const one = limitedCoverage(model, m); return `<option value="${m}"${m === month ? " selected" : ""}>${esc(formatMonth(m))}${one ? ` (${esc(one)} only)` : ""}</option>`; }).join("")}</select></label>`;
 }
 
-const TX_PERIODS = [["", "This month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["all", "Full history"], ["custom", "Custom range"]];
+const TX_PERIODS = [["", "This month"], ["3", "Last 3 completed months"], ["6", "Last 6 completed months"]];
+// Longer and custom ranges sit with the other filters.
+const TX_MORE = [["all", "Full history"], ["custom", "Custom dates"]];
 const TX_TYPES = [["", "Purchases, fees and refunds"], ["purchase", "Purchases and fees"], ["refund", "Refunds"], ["fee", "Fees and interest"]];
 const TX_SORTS = [["", "Highest spending"], ["count", "Most purchases"], ["average", "Highest average"]];
 const PAGE = 100;
@@ -39,14 +41,15 @@ function detailOf(ctx, month, noHousing) {
   const every = [...new Set([...months(model), ...dated.map((r) => r.date.slice(0, 7))])].sort();
   // Each year the sheet holds is its own choice, newest first.
   const years = [...new Set(every.map((m) => m.slice(0, 4)))].sort().reverse();
-  const periods = [...TX_PERIODS.slice(0, 3), ...years.map((y) => [`y${y}`, y]), ...TX_PERIODS.slice(3)];
+  const more = [TX_MORE[0], ...years.map((y) => [`y${y}`, y]), TX_MORE[1]];
+  const periods = [...TX_PERIODS, ...more];
   const period = periods.some(([k]) => k === tx.period) ? tx.period : "";
   const from = every.includes(tx.from) ? tx.from : every[Math.max(0, every.length - 6)], to = every.includes(tx.to) ? tx.to : month;
-  const list = periodOf(month, period, every, from, to);
+  const list = periodOf(month, period, every, from, to, ctx.today);
   const label = period === "" ? formatMonth(month) : period === "all" ? "full history" : /^y/.test(period) ? period.slice(1) : list.length > 1 ? `${formatMonth(list[0])} to ${formatMonth(list[list.length - 1])}` : formatMonth(list[0] ?? month);
   const type = TX_TYPES.some(([k]) => k === tx.type) ? tx.type : "";
   const a = analyze(model, { months: list, account: tx.account, category: tx.category, subcategory: tx.subcategory, merchant: tx.merchant, type, noHousing });
-  const out = { a, every, periods, period, from, to, list, label, type };
+  const out = { a, every, periods, more, period, from, to, list, label, type };
   if (cache.size > 24) cache.clear();
   cache.set(key, out);
   return out;
@@ -177,19 +180,22 @@ export function spending(ctx) {
     return `${head}<div class="stack">${panel("By category", `${spendingChart(spend, f, colorKey)}<p class="hint">Net of refunds and credits. The sheet holds category totals for this month, not individual transactions, so no merchant detail is shown or estimated.</p>`)}${flow}${transfers}</div>`;
   }
 
-  const { a, every, periods, period, from, to, list, label, type } = detail;
+  const { a, every, more, period, from, to, list, label, type } = detail;
   const tx = ui.tx ?? {};
   const select = (key, name, any, values, current) => (values.length < 2 && !current ? "" : `<label class="select"><span class="sr">${name}</span><select data-change="tx-${key}"><option value="">${any}</option>${values.map((v) => `<option value="${esc(v)}"${current === v ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`);
   const fixed = (key, name, pairs, current) => `<label class="select"><span class="sr">${name}</span><select data-change="tx-${key}">${pairs.map(([k, text]) => `<option value="${k}"${(current ?? "") === k ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
   const monthPick = (key, name, value) => `<label class="select"><span class="sr">${name}</span><select data-change="tx-${key}">${every.map((m) => `<option value="${m}"${m === value ? " selected" : ""}>${esc(formatMonth(m))}</option>`).join("")}</select></label>`;
   const active = ["account", "category", "subcategory", "merchant", "type"].filter((k) => tx[k]).length;
+  // Full history, a single year or custom dates: chosen under Filters.
+  const advanced = more.some(([k]) => k === period);
   // The date range is always in view; the rest sits behind one control.
   const filters = `<div class="tx-tools">
-    ${fixed("period", "Date range", periods.map(([k, text]) => [k, k === "" ? formatMonth(month) : text]), period)}
-    ${period === "custom" ? `${monthPick("from", "From", from)}${monthPick("to", "To", to)}` : ""}
+    ${fixed("period", "Date range", [...TX_PERIODS.map(([k, text]) => [k, k === "" ? formatMonth(month) : text]), ...(advanced ? [[period, `${label.replace(/^./, (c) => c.toUpperCase())} (set in Filters)`]] : [])], period)}
     ${active ? `<button type="button" class="link" data-action="tx-clear">Clear ${plural(active, "filter")}</button>` : ""}
   </div>
-  <details class="filters" data-keep="filters"${active ? " open" : ""}><summary>Filters${active ? ` · ${active} on` : ""}</summary><div class="tx-tools">
+  <details class="filters" data-keep="filters"${active || advanced ? " open" : ""}><summary>Filters${active || advanced ? ` · ${active + (advanced ? 1 : 0)} on` : ""}</summary><div class="tx-tools">
+    ${fixed("period", "Longer date range", [[advanced ? "" : period, advanced ? "Back to this month" : "Longer date range"], ...more], period)}
+    ${period === "custom" ? `${monthPick("from", "From", from)}${monthPick("to", "To", to)}` : ""}
     ${select("category", "Category", "All categories", a.options.categories, tx.category)}
     ${select("subcategory", "Subcategory", "All subcategories", a.options.subcategories, tx.subcategory)}
     ${select("merchant", "Merchant", "All merchants", a.options.merchants, tx.merchant)}
