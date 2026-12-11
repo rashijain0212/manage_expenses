@@ -402,12 +402,15 @@ export function decode(byKey) {
   model.spending = merged.spending;
   model.spendingBasis = merged.basis;
   for (const [month, b] of merged.basis) {
-    if (b.conflict) warnings.push(`Spending tab, ${month}: a summary names an account whose transactions show no spending that month. The transactions are used; check which is right.`);
     if (b.basis === "ledger" && b.unallocated && b.summary !== null && b.ledger + b.kept !== b.summary) warnings.push(`Spending tab, ${month}: a combined figure with no Account ID cannot be matched to the transactions, so it is not added to them. The month's total comes from the transactions${b.kept ? " and the summaries that name an account" : ""}.`);
   }
 
   t = table(TABS[6], byKey.benefits, warnings);
   if (t) {
+    // The same tab as the sheet displays it, when the reader fetched it.
+    const formatted = Array.isArray(byKey.benefitsFormatted) ? byKey.benefitsFormatted : null;
+    const rateColumn = formatted ? (formatted[0] ?? []).findIndex((h) => norm(h) === "rate") : -1;
+    const formattedRate = (line) => (rateColumn < 0 ? null : String(formatted[line - 1]?.[rateColumn] ?? "").trim());
     model.hasBenefitsTab = true;
     for (const row of t.rows) {
       const card = text(row.get("card"));
@@ -418,10 +421,17 @@ export function decode(byKey) {
       if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`Card Benefits row ${row.line}: rate is not a number, shown as not recorded.`); }
       if (rate !== null && /^\s*[-−(]/.test(String(rawRate))) { rate = null; warnings.push(`Card Benefits row ${row.line}: a reward rate cannot be negative, so this rule is not used.`); }
       // A cell formatted as a percentage arrives as a fraction (0.05 for 5%).
-      // Under 0.2 it can only be a fraction (5% to 19%): no card pays 0.05%.
-      // From 0.2 up it is a rate as written, so 0.5 is 0.5%, never 50%.
-      if (rate !== null && typeof rawRate === "number" && rate > 0 && rate < 0.2 && !/point|mile|x|×/i.test(unit)) rate = Math.round(rate * 10000) / 100;
-      else if (rate !== null && typeof rawRate === "number" && rate >= 0.2 && rate < 1 && !/point|mile|x|×/i.test(unit) && !/%/.test(unit)) warnings.push(`Card Benefits row ${row.line}: the rate ${rate} is read as ${rate}%. Put % in the Unit column to confirm it.`);
+      // Only the cell's own formatting says so: the size of the number never
+      // does. With the formatted text to hand, a cell shown as "5%" is 5%;
+      // any other number is the rate as written, so 0.5 is 0.5%.
+      const shown = formattedRate(row.line);
+      if (rate !== null && typeof rawRate === "number" && !/point|mile|x|×/i.test(unit)) {
+        // "5%" over a stored 0.05 is a percentage cell. "3%" over a stored 3
+        // is a number with a percent sign in its format: 3 as written.
+        const asShown = shown === null ? NaN : Number(shown.replace(/[%,\s]/g, ""));
+        if (shown !== null && /%\s*$/.test(shown) && Math.abs(asShown - rate * 100) < 1e-6) rate = Math.round(rate * 10000) / 100;
+        else if (shown === null && rate > 0 && rate < 1) warnings.push(`Card Benefits row ${row.line}: the rate ${rate} is read as ${rate}%. If the cell is formatted as a percentage, type the number instead (5 for 5%).`);
+      }
       if (rate !== null && !/point|mile|x|×/i.test(unit) && rate > 100) { rate = null; warnings.push(`Card Benefits row ${row.line}: a cash-back rate above 100% is not possible, so this rule is not used.`); }
       const endRaw = text(row.find(/^end|duration|expir/));
       const end = endRaw ? parseDate(row.find(/^end|duration|expir/)) : null;

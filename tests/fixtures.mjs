@@ -4,7 +4,7 @@ import { decode } from "../src/schema.mjs";
 export const TODAY = "2026-12-11";
 
 export function values(overrides = {}) {
-  return {
+  const v = {
     accounts: [
       ["Account", "Institution", "Type", "Balance USD", "Credit limit USD", "Snapshot", "Source"],
       ["Checking", "Alpha Bank", "Bank", 1000.1, "", "2026-12-10", "Connected"],
@@ -64,6 +64,10 @@ export function values(overrides = {}) {
     ],
     ...overrides,
   };
+  // The Card Benefits tab as the sheet displays it: a cell formatted as a
+  // percentage stores 0.05 and shows "5%".
+  v.benefitsFormatted ??= (v.benefits ?? []).map((row) => row.map((cell) => (cell === 0.05 ? "5%" : String(cell))));
+  return v;
 }
 
 export const model = (overrides) => decode(values(overrides));

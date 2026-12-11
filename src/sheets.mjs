@@ -94,6 +94,16 @@ export async function readSheet(token, sheetId, fetchImpl = fetch, timeout = REQ
   if (!Array.isArray(data?.valueRanges) || data.valueRanges.length !== tabs.length) throw new SheetsError("bad_response", MESSAGES.bad_response);
   const byKey = {};
   tabs.forEach((tab, i) => { byKey[tab.key] = data.valueRanges[i].values ?? []; });
+  // Reward rates are also read as the sheet displays them, because only
+  // that tells a cell formatted as a percentage (5% stored as 0.05) from a
+  // plain number. A failure here fails the read: a guessed rate is worse.
+  const benefits = tabs.find((t) => t.key === "benefits");
+  if (benefits && byKey.benefits.length) {
+    const url = batchUrl(sheetId, [benefits]);
+    url.searchParams.set("valueRenderOption", "FORMATTED_VALUE");
+    const shown = await get(url, token, fetchImpl, timeout);
+    byKey.benefitsFormatted = shown?.valueRanges?.[0]?.values ?? [];
+  }
   return { byKey, fingerprint: JSON.stringify(byKey) };
 }
 

@@ -194,20 +194,24 @@ test("a refund that takes the ledger below an older summary is believed", () => 
   assert.equal(monthTotal(mergeSpending([sumRow("2026-12", 100000)], [led("2026-12-03", 60000)]), "2026-12"), 60000);
 });
 
-test("each account's summary is used only outside the months its transactions cover", () => {
+test("an account's summary is used for every month the ledger holds nothing for it", () => {
   const ledger = [led("2026-10-05", 5000), led("2026-12-05", 9000)];
-  const summary = [sumRow("2026-09", 7000), sumRow("2026-11", 20000), sumRow("2027-01", 3000), sumRow("2026-12", 150000, "CHK-1", "Housing"), sumRow("2026-12", 30000, "BLU-1")];
+  const summary = [sumRow("2026-09", 7000), sumRow("2026-10", 99900), sumRow("2026-11", 20000), sumRow("2027-01", 3000), sumRow("2026-12", 150000, "CHK-1", "Housing"), sumRow("2026-12", 30000, "BLU-1")];
   const merged = mergeSpending(summary, ledger);
-  // September and January are outside the card's October-December span.
+  // September and January: no transactions at all, so the summary.
   assert.equal(monthTotal(merged, "2026-09"), 7000);
   assert.equal(monthTotal(merged, "2027-01"), 3000);
-  // November is inside it and the ledger shows nothing: $0.00, and flagged.
-  assert.equal(monthTotal(merged, "2026-11"), 0);
-  assert.equal(merged.basis.get("2026-11").conflict, 20000);
-  // December: the card's $90.00 from the ledger, plus two accounts that
-  // have no transactions at all: $1,500.00 and $300.00. $1,890.00.
+  // October: the card has transactions, so $50.00 and not the summary's $999.00.
+  assert.equal(monthTotal(merged, "2026-10"), 5000);
+  // November: rows in October and December prove nothing about November.
+  // The ledger holds nothing for the card, so its summary stands: $200.00.
+  assert.equal(monthTotal(merged, "2026-11"), 20000);
+  // December: the card's $90.00 from the ledger, plus two accounts with no
+  // transactions that month: $1,500.00 and $300.00. $1,890.00.
   assert.equal(monthTotal(merged, "2026-12"), 189000);
   assert.equal(merged.basis.get("2026-12").kept, 180000);
+  // Another account's rows in November do not cover the card either.
+  assert.equal(monthTotal(mergeSpending(summary, [...ledger, led("2026-11-02", 1000, { account: "Blue Card", accountId: "BLU-1" })]), "2026-11"), 21000);
 });
 
 test("a combined summary with no account is used only where there are no transactions", () => {
@@ -220,13 +224,23 @@ test("a combined summary with no account is used only where there are no transac
   assert.ok(decode(v).warnings.some((w) => /Spending tab, 2026-12: a combined figure with no Account ID/.test(w)));
 });
 
-test("a reward rate under 1 is read as written, and a percent-formatted cell as a percentage", () => {
-  const m = cards(blue({ "Benefit / category": "Other purchases", Rate: 0.5, Unit: "Cashback %", "Applies to": "Everyday" }), { Card: "Red Card", "Benefit / category": "Other purchases", Rate: 0.05, Unit: "%", Status: "Verified", "Applies to": "Everyday" }, { Card: "Grey Card", "Benefit / category": "Other purchases", Rate: 0.75, Unit: "", Status: "Verified", "Applies to": "Everyday" });
-  const rate = (card) => m.benefits.find((r) => r.card === card).rate;
-  assert.deepEqual([rate("Blue Card"), rate("Red Card"), rate("Grey Card")], [0.5, 5, 0.75]);
+test("only a cell formatted as a percentage is a fraction; the size of the number decides nothing", () => {
+  const rows = [blue({ "Benefit / category": "Other purchases", Rate: 0.5, Unit: "Cashback %", "Applies to": "Everyday" }), { Card: "Red Card", "Benefit / category": "Other purchases", Rate: 0.05, Unit: "%", Status: "Verified", "Applies to": "Everyday" }, { Card: "Grey Card", "Benefit / category": "Other purchases", Rate: 0.1, Unit: "%", Status: "Verified", "Applies to": "Everyday" }];
+  const sheet = (shown) => { const v = values({ benefits: [RULES, ...rows.map(rule)] }); v.benefitsFormatted = shown === null ? undefined : v.benefits.map((r, i) => r.map((c, j) => (i > 0 && j === 2 ? shown[i - 1] : String(c)))); if (shown === null) delete v.benefitsFormatted; return decode(v); };
+  const rates = (m) => ["Blue Card", "Red Card", "Grey Card"].map((card) => m.benefits.find((r) => r.card === card).rate);
+  // Shown as "0.5", "5%" and "0.1": 0.5%, 5% and 0.1%.
+  const m = sheet(["0.5", "5%", "0.1"]);
+  assert.deepEqual(rates(m), [0.5, 5, 0.1]);
   // $200.00 at 0.5% is $1.00, not $100.00.
   assert.equal(pick(m, "Everything else", 20000).options.find((o) => o.card === "Blue Card").reward, "$1.00");
-  assert.ok(m.warnings.some((w) => /the rate 0.75 is read as 0.75%/.test(w)));
+  // The same numbers shown as "50%", "0.05" and "10%": 50%, 0.05% and 10%.
+  assert.deepEqual(rates(sheet(["50%", "0.05", "10%"])), [50, 0.05, 10]);
+  // A percent sign that is only decoration ("0.5%" over a stored 0.5) changes nothing.
+  assert.deepEqual(rates(sheet(["0.5%", "5%", "0.1%"])), [0.5, 5, 0.1]);
+  // With no formatting to go by, numbers are taken as written and reported.
+  const blind = sheet(null);
+  assert.deepEqual(rates(blind), [0.5, 0.05, 0.1]);
+  assert.equal(blind.warnings.filter((w) => /is read as/.test(w)).length, 3);
 });
 
 test("a cashback match with a blank status is unknown and never decides the ranking", () => {

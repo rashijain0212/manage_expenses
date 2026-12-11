@@ -61,7 +61,8 @@ test("requests are authorized, uncached, and never carry cookies", async () => {
 test("a sheet without the Zolve Activity tab still loads", async () => {
   let calls = 0;
   const result = await readSheet("t", "x".repeat(30), async () => (++calls === 1 ? fail(400, { message: "Unable to parse range: 'Zolve Activity'!A1:Z2000" }) : ok(ranges(values(), ALL.filter((k) => k !== "zolve")))));
-  assert.equal(calls, 2);
+  // One failed read, one good read, and Card Benefits as displayed.
+  assert.equal(calls, 3);
   assert.equal(result.byKey.zolve, undefined);
   // Both optional tabs missing: one is dropped per attempt.
   calls = 0;
@@ -146,10 +147,10 @@ test("missing India tabs are dropped once and not asked for again", async () => 
   let calls = 0;
   const names = ["'India Accounts'", "'India Spending'"];
   const first = await readSheet("t", id, async () => (++calls <= 2 ? fail(400, { message: `Unable to parse range: ${names[calls - 1]}!A1:Z1000` }) : ok(ranges(values(), WITH_INDIA.filter((k) => !["inAccounts", "inSpending"].includes(k))))));
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
   assert.equal(first.byKey.inAccounts, undefined);
   let url = "";
-  await readSheet("t", id, async (u) => { url = decodeURIComponent(String(u)).replace(/\+/g, " "); return ok(ranges(values(), WITH_INDIA.filter((k) => !["inAccounts", "inSpending"].includes(k)))); });
+  await readSheet("t", id, async (u) => { const asked = decodeURIComponent(String(u)).replace(/\+/g, " "); if (!/=FORMATTED_VALUE/.test(asked)) url = asked; return ok(ranges(values(), WITH_INDIA.filter((k) => !["inAccounts", "inSpending"].includes(k)))); });
   assert.doesNotMatch(url, /India Accounts|India Spending/, "the second read does not ask for them");
   assert.match(url, /India Investments/);
   } finally { REGIONS.india = false; }
