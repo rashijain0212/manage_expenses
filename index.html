@@ -2,37 +2,46 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; connect-src https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; img-src 'self' data: https://accounts.google.com; base-uri 'none'; object-src 'none'; form-action 'none'">
-<title>MoneySpace — Personal finance</title>
-<link rel="stylesheet" href="./styles.css">
+<meta name="theme-color" content="#f7f4ee">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style 'sha256-88QphsXJQwxKP9xXR175ZSMzpaq6Swzj9u3QQ+G2Wig='; connect-src https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; img-src 'self' data:; manifest-src 'self' data:; worker-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+<title>MoneySpace</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MoneySpace">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="./styles.css?v=6">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script type="module" src="./app.mjs?v=5"></script>
+<script type="module" src="./app.mjs?v=6"></script>
 </head>
 <body>
-<div class="shell">
-<aside class="rail">
-<div class="brand"><span class="mark" aria-hidden="true">M</span><div>MoneySpace<small>PERSONAL FINANCE</small></div></div>
-<nav aria-label="Main navigation" id="nav">
-<button data-page="overview" aria-current="page">Overview</button><button data-page="spending">Spending</button><button data-page="credit">Credit health</button><button data-page="accounts">Accounts</button><button data-page="transfers">Transfers</button><button data-page="settings">Settings</button>
-</nav>
-<div class="rail-footer"><span class="dot"></span> Private by design<br><small>Read-only Google Sheets access</small></div>
-</aside>
-<main>
-<header class="top"><div><p class="eyebrow">YOUR MONEY, MADE CLEAR</p><h1 id="page-title">Overview</h1></div><div class="actions"><button id="hide" type="button" class="secondary" aria-pressed="false">Hide amounts</button><button id="refresh" class="primary" disabled>Refresh data</button><button id="logout" class="secondary" hidden>Sign out</button></div></header>
-<div id="status" role="status" aria-live="polite" class="status">Sign in to view your private financial dashboard.</div>
-<section id="setup" class="panel setup" aria-labelledby="setup-title">
-<div><p class="eyebrow">PRIVATE DASHBOARD</p><h2 id="setup-title">Your finances. Your account.</h2><p>Sign in with the Google account that has access to your finance spreadsheet. Your financial records stay in Google Drive.</p><button class="secondary" id="demo">Explore sample data</button></div>
-<form id="connect-form">
-<label for="client" hidden>Google OAuth web client ID</label><input id="client" type="hidden">
-<label for="sheet" hidden>Private Google Sheet URL or ID</label><input id="sheet" type="hidden">
-<button class="primary" id="connect">Continue with Google</button><p class="hint">Read-only access. No bank passwords or extra accounts needed.</p>
-</form>
-</section>
-<section id="dashboard" hidden aria-label="Finance dashboard"></section>
-<footer>MoneySpace · USD · Data freshness is shown, not assumed. Financial information is for personal tracking.</footer>
-</main></div>
-<noscript>This dashboard requires JavaScript.</noscript>
-</body></html>
+<a class="skip" href="#view">Skip to content</a>
+<div id="app" class="shell" data-signed-in="false">
+  <aside class="side">
+    <a class="brand" href="#/home"><img src="./icons/icon.svg" width="28" height="28" alt=""><span>MoneySpace</span></a>
+    <nav id="side-nav" aria-label="Main"></nav>
+    <a class="side-settings" href="#/settings" data-nav="settings"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span></a>
+  </aside>
+  <div class="main">
+    <header class="top">
+      <div class="top-title"><h1 id="page-title">Home</h1><p id="freshness"></p></div>
+      <div class="top-actions">
+        <button type="button" id="hide" class="btn" data-action="hide" aria-pressed="false"></button>
+        <button type="button" id="refresh" class="btn" data-action="refresh" hidden></button>
+        <a class="btn icon-only top-settings" href="#/settings" data-nav="settings" aria-label="Settings"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></a>
+      </div>
+    </header>
+    <div id="banner"></div>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <nav id="tabbar" class="tabbar" aria-label="Main"></nav>
+</div>
+<noscript>MoneySpace needs JavaScript to read your sheet.</noscript>
+</body>
+</html>

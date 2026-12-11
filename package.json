@@ -1,0 +1,10 @@
+{
+  "name": "moneyspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/",
+    "start": "python3 -m http.server 8765 --bind 127.0.0.1",
+    "icons": "python3 tools/make-icons.py"
+  }
+}

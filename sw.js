@@ -1,0 +1,37 @@
+// MoneySpace service worker. Caches only the public app shell so the app
+// opens quickly and can show its own offline message. It never touches Google
+// requests, so no token, API response or financial data is ever cached.
+
+const CACHE = "moneyspace-shell-v6";
+const SHELL = [
+  "./", "./index.html", "./styles.css?v=6", "./app.mjs?v=6", "./manifest.webmanifest",
+  "./src/auth.mjs", "./src/calc.mjs", "./src/dates.mjs", "./src/importer.mjs", "./src/money.mjs",
+  "./src/planner.mjs", "./src/refresh.mjs", "./src/sample.mjs", "./src/schema.mjs", "./src/sheets.mjs",
+  "./src/ui/html.mjs", "./src/ui/views.mjs",
+  "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png",
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+});
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+  // Same-origin GETs for shell files only. Everything else goes straight to the network.
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    try {
+      const fresh = await fetch(request);
+      if (fresh.ok && SHELL.some((path) => new URL(path, self.registration.scope).href === request.url)) cache.put(request, fresh.clone());
+      return fresh;
+    } catch {
+      return (await cache.match(request)) ?? (request.mode === "navigate" ? await cache.match("./index.html") : Response.error());
+    }
+  })());
+});

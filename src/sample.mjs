@@ -1,0 +1,66 @@
+// Invented sample data in the same shape the Sheets API returns, so sample
+// mode exercises the real decoder and calculations. None of it is real.
+
+import { addDays, previousMonth } from "./dates.mjs";
+
+export function sampleValues(today) {
+  const month = today.slice(0, 7);
+  const prior = previousMonth(month);
+  const snapshot = addDays(today, -1);
+  const inMonth = (day) => `${month}-${String(Math.min(day, Number(today.slice(8)))).padStart(2, "0")}`;
+  return {
+    accounts: [
+      ["Account", "Institution", "Type", "Balance USD", "Credit limit USD", "Snapshot", "Source"],
+      ["Everyday Checking", "Northgate Bank", "Bank", 6240.18, "", snapshot, "Sample connection"],
+      ["Rainy Day Savings", "Northgate Bank", "Bank", 11800, "", snapshot, "Sample connection"],
+      ["Share Checking", "Harbor Credit Union", "Bank", 1315.42, "", addDays(today, -5), "Sample connection"],
+      ["Roth IRA", "Summit Brokerage", "Investment", 5120.77, "", snapshot, "Sample connection"],
+      ["Health Savings", "Summit Brokerage", "Investment", 2030.1, "", snapshot, "Sample connection"],
+      ["Cedar Card", "Cedar Financial", "Credit", 1230.55, 3000, snapshot, "Sample connection"],
+      ["Maple Rewards Visa", "Maple Bank", "Credit", 964.2, 8000, snapshot, "Sample connection"],
+      ["Birch Card", "Birch Lending", "Credit", "", 2500, "", "Manual entry"],
+    ],
+    spending: [
+      ["Month", "Category", "Net USD", "Source"],
+      [month, "Housing", 1650, "Northgate Bank"],
+      [month, "Groceries", 284.36, "Maple Rewards Visa"],
+      [month, "Shopping", 312.9, "Maple Rewards Visa"],
+      [month, "Software & AI", 148, "Cedar Card"],
+      [month, "Dining", 96.45, "Cedar Card"],
+      [month, "Health & Wellness", 80, "Cedar Card"],
+      [month, "Bank fees", 12, "Harbor Credit Union"],
+      [prior, "Housing", 1650, "Northgate Bank"],
+      [prior, "Groceries", 402.11, "Maple Rewards Visa"],
+      [prior, "Shopping", 188.4, "Maple Rewards Visa"],
+      [prior, "Software & AI", 96, "Cedar Card"],
+      [prior, "Dining", 143.2, "Cedar Card"],
+      [prior, "Travel", 265, "Maple Rewards Visa"],
+      [prior, "Health & Wellness", 160, "Cedar Card"],
+    ],
+    deadlines: [
+      ["Account", "Due date", "Statement USD", "Minimum USD", "Status", "Notes", "Pay/check by"],
+      ["Cedar Card", addDays(today, 6), "", "", "Check statement", "Sample row", addDays(today, 4)],
+      ["Maple Rewards Visa", addDays(today, 19), 712.35, 35, "Upcoming", "Sample row", ""],
+    ],
+    transfers: [
+      ["Date", "Description", "Amount USD", "Type"],
+      [inMonth(2), "Sample remittance service", 400, "International transfer"],
+      [inMonth(5), "Cedar Card repayment", 350, "Credit card repayment"],
+    ],
+    settings: [
+      ["Key", "Value"],
+      ["Data refreshed", snapshot],
+      ["Source", "Sample data, not your finances"],
+      ["Coverage", "Invented accounts for demonstration"],
+      ["Credit score", "Not available"],
+    ],
+    zolve: [
+      ["Date", "Time", "Merchant", "Amount USD", "Category", "Type", "Source", "Coverage"],
+      [inMonth(3), "10:12", "Cloud Notes Pro", 48, "Software & AI", "Purchase", "Sample", ""],
+      [inMonth(4), "19:40", "Corner Noodle House", 31.25, "Dining", "Purchase", "Sample", ""],
+      [inMonth(5), "08:00", "Payment received", 350, "Card payment", "Payment", "Sample", ""],
+      [inMonth(6), "14:05", "Stillwater Massage", 80, "Health & Wellness", "Purchase", "Sample", ""],
+      [inMonth(7), "11:30", "Corner Noodle House", 12.5, "Dining", "Refund", "Sample", ""],
+    ],
+  };
+}

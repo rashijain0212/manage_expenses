@@ -1,0 +1,94 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { model, TODAY, values } from "./fixtures.mjs";
+import { decode } from "../src/schema.mjs";
+import { insights, paymentPlan } from "../src/planner.mjs";
+import { flagDuplicates, parseImport, summarize, toSheetRows } from "../src/importer.mjs";
+
+test("plan order: target dates first, optional utilization payments after", () => {
+  const plan = paymentPlan(model(), TODAY);
+  assert.deepEqual(plan.map((p) => [p.priority, p.account]), [[2, "Red Card"], [3, "Blue Card"], [3, "No Limit Card"], [4, "Red Card"]]);
+  assert.equal(plan[0].amount, null, "unconfirmed statement is not replaced by the current balance");
+  assert.match(plan[0].action, /not confirmed/);
+  const optional = plan.at(-1);
+  assert.equal(optional.amount, 10000);
+  assert.match(optional.action, /closing date is not recorded/);
+  assert.match(optional.why, /not needed to avoid interest/);
+});
+
+test("overdue goes first and asks for confirmation", () => {
+  const plan = paymentPlan(model(), "2026-12-20");
+  assert.equal(plan[0].priority, 1);
+  assert.match(plan[0].title, /Confirm the Red Card payment/);
+});
+
+test("insights carry what, why and action, and never promise a score change", () => {
+  const list = insights(model(), TODAY);
+  assert.ok(list.length >= 4);
+  for (const i of list) for (const key of ["title", "what", "why", "action", "account"]) assert.ok(i[key], `${i.title} has ${key}`);
+  const text = JSON.stringify([list, paymentPlan(model(), TODAY)]);
+  assert.doesNotMatch(text, /will (raise|increase|improve) your score|points/i);
+  assert.ok(list.some((i) => /fees/i.test(i.title)));
+  assert.ok(list.some((i) => /already above last month/.test(i.title)), "partial month wording");
+  assert.ok(list.some((i) => /statement amount needs confirmation/.test(i.title)));
+  assert.equal(list[0].rank, 1);
+});
+
+test("stale data raises an insight", () => {
+  assert.ok(insights(model(), "2026-12-25").some((i) => /days old/.test(i.title)));
+});
+
+test("import parses CSV with a header, free text and quoted commas", () => {
+  const csv = parseImport('Date,Description,Amount,Type\n2026-12-03,"Shop, The",21.50,Purchase\n12/04/2026,INTERNATIONAL TRAI 555,82.40,\n');
+  assert.equal(csv.errors.length, 0);
+  assert.deepEqual(csv.rows.map((r) => [r.date, r.merchant, r.amount]), [["2026-12-03", "Shop, The", 2150], ["2026-12-04", "INTERNATIONAL TRAI 555", 8240]]);
+  assert.equal(csv.rows[1].category, "Health & Wellness");
+  assert.equal(csv.rows[0].needsReview, true, "unknown merchants are flagged, not guessed");
+  const free = parseImport("Dec 3, 2026 CLAUDE.AI SUBSCRIPTION $213.20\n2026-12-07 PAYMENT RECEIVED - THANK YOU 533.95\n2026-12-02 CYBRID-CROBO.MON 500.00");
+  assert.deepEqual(free.rows.map((r) => [r.type, r.category]), [["purchase", "Software & AI"], ["payment", "Card payment"], ["transfer", "International transfer"]]);
+});
+
+test("import reports bad lines clearly and keeps the good ones", () => {
+  const r = parseImport("2026-12-03 Good Shop 5.00\nnot a row\n2026-13-40 Bad Date 5.00");
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.errors.length, 2);
+  assert.match(parseImport("  ").errors[0], /Nothing to import/);
+});
+
+test("duplicates are flagged, never removed", () => {
+  const existing = model().zolve;
+  const parsed = parseImport("2026-12-03 Tool Shop 20.00\n2026-12-03 Other Place 20.00\n2026-12-09 New Place 9.99\n2026-12-09 New Place 9.99");
+  const rows = flagDuplicates(parsed.rows, existing);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map((r) => r.duplicate), ["duplicate", "possible", "new", "duplicate"]);
+  const s = summarize(rows);
+  assert.deepEqual([s.fresh, s.duplicates, s.possible, s.purchases], [1, 2, 1, 999]);
+  assert.equal(toSheetRows([rows[2]]).split("\t").length, 8, "matches the Zolve Activity columns");
+});
+
+test("refunds reduce nothing on import by themselves; they are typed", () => {
+  const r = parseImport("Date,Merchant,Amount,Type\n2026-12-05,Shop,-12.00,\n2026-12-06,Shop,12.00,Refund");
+  assert.deepEqual(r.rows.map((x) => [x.type, x.amount]), [["refund", 1200], ["refund", 1200]]);
+});
+
+test("sheet text cannot inject markup through the views", async () => {
+  const { home, credit, spending, accounts, settings } = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const v = values();
+  const evil = '<img src=x onerror=alert(1)>';
+  v.accounts[1][0] = evil; v.accounts[5][0] = evil + "card"; v.spending[1][1] = evil; v.deadlines[1][0] = evil; v.transfers[1][1] = evil; v.zolve[1][2] = evil; v.settings.push(["Coverage", evil]);
+  const ctx = { model: decode(v), today: TODAY, f: formatters(false), ui: { month: null, target: 0.3 }, mode: "live", checkedAt: 0, standalone: false };
+  for (const view of [home, credit, spending, accounts, settings]) assert.doesNotMatch(view(ctx), /<img src=x/);
+});
+
+test("privacy mode leaves no amount or percentage in any view", async () => {
+  const views = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const ctx = { model: model(), today: TODAY, f: formatters(true), ui: { month: null, target: 0.3 }, mode: "live", checkedAt: 0, standalone: false };
+  for (const name of ["home", "spending", "accounts", "credit"]) {
+    const html = views[name](ctx).replace(/<svg[\s\S]*?<\/svg>/g, (svg) => { assert.doesNotMatch(svg, /bar-fill|width="(?!100%|0\.00%)[\d.]+%"/, `${name} chart is hidden`); return ""; });
+    const visible = html.replace(/<[^>]+>/g, " ");
+    assert.doesNotMatch(visible, /\$\s?\d/, `${name} shows no dollar amount`);
+    assert.doesNotMatch(visible, /\d+\.\d%/, `${name} shows no computed percentage`);
+  }
+});

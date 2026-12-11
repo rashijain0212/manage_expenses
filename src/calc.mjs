@@ -1,0 +1,210 @@
+// Pure financial calculations over the decoded model. All amounts are integer
+// cents; null always means "unknown" and is never silently treated as zero.
+
+import { sumCents } from "./money.mjs";
+import { addDays, daysBetween, parseDate, previousMonth } from "./dates.mjs";
+import { setting } from "./schema.mjs";
+
+export const DEFAULT_BUFFER_DAYS = 2;
+export const DUE_SOON_DAYS = 7;
+
+const squash = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+const firstWord = (s) => String(s ?? "").trim().toLowerCase().split(/\s+/)[0] || "";
+
+export function sameAccount(label, account) {
+  const a = squash(label), b = squash(account.name);
+  if (!a || !b) return false;
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  return account.type === "credit" && firstWord(label) === firstWord(account.institution) && firstWord(label).length > 2;
+}
+
+// ---- Balances -------------------------------------------------------------
+
+export function totals(model) {
+  const of = (type) => model.accounts.filter((a) => a.type === type);
+  const known = (list) => list.filter((a) => a.balance !== null);
+  const bank = of("bank"), investment = of("investment"), credit = of("credit");
+  const missing = model.accounts.filter((a) => a.type !== "other" && a.balance === null);
+  const cash = sumCents(known(bank).map((a) => a.balance));
+  const investments = sumCents(known(investment).map((a) => a.balance));
+  const debt = sumCents(known(credit).map((a) => a.balance));
+  return {
+    cash, investments, debt,
+    netWorth: cash + investments - debt,
+    partial: missing.length > 0,
+    missing,
+    hasAccounts: model.accounts.some((a) => a.type !== "other"),
+    counts: { bank: bank.length, investment: investment.length, credit: credit.length },
+  };
+}
+
+// ---- Credit ---------------------------------------------------------------
+
+export function utilization(balance, limit) {
+  if (balance === null || limit === null || limit <= 0) return null;
+  return Math.max(0, balance) / limit;
+}
+
+// Smallest balance reduction that brings the card to `target` (0.3 = 30%).
+export function payToReach(balance, limit, target) {
+  if (balance === null || limit === null || limit <= 0) return null;
+  return Math.max(0, balance - Math.floor(limit * target));
+}
+
+export function utilizationAfter(balance, limit, payment) {
+  if (balance === null || limit === null || limit <= 0) return null;
+  return Math.max(0, balance - Math.max(0, payment)) / limit;
+}
+
+export function aggregateUtilization(cards) {
+  const included = cards.filter((c) => c.utilization !== null);
+  const excluded = cards.filter((c) => c.utilization === null);
+  const balance = sumCents(included.map((c) => Math.max(0, c.balance)));
+  const limit = sumCents(included.map((c) => c.limit));
+  return {
+    ratio: included.length && limit > 0 ? balance / limit : null,
+    balance, limit, included, excluded,
+    complete: excluded.length === 0 && included.length > 0,
+  };
+}
+
+function isPaid(status) {
+  const s = String(status ?? "").toLowerCase();
+  return /\bpaid\b/.test(s) && !/(not|un)\s*-?paid|unpaid|verify|check|confirm|pending|partial/.test(s);
+}
+
+// Deadlines keep the issuer's due date and the personal target date apart.
+export function deadlines(model, today) {
+  const list = model.deadlines.map((d) => {
+    const payBy = d.payBy ?? (d.due ? addDays(d.due, -DEFAULT_BUFFER_DAYS) : null);
+    const paid = isPaid(d.status);
+    const daysToDue = d.due ? daysBetween(today, d.due) : null;
+    const daysToPayBy = payBy ? daysBetween(today, payBy) : null;
+    let state = "upcoming";
+    if (paid) state = "paid";
+    else if (!d.due) state = "undated";
+    else if (daysToDue < 0) state = "overdue";
+    else if (daysToPayBy < 0) state = "past-target";
+    else if (daysToPayBy <= DUE_SOON_DAYS) state = "due-soon";
+    return {
+      ...d, payBy, paid, daysToDue, daysToPayBy, state,
+      bufferSource: d.payBy ? "sheet" : d.due ? "default" : null,
+      amountDue: d.statement,
+    };
+  });
+  const rank = (d) => (d.state === "paid" ? 2 : d.payBy ? 0 : 1);
+  return list.sort((a, b) => rank(a) - rank(b) || String(a.payBy).localeCompare(String(b.payBy)));
+}
+
+export const openDeadlines = (list) => list.filter((d) => d.state !== "paid");
+
+export function isCardPayment(transfer) {
+  return /card|repay/i.test(transfer.type) || /card payment|repayment/i.test(transfer.description);
+}
+
+export function isRemittance(transfer) {
+  return /international|remit/i.test(transfer.type) || /crobo/i.test(transfer.description);
+}
+
+function lastPayment(model, account) {
+  const found = [];
+  if (/zolve/i.test(account.name) || /zolve/i.test(account.institution)) {
+    for (const row of model.zolve) if (row.type === "payment" && row.date) found.push({ date: row.date, amount: row.amount === null ? null : Math.abs(row.amount), source: "Zolve Activity" });
+  }
+  for (const row of model.transfers) {
+    if (row.date && isCardPayment(row) && (sameAccount(row.description, account) || squash(row.description).includes(squash(firstWord(account.institution))))) {
+      found.push({ date: row.date, amount: row.amount === null ? null : Math.abs(row.amount), source: "Transfers" });
+    }
+  }
+  found.sort((a, b) => b.date.localeCompare(a.date));
+  return found[0] ?? null;
+}
+
+// Optional per-card facts can live in Settings, e.g. "Statement closing - Apple Card".
+function cardSetting(model, account, pattern) {
+  for (const [key, value] of Object.entries(model.settings)) {
+    if (pattern.test(key) && squash(key).includes(squash(account.name)) && value) return value;
+  }
+  return "";
+}
+
+export function cards(model, today) {
+  const allDeadlines = deadlines(model, today);
+  return model.accounts.filter((a) => a.type === "credit").map((account) => {
+    const mine = allDeadlines.filter((d) => sameAccount(d.account, account));
+    const deadline = mine.find((d) => d.state !== "paid") ?? mine[mine.length - 1] ?? null;
+    const missing = [];
+    if (account.balance === null) missing.push("current balance");
+    if (account.limit === null) missing.push("credit limit");
+    if (!deadline || !deadline.due) missing.push("payment due date");
+    if (deadline && deadline.statement === null) missing.push("statement balance");
+    if (deadline && deadline.minimum === null) missing.push("minimum payment");
+    const closing = parseDate(cardSetting(model, account, /clos/i));
+    if (!closing) missing.push("statement closing date");
+    const apr = cardSetting(model, account, /apr|interest/i);
+    return {
+      ...account,
+      available: account.balance !== null && account.limit !== null ? account.limit - account.balance : null,
+      utilization: utilization(account.balance, account.limit),
+      deadline, closing, apr,
+      lastPayment: lastPayment(model, account),
+      missing,
+    };
+  });
+}
+
+// ---- Spending -------------------------------------------------------------
+
+export const isHousing = (category) => /rent|housing|mortgage/i.test(category);
+
+export function months(model) {
+  return [...new Set(model.spending.map((r) => r.month))].sort().reverse();
+}
+
+export function monthSpending(model, month) {
+  const rows = model.spending.filter((r) => r.month === month);
+  const map = new Map();
+  for (const row of rows) {
+    const entry = map.get(row.category) ?? { category: row.category, amount: 0, sources: new Set(), housing: isHousing(row.category) };
+    entry.amount += row.amount;
+    if (row.source) entry.sources.add(row.source);
+    map.set(row.category, entry);
+  }
+  const categories = [...map.values()].map((c) => ({ ...c, sources: [...c.sources] })).sort((a, b) => b.amount - a.amount);
+  const total = sumCents(categories.map((c) => c.amount));
+  const housing = sumCents(categories.filter((c) => c.housing).map((c) => c.amount));
+  return { month, rows, categories, total, housing, excludingHousing: total - housing, hasData: rows.length > 0 };
+}
+
+// A month is partial while it is still in progress on the snapshot date.
+export function isPartialMonth(month, today) {
+  return month >= today.slice(0, 7);
+}
+
+// Only complete months are compared. A month in progress gets no delta.
+export function monthComparison(model, month, today) {
+  const previous = previousMonth(month);
+  const prior = monthSpending(model, previous);
+  const current = monthSpending(model, month);
+  const partial = isPartialMonth(month, today);
+  if (!prior.hasData) return { available: false, reason: "No earlier month is recorded to compare with.", previous, partial };
+  if (partial) return { available: false, reason: "This month is still in progress, so it is not compared with a full month.", previous, partial, priorTotal: prior.total };
+  return { available: true, previous, partial, priorTotal: prior.total, delta: current.total - prior.total };
+}
+
+export function categoryAmount(model, month, pattern) {
+  return sumCents(model.spending.filter((r) => r.month === month && pattern.test(r.category)).map((r) => r.amount));
+}
+
+// ---- Freshness ------------------------------------------------------------
+
+export function freshness(model, today) {
+  const raw = setting(model, "Data refreshed", "Snapshot", "Snapshot date", "Last updated");
+  const snapshots = model.accounts.map((a) => a.snapshot).filter(Boolean).sort();
+  const newest = snapshots[snapshots.length - 1] ?? null;
+  const snapshot = parseDate(raw) ?? newest;
+  const age = snapshot ? daysBetween(snapshot, today) : null;
+  const level = age === null ? "unknown" : age <= 2 ? "fresh" : age <= 7 ? "aging" : "stale";
+  const lagging = model.accounts.filter((a) => a.type !== "other" && (!a.snapshot || (newest && daysBetween(a.snapshot, newest) >= 3)));
+  return { snapshot, age, level, label: raw, lagging, source: setting(model, "Source", "Data source") };
+}
