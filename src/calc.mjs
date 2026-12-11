@@ -29,13 +29,17 @@ export function totals(model) {
   const investments = sumCents(known(investment).map((a) => a.balance));
   const debt = sumCents(known(credit).map((a) => a.balance));
   const loans = sumCents(known(of("loan")).map((a) => a.balance));
+  const liabilities = sumCents(known(of("liability")).map((a) => a.balance));
+  // Per group: how many balances are recorded. A group with none recorded has
+  // no total to show, which is different from a total of zero.
+  const coverage = Object.fromEntries(["bank", "investment", "credit", "loan", "liability"].map((type) => [type, { count: of(type).length, known: known(of(type)).length }]));
   return {
-    cash, investments, debt, loans,
-    netWorth: cash + investments - debt - loans,
+    cash, investments, debt, loans, liabilities, coverage,
+    netWorth: cash + investments - debt - loans - liabilities,
     partial: missing.length > 0,
     missing,
     hasAccounts: model.accounts.some((a) => a.type !== "other"),
-    counts: { bank: bank.length, investment: investment.length, credit: credit.length, loan: of("loan").length },
+    counts: { bank: bank.length, investment: investment.length, credit: credit.length, loan: of("loan").length, liability: of("liability").length },
   };
 }
 
@@ -170,6 +174,34 @@ export function cards(model, today) {
 
 export const isHousing = (category) => /rent|housing|mortgage/i.test(category);
 
+// Housing for one sheet: the usual words, plus any categories the Settings
+// row "Housing categories" lists.
+const housingTests = new WeakMap();
+export function housingTest(model) {
+  if (!housingTests.has(model)) {
+    const own = setting(model, "Housing categories").split(/[,;]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    housingTests.set(model, (category) => isHousing(category) || own.includes(String(category).trim().toLowerCase()));
+  }
+  return housingTests.get(model);
+}
+
+// A Settings value for the country in view. India reads only keys that start
+// with "India", so a note written about US data never appears there.
+export function regionSetting(model, ...keys) {
+  return model.currency === "INR" ? setting(model, ...keys.map((k) => `India ${k.charAt(0).toLowerCase()}${k.slice(1)}`), ...keys.map((k) => `India ${k}`)) : setting(model, ...keys);
+}
+
+// How an account's figures reach the sheet. A statement that arrives by
+// email is still a statement: only a live feed counts as connected.
+export function sourceKind(source) {
+  const s = String(source ?? "").toLowerCase();
+  if (/gmail|e-?mail|inbox/.test(s)) return "Email statement";
+  if (/statement|upload|pdf|csv|import|export|report|certificate/.test(s)) return "Uploaded statement";
+  if (/manual|pasted|entered|typed|screenshot|by hand/.test(s)) return "Manual entry";
+  if (/connect|live|sync|plaid|api|linked|feed/.test(s)) return "Live connection";
+  return s ? "Manual entry" : "Not recorded";
+}
+
 export function months(model) {
   return [...new Set(model.spending.map((r) => r.month))].sort().reverse();
 }
@@ -178,7 +210,7 @@ export function monthSpending(model, month) {
   const rows = model.spending.filter((r) => r.month === month);
   const map = new Map();
   for (const row of rows) {
-    const entry = map.get(row.category) ?? { category: row.category, amount: 0, sources: new Set(), housing: isHousing(row.category) };
+    const entry = map.get(row.category) ?? { category: row.category, amount: 0, sources: new Set(), housing: housingTest(model)(row.category) };
     entry.amount += row.amount;
     if (row.source) entry.sources.add(row.source);
     map.set(row.category, entry);
@@ -216,7 +248,8 @@ export function isPartialMonth(month, today) {
 }
 
 // Only complete months are compared. A month in progress gets no delta.
-export function monthComparison(model, month, today) {
+export function monthComparison(model, month, today, { noHousing = false } = {}) {
+  const amount = (s) => (noHousing ? s.excludingHousing : s.total);
   const previous = previousMonth(month);
   const prior = monthSpending(model, previous);
   const current = monthSpending(model, month);
@@ -225,14 +258,14 @@ export function monthComparison(model, month, today) {
   // What the earlier month's total covers, so it is never called a full
   // month when it holds one card's history.
   const priorLimited = limitedCoverage(model, previous);
-  if (partial) return { available: false, reason: "This month is still in progress, so it is not compared yet.", previous, partial, priorTotal: prior.total, priorLimited };
+  if (partial) return { available: false, reason: "This month is still in progress, so it is not compared yet.", previous, partial, priorTotal: amount(prior), priorLimited };
   // One-institution months are not comparable with months that cover more.
   const limited = [month, previous].filter((m) => limitedCoverage(model, m));
   if (limited.length && current.sources.join() !== prior.sources.join()) {
     const m = limited[0];
     return { available: false, reason: `${formatMonth(m)} has ${limitedCoverage(model, m)} spending only, so the two months are not compared.`, previous, partial };
   }
-  return { available: true, previous, partial, priorTotal: prior.total, delta: current.total - prior.total };
+  return { available: true, previous, partial, priorTotal: amount(prior), delta: amount(current) - amount(prior) };
 }
 
 export function categoryAmount(model, month, pattern) {
@@ -242,14 +275,15 @@ export function categoryAmount(model, month, pattern) {
 // ---- Freshness ------------------------------------------------------------
 
 export function freshness(model, today) {
-  const raw = setting(model, "Data refreshed", "Snapshot", "Snapshot date", "Last updated");
+  // Each country has its own date; India never borrows the US one.
+  const raw = regionSetting(model, "Data refreshed", "Snapshot", "Snapshot date", "Last updated");
   const snapshots = model.accounts.map((a) => a.snapshot).filter(Boolean).sort();
   const newest = snapshots[snapshots.length - 1] ?? null;
   const snapshot = parseDate(raw) ?? newest;
   const age = snapshot ? daysBetween(snapshot, today) : null;
   const level = age === null ? "unknown" : age <= 2 ? "fresh" : age <= 7 ? "aging" : "stale";
   const lagging = model.accounts.filter((a) => a.type !== "other" && (!a.snapshot || (newest && daysBetween(a.snapshot, newest) >= 3)));
-  return { snapshot, age, level, label: raw, lagging, source: setting(model, "Source", "Data source") };
+  return { snapshot, age, level, label: raw, lagging, source: regionSetting(model, "Source", "Data source") };
 }
 
 // ---- Spending over a period -------------------------------------------------

@@ -24,6 +24,8 @@ export const TABS = [
   { key: "inDeadlines", name: "India Deadlines", range: "'India Deadlines'!A1:Z500", required: ["account", "due date"], optional: true, inr: true },
   { key: "inTransfers", name: "India Transfers", range: "'India Transfers'!A1:Z2000", required: ["date", "description", "amount usd"], optional: true, inr: true },
   { key: "inHoldings", name: "India Investments", range: "'India Investments'!A1:Z1000", required: [], optional: true, inr: true },
+  { key: "inTransactions", name: "India Transactions", range: "'India Transactions'!A1:Z3000", required: ["date", "amount usd"], optional: true, inr: true },
+  { key: "inCashFlow", name: "India Cash Flow", range: "'India Cash Flow'!A1:Z1000", required: [], optional: true, inr: true },
 ];
 const tab = (key) => TABS.find((t) => t.key === key);
 
@@ -68,6 +70,8 @@ function table(tab, values, warnings) {
 
 export function accountType(raw) {
   const t = norm(raw);
+  // Owed, but neither a card nor a loan: a broker's debit balance, dues.
+  if (/liabilit|payable|outstanding|\bdues?\b|margin|broker (debit|balance)|debit balance/.test(t)) return "liability";
   if (/loan|mortgage|\bemi\b|overdraft/.test(t)) return "loan";
   if (/credit|card/.test(t)) return "credit";
   if (/invest|retire|ira|401|hsa|broker/.test(t)) return "investment";
@@ -101,6 +105,7 @@ function directory(row, tabName, warnings) {
     ifsc: text(row.find(/ifsc/)).toUpperCase(),
     cardRef: maskNumber(row.find(/virtual card|card ref/)),
     vault: text(row.find(/vault/)),
+    network: text(row.find(/network/)).toLowerCase(),
   };
 }
 
@@ -111,8 +116,10 @@ function readCore(tabs, values, warnings) {
   for (const row of t?.rows ?? []) {
     const name = text(row.get("account"));
     if (!name) continue;
-    const type = accountType(row.get("type"));
-    if (type === "other") warnings.push(`${tabs[0].name} row ${row.line}: type "${text(row.get("type"))}" is not Bank, Investment, Credit or Loan, so it is left out of totals.`);
+    let type = accountType(row.get("type"));
+    // A broker's debit balance entered as a loan is money owed, not a loan.
+    if (type === "loan" && /broker|demat|trading|margin|ledger|debit balance/i.test(`${name} ${text(row.get("institution"))} ${text(row.find(/note/))}`)) type = "liability";
+    if (type === "other") warnings.push(`${tabs[0].name} row ${row.line}: type "${text(row.get("type"))}" is not Bank, Investment, Credit, Loan or Other liability, so it is left out of totals.`);
     const source = text(row.get("source"));
     out.accounts.push({
       name,
@@ -124,6 +131,7 @@ function readCore(tabs, values, warnings) {
       snapshot: t.date(row, "snapshot"),
       source,
       manual: /manual|statement|pasted/i.test(source),
+      notes: text(row.find(/note/)),
       ...directory(row, tabs[0].name, warnings),
     });
   }
@@ -166,6 +174,50 @@ function readCore(tabs, values, warnings) {
   return out;
 }
 
+// Individual transactions from one tab. Shown as a list only: spending
+// totals come from the Spending tab, so nothing here is counted twice.
+function readActivity(tabDef, values, warnings, account = "") {
+  const t = table(tabDef, values, warnings);
+  if (!t) return null;
+  const list = [];
+  for (const row of t.rows) {
+    const amount = t.money(row, "amount usd");
+    const merchant = text(row.get("merchant")) || text(row.find(/description|narration|particulars|details|payee/));
+    if (!merchant && amount === null) continue;
+    list.push({
+      date: t.date(row, "date"),
+      time: text(row.get("time")),
+      merchant,
+      amount,
+      category: text(row.get("category")),
+      type: activityType(row.get("type"), amount),
+      source: text(row.get("source")),
+      coverage: text(row.get("coverage")),
+      account: text(row.find(/^(account|card|bank)$/)) || account,
+    });
+  }
+  return list;
+}
+
+// Monthly bank activity: money in, money out and the closing balance. It is
+// bank movement, not spending, and is never added to spending.
+function readCashFlow(values, warnings) {
+  const t = table(tab("inCashFlow"), values, warnings);
+  const list = [];
+  const amount = (row, pattern) => { const raw = row.find(pattern); return text(raw) === "" ? null : toCents(raw); };
+  for (const row of t?.rows ?? []) {
+    const month = parseMonth(row.find(/^(month|period)/));
+    if (!month) continue;
+    list.push({
+      month, account: text(row.find(/^(account|bank|institution)/)),
+      credits: amount(row, /credit|deposit|inflow|money in|received/), debits: amount(row, /debit|withdraw|outflow|money out|paid out/),
+      opening: amount(row, /opening/), closing: amount(row, /closing|ending|end balance|^balance/),
+      notes: text(row.find(/note|coverage|source/)),
+    });
+  }
+  return list.sort((a, b) => b.month.localeCompare(a.month) || a.account.localeCompare(b.account));
+}
+
 // Holdings from the India Investments tab. Columns are found by meaning, and
 // a security listed twice for one source is kept once.
 function readHoldings(values, warnings) {
@@ -186,7 +238,12 @@ function readHoldings(values, warnings) {
       quantity: Number.isFinite(quantity) && text(row.find(/quantity|units|qty|grams/)) !== "" ? quantity : null,
       invested: amount(row, /invested|cost/), value: amount(row, /current value|market value|^value/), gain: amount(row, /profit|p&l|gain|return(?!.*%)/),
       asOf: parseDate(row.find(/synced|as of|updated|^date/)),
+      notes: text(row.find(/note|detail|status/)),
     });
+    // A lease certificate or a past transfer is a record about the
+    // investment. It is shown, never counted as what is held now.
+    const h = list[list.length - 1];
+    h.record = /lease|certificate|contribution|transfer|deposit|instal?ment|historic/i.test(`${h.type} ${h.name}`);
   }
   return list;
 }
@@ -194,7 +251,7 @@ function readHoldings(values, warnings) {
 // `byKey` maps a TABS key to its raw values array (header row first).
 export function decode(byKey) {
   const warnings = [];
-  const model = { accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "USD", holdings: [], india: null };
+  const model = { accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, transactions: [], cashFlow: [], zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "USD", holdings: [], india: null };
 
   Object.assign(model, readCore([tab("accounts"), tab("spending"), tab("deadlines"), tab("transfers")], [byKey.accounts, byKey.spending, byKey.deadlines, byKey.transfers], warnings));
 
@@ -204,22 +261,12 @@ export function decode(byKey) {
     if (key) model.settings[key] = text(row.get("value"));
   }
 
-  t = table(TABS[5], byKey.zolve, warnings);
-  if (t) {
+  // The activity tab is one source of transactions among possible others.
+  const activity = readActivity(TABS[5], byKey.zolve, warnings, TABS[5].name.replace(/\s+activity$/i, ""));
+  if (activity) {
     model.hasZolveTab = true;
-    for (const row of t.rows) {
-      const amount = t.money(row, "amount usd");
-      model.zolve.push({
-        date: t.date(row, "date"),
-        time: text(row.get("time")),
-        merchant: text(row.get("merchant")),
-        amount,
-        category: text(row.get("category")),
-        type: activityType(row.get("type"), amount),
-        source: text(row.get("source")),
-        coverage: text(row.get("coverage")),
-      });
-    }
+    model.zolve = activity;
+    model.transactions = activity;
   }
   t = table(TABS[6], byKey.benefits, warnings);
   if (t) {
@@ -270,9 +317,18 @@ export function decode(byKey) {
     }
   }
 
+  // A promotional rate with no end date of its own takes the date recorded
+  // for that card's promotion in Account Offers, and says when it is an estimate.
+  const flatName = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+  for (const rule of model.benefits) {
+    if (rule.end || !/promo|double|intro|first.year|bonus|limited/i.test(`${rule.category} ${rule.notes} ${rule.status} ${rule.endText}`)) continue;
+    const offer = model.offers.find((o) => o.deadline && flatName(o.account) && (flatName(o.account).includes(flatName(rule.card)) || flatName(rule.card).includes(flatName(o.account))) && /promo|double|daily cash|intro|first.year|match/i.test(`${o.offer} ${o.reward}`));
+    if (offer) { rule.end = offer.deadline; rule.endEstimated = /estimat|approx|about|expected/i.test(`${offer.deadlineText} ${offer.notes} ${offer.status} ${offer.offer} ${rule.endText}`); }
+  }
+
   // India is a second, separate set of figures in rupees. A problem in an
   // India tab is reported and that tab skipped; it never stops the US data.
-  if ([byKey.inAccounts, byKey.inSpending, byKey.inDeadlines, byKey.inTransfers, byKey.inHoldings].some((v) => Array.isArray(v) && v.length)) {
+  if ([byKey.inAccounts, byKey.inSpending, byKey.inDeadlines, byKey.inTransfers, byKey.inHoldings, byKey.inTransactions, byKey.inCashFlow].some((v) => Array.isArray(v) && v.length)) {
     const safe = (key) => { try { table(tab(key), byKey[key] ?? [], []); return byKey[key]; } catch (error) { warnings.push(`${error.message} That tab is skipped.`); return []; } };
     const core = readCore(["inAccounts", "inSpending", "inDeadlines", "inTransfers"].map(tab), ["inAccounts", "inSpending", "inDeadlines", "inTransfers"].map(safe), warnings);
     const holdings = readHoldings(byKey.inHoldings, warnings);
@@ -282,10 +338,13 @@ export function decode(byKey) {
       const flat = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
       if (core.accounts.some((a) => [a.name, a.institution].some((n) => flat(n) && (flat(n).includes(flat(source)) || flat(source).includes(flat(n)))))) continue;
       const mine = holdings.filter((h) => h.source === source);
-      const valued = mine.filter((h) => h.value !== null);
+      const valued = mine.filter((h) => h.value !== null && !h.record);
       core.accounts.push({ name: source, institution: source, type: "investment", typeLabel: "Investment", balance: valued.length ? valued.reduce((sum, h) => sum + h.value, 0) : null, limit: null, snapshot: mine.map((h) => h.asOf).filter(Boolean).sort().pop() ?? null, source: "Holdings", manual: true, number: "", routing: "", ifsc: "", cardRef: "", vault: "", derived: true });
     }
-    model.india = { ...core, holdings, settings: model.settings, zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "INR" };
+    let inTransactions = [], cashFlow = [];
+    try { inTransactions = readActivity(tab("inTransactions"), byKey.inTransactions, warnings) ?? []; } catch (error) { warnings.push(`${error.message} That tab is skipped.`); }
+    try { cashFlow = readCashFlow(byKey.inCashFlow, warnings); } catch (error) { warnings.push(`${error.message} That tab is skipped.`); }
+    model.india = { ...core, holdings, settings: model.settings, transactions: inTransactions, cashFlow, zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "INR" };
   }
   return model;
 }

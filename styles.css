@@ -596,6 +596,14 @@ details[open] > summary::after { transform: rotate(180deg); }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
 @media (max-width: 860px) { .seg button { min-height: 38px; } }
+.unknown { font-size: 14px; font-weight: 500; opacity: 0.8; white-space: nowrap; }
+.partial { display: block; font-size: 12px; font-weight: 400; }
+.tx-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.tx-tools .field.search { flex: 1 1 180px; margin: 0; }
+.records { list-style: none; margin: 0 0 8px; padding: 0; }
+.records li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line, rgba(42, 24, 56, 0.08)); font-size: 14px; }
+table.flow th[scope="row"] { font-weight: 500; white-space: nowrap; }
+.pick-why { font-size: 13px; line-height: 20px; opacity: 0.85; }
 /* Late overrides that depend on the shared summary rules above. */
 .accts .offer { padding: 12px 14px; border-bottom: 0; }
 .accts .offers { padding-bottom: 4px; }

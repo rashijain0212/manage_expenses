@@ -99,6 +99,19 @@ export function sampleValues(today) {
       ["Banyan Salary Account", "Banyan Bank", "Bank", 52310, "", snapshot, "Statement", "9902", "BNYN0000456", ""],
       ["Lotus Platinum Card", "Lotus Bank", "Credit", 12480.75, 150000, snapshot, "Statement", "3310", "", ""],
       ["Two-wheeler loan", "Banyan Bank", "Loan", 64000, "", snapshot, "Statement", "", "", ""],
+      ["Sample Broker ledger", "Sample Broker", "Other liability", 1250, "", snapshot, "Statement", "", "", ""],
+      ["Sample Gold App", "Sample Gold App", "Investment", "", "", "", "Email statement", "", "", ""],
+    ],
+    inTransactions: [
+      ["Date", "Description", "Amount INR", "Category", "Type", "Account", "Source"],
+      [addDays(today, -2), "Fresh Basket", 1840.5, "Groceries", "Purchase", "Lotus Savings", "Statement"],
+      [addDays(today, -4), "City Power Board", 3150, "Utilities", "Purchase", "Lotus Savings", "Statement"],
+      [addDays(today, -6), "Spice Garden", 2760, "Dining", "Purchase", "Lotus Platinum Card", "Statement"],
+    ],
+    inCashFlow: [
+      ["Month", "Account", "Credits INR", "Debits INR", "Closing balance INR", "Notes"],
+      [month, "Lotus Savings", 95000, 61200, 184250.4, ""],
+      [prior, "Lotus Savings", 95000, 88400, 150450.4, ""],
     ],
     inSpending: [
       ["Month", "Category", "Net INR", "Source"],
@@ -117,7 +130,8 @@ export function sampleValues(today) {
       ["Source", "Type", "Name", "ISIN", "Quantity", "Average price INR", "Invested INR", "Last price INR", "Current value INR", "Profit/loss INR", "As of"],
       ["Sample Broker", "Stock", "ALPHATECH", "INE000A00001", 20, 115, 2300, 120, 2400, 100, snapshot],
       ["Sample Broker", "Mutual fund", "Sample Index Fund", "INF000C00003", 312.5, 40, 12500, 44.2, 13812.5, 1312.5, snapshot],
-      ["Sample Gold App", "Gold", "Digital gold", "", 4.25, 6100, 25925, 6480, 27540, 1615, snapshot],
+      ["Sample Gold App", "Lease certificate", "Gold lease, month 1", "", 0.24, "", "", "", "", "", snapshot],
+      ["Sample Gold App", "Lease certificate", "Gold lease, month 2", "", 0.26, "", "", "", "", "", snapshot],
     ],
   };
 }

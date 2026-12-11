@@ -8,7 +8,7 @@ import { values } from "./fixtures.mjs";
 const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const fail = (status, error = {}) => ({ ok: false, status, json: async () => ({ error }) });
 const ranges = (v, keys) => ({ valueRanges: keys.map((k) => ({ values: v[k] })) });
-const INDIA = ["inAccounts", "inSpending", "inDeadlines", "inTransfers", "inHoldings"];
+const INDIA = ["inAccounts", "inSpending", "inDeadlines", "inTransfers", "inHoldings", "inTransactions", "inCashFlow"];
 const ALL = ["accounts", "spending", "deadlines", "transfers", "settings", "zolve", "benefits", "offers", ...INDIA];
 
 test("session expires, and expiry is detected", () => {

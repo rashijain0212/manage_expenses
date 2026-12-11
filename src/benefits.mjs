@@ -30,6 +30,10 @@ export const PURCHASES = [
 ];
 
 const GENERAL = /\b(other|everything|elsewhere|all purchases|general|regular|base|standard)\b/i;
+// A label in brackets such as "(standard)" or "(promotional)" describes the
+// rate, not where it applies, so it does not make a store rule an everyday one.
+const isGeneral = (covered) => { const c = covered.replace(/\((standard|regular|base|normal|ordinary|promo\w*|doubled?)[^)]*\)/gi, " ").trim(); return !c || GENERAL.test(c); };
+const trim = (n) => String(Math.round(n * 100) / 100);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Splits "grocery stores (excluding Walmart and Target)" into what a rule
@@ -52,20 +56,33 @@ const WALLET = /\b(apple pay|google pay|samsung pay|paypal|mobile wallet)\b/i;
 // not a rate of its own, so it is never ranked or added to another rate.
 export const isMultiplier = (rule) => /cash ?back match|\bmatch(es|ed|ing)?\b.*cash ?back|\bmultiplier\b/i.test(`${rule.category} ${rule.unit ?? ""}`);
 
+// The sheet says the rule's cap is used up: it no longer applies.
+export const isExhausted = (rule) => /cap (is |was )?(reached|exhausted|used|met)|exhausted|fully used|maxed out/i.test(`${rule.status} ${rule.notes}`);
+const usesWallet = (rule) => WALLET.test(`${rule.category} ${rule.notes}`);
+
+// Where a store limits how you can pay. General, public facts about the
+// store, not about the user.
+const ACCEPTANCE = [
+  [/^walmart|^sam'?s club/i, { wallet: false, note: "This store does not take Apple Pay, so rates that need it are left out." }],
+  [/^costco/i, { networks: ["visa"], note: "Costco warehouses take Visa cards only." }],
+];
+const acceptance = (query) => ACCEPTANCE.find(([pattern]) => pattern.test(query.trim()))?.[1] ?? {};
+const cardNetwork = (card, account) => (account?.network || (/visa/i.test(card) ? "visa" : /amex|american express|hilton|delta/i.test(card) ? "amex" : /discover/i.test(card) ? "discover" : /apple card|master/i.test(card) ? "mastercard" : "")).toLowerCase();
+
 // A rule that names only a way to pay ("Apple Pay purchases") applies at any
 // store that takes it, so it is treated as an everyday rate with a condition.
 const walletOnly = (rule) => WALLET.test(rule.category) && !rule.category.replace(new RegExp(WALLET.source, "gi"), " ").replace(/\b(eligible|standard|all|other|purchases?|payments?|with|using|via|paid|through|made|when|you|pay|everywhere|else|daily cash)\b/gi, " ").replace(/[^a-z]/gi, "");
 
 // The conditions that come with a rule, most important first.
-export function ruleConditions(rule, { masked = false } = {}) {
+export function ruleConditions(rule, { masked = false, method = "any" } = {}) {
   const out = [];
   if (!isConfirmed(rule)) out.push(rule.status ? `Not confirmed (${rule.status})` : "Not confirmed");
   if (needsActivation(rule)) out.push("Activation required");
   const wallet = `${rule.category} ${rule.notes}`.match(WALLET);
-  if (wallet) out.push(`Only when paying with ${wallet[1].replace(/\b\w/g, (c) => c.toUpperCase())}`);
-  if (rule.end) out.push(`Ends ${formatDate(rule.end)}`);
+  if (wallet && method !== "wallet") out.push(`Only when paying with ${wallet[1].replace(/\b\w/g, (c) => c.toUpperCase())}`);
+  if (rule.end) out.push(`Ends ${formatDate(rule.end, { year: true })}${rule.endEstimated ? " (estimated)" : ""}`);
   else if (rule.endText) out.push(rule.endText);
-  if (rule.cap && !masked) out.push(`Cap: ${rule.cap}`);
+  if (rule.cap && !masked) out.push(`Cap: ${rule.cap}${/remaining|used|left/i.test(`${rule.notes} ${rule.status}`) ? "" : " (how much is used is not recorded)"}`);
   return out;
 }
 export const isPoints = (rule) => /point|mile|×|\bx\b/i.test(rule.unit);
@@ -101,54 +118,79 @@ function match(rule, query, category = "") {
   return via ? { kind: "category", label: via.label } : null;
 }
 
-// Ranked options for one purchase. `amount` is optional, in cents.
-export function recommend(model, today, query, amount = null, { masked = false, category = "" } = {}) {
-  const active = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active");
+// Ranked options for one purchase: the store or purchase type, an optional
+// amount, and how the user will pay ("any", "wallet" or "card").
+//
+// Per card, a rule that names the store wins. Otherwise the best of the
+// category rules and the everyday rates applies. Rules that have ended, whose
+// cap is used up, or that need a way to pay the store does not take or the
+// user did not choose, are left out, so the ordinary rates take over.
+export function recommend(model, today, query, amount = null, { masked = false, category = "", method = "any" } = {}) {
+  const active = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active" && !isExhausted(r));
   const rules = active.filter((r) => !isMultiplier(r));
-  const multiplied = new Set(active.filter(isMultiplier).map((r) => r.card));
   const accounts = buildCards(model, today);
   const money = (cents) => formatCents(cents, { masked, currency: model.currency });
+  const store = acceptance(query);
+  const noWallet = method === "card" || store.wallet === false;
   const byCard = new Map();
   for (const rule of rules) byCard.set(rule.card, [...(byCard.get(rule.card) ?? []), rule]);
 
   const options = [];
-  for (const [card, list] of byCard) {
-    const everyday = (r) => GENERAL.test(scope(r).covered) || walletOnly(r);
+  for (const [card, all] of byCard) {
+    const list = noWallet ? all.filter((r) => !usesWallet(r)) : all;
+    const everyday = (r) => isGeneral(scope(r).covered) || walletOnly(r);
     const kinds = new Map(list.map((r) => [r, everyday(r) ? null : match(r, query, category)]));
-    const specific = list.filter((r) => kinds.get(r));
+    const named = list.filter((r) => kinds.get(r)?.kind === "name");
+    const byCategory = list.filter((r) => kinds.get(r)?.kind === "category");
     const general = list.filter(everyday);
-    const pool = specific.length ? specific : general;
+    const pool = named.length ? named : [...byCategory, ...general];
     if (!pool.length) continue;
     const rule = [...pool].sort((a, b) => b.rate - a.rate)[0];
     const account = accounts.find((a) => sameAccount(card, a)) ?? null;
     const cautions = [];
     let blocked = false;
-    if (account) {
+    const network = cardNetwork(card, account);
+    if (store.networks && network && !store.networks.includes(network)) { blocked = true; cautions.push(store.note); }
+    else if (store.networks && !network) cautions.push(`${store.note} Check that this card is one.`);
+    if (account && !blocked) {
       if (amount !== null && account.available !== null && amount > account.available) { blocked = true; cautions.push("This purchase is more than the available credit recorded for this card."); }
       else if (account.utilization !== null && account.utilization > HEALTHY_UTILIZATION) cautions.push("This card is above 30% of its limit, a common planning reference. Fine for a planned purchase; for a large one, compare the next card.");
       else if (amount !== null && account.balance !== null && account.limit && (account.balance + amount) / account.limit > HEALTHY_UTILIZATION) cautions.push("This purchase would take the card above 30% of its limit, a common planning reference.");
       if (account.deadline && ["overdue", "past-target"].includes(account.deadline.state)) cautions.push("A payment on this card is past its date. Settle that first.");
     }
-    const conditions = ruleConditions(rule, { masked });
+    const conditions = ruleConditions(rule, { masked, method });
     // A store matched only through its usual category may not code that way.
     const viaCategory = kinds.get(rule)?.kind === "category";
     if (viaCategory) conditions.unshift(`Only if the issuer counts this purchase as ${kinds.get(rule).label.toLowerCase()}`);
-    if (multiplied.has(card)) conditions.push("A cashback match on this card applies afterwards to what it earned; it is not added to this rate");
-    const conditional = viaCategory || needsActivation(rule) || Boolean(rule.cap) || !isConfirmed(rule) || WALLET.test(`${rule.category} ${rule.notes}`);
+    const needsWallet = usesWallet(rule) && method !== "wallet";
+    const conditional = viaCategory || needsActivation(rule) || !isConfirmed(rule) || needsWallet;
     const points = isPoints(rule);
-    const reward = amount === null ? null : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : money(Math.round((amount * rule.rate) / 100));
-    options.push({ card, rule, specific: specific.length > 0, viaCategory, conditional, points, rate: rule.rate, rateText: formatRate(rule), reward, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes });
+    // A cashback match is paid later, on what the card earned. It is shown
+    // beside the rate, never folded into it and never applied twice.
+    const matchRule = points ? null : active.find((r) => isMultiplier(r) && r.card === card);
+    const factor = !matchRule ? null : (matchRule.rate === 2 && !/%/.test(matchRule.unit ?? "")) || (matchRule.rate === 100 && /%/.test(matchRule.unit ?? "")) || matchRule.rate === 1 ? 2 : null;
+    const matchedRate = factor ? rule.rate * factor : null;
+    const earn = (rate) => (amount === null ? null : money(Math.round((amount * rate) / 100)));
+    const reward = amount === null ? null : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : earn(rule.rate);
+    const later = matchRule ? {
+      rate: matchedRate, reward: matchedRate === null ? null : earn(matchedRate),
+      text: matchedRate === null ? "A cashback match applies later to what this card earns" : `${trim(matchedRate)}% in total once the cashback match is paid${matchRule.end ? ` (match ends ${formatDate(matchRule.end, { year: true })})` : ""}`,
+    } : null;
+    const reason = named.length ? `This card has a rate for ${query.trim()} itself` : viaCategory ? `${query.trim()} usually counts as ${kinds.get(rule).label.toLowerCase()}` : walletOnly(rule) ? "A pay-method rate that works at any store taking it" : "This card's everyday rate";
+    options.push({ card, rule, specific: named.length > 0 || viaCategory, named: named.length > 0, viaCategory, conditional, points, rate: rule.rate, effective: matchedRate ?? rule.rate, rateText: formatRate(rule), reward, match: later, reason, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes });
   }
-  // Cash back is ranked by rate. Points are listed after, never converted.
-  const order = (a, b) => Number(a.blocked) - Number(b.blocked) || Number(a.points) - Number(b.points) || b.rate - a.rate;
+  // Cash back is ranked by what it is worth in the end, match included.
+  // Points are listed after, never converted.
+  const order = (a, b) => Number(a.blocked) - Number(b.blocked) || Number(a.points) - Number(b.points) || b.effective - a.effective || b.rate - a.rate;
   options.sort(order);
   const matched = options.some((o) => o.specific);
-  // The pick is the best cash-back rate on a card that can take the purchase.
+  // The pick is the best cash-back option on a card that can take the purchase.
   // 30% of the limit is a planning reference: it adds a note, it does not
   // rule a card out. Only a purchase beyond the available credit does that.
   const usable = options.filter((o) => !o.blocked);
   const best = usable.find((o) => !o.points) ?? usable[0] ?? null;
-  return { query, options, matched, best };
+  const notes = [store.wallet === false && method !== "card" ? store.note : "", store.networks ? store.note : ""].filter(Boolean);
+  return { query, options, matched, best, notes };
 }
 
 // The strongest active rules per card, for display under each card.

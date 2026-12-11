@@ -6,7 +6,7 @@ import { addDays, daysBetween, formatDate, formatMonth, relativeDays } from "../
 import { sumCents, toCents } from "../money.mjs";
 import { setting } from "../schema.mjs";
 import {
-  aggregateUtilization, cards as buildCards, deadlines as buildDeadlines, freshness, isCardPayment, isPartialMonth,
+  aggregateUtilization, cards as buildCards, deadlines as buildDeadlines, freshness, isCardPayment, isPartialMonth, regionSetting, sourceKind,
   isRemittance, limitedCoverage, monthComparison, monthSpending, periodMonths, periodSpending, months, openDeadlines, payToReach, totals,
 } from "../calc.mjs";
 import { HIGH_UTILIZATION, insights, paymentPlan } from "../planner.mjs";
@@ -87,7 +87,15 @@ const OFFER_ORDER = ["fee", "open", "expected", "goal", "completed", "ended"];
 const offerList = (list, today, f) => (list?.length ? `<ul class="offers">${[...list].sort((a, b) => OFFER_ORDER.indexOf(offerState(a, today)) - OFFER_ORDER.indexOf(offerState(b, today))).map((o) => offerItem(o, today, f)).join("")}</ul>` : "");
 
 // A panel that stays closed until asked for: title and a one-line summary.
-const fold = (title, meta, body) => `<details class="panel fold"><summary><h2>${esc(title)}</h2><span class="meta">${esc(meta)}</span></summary><div class="fold-body">${body}</div></details>`;
+const fold = (title, meta, body, open = false) => `<details class="panel fold"${open ? " open" : ""}><summary><h2>${esc(title)}</h2><span class="meta">${esc(meta)}</span></summary><div class="fold-body">${body}</div></details>`;
+
+// A group's total as it can honestly be shown: nothing recorded is said so,
+// and a part-known total is marked as incomplete. Never a made-up zero.
+function groupMoney(sums, type, cents, f) {
+  const c = sums.coverage[type];
+  if (c.count && !c.known) return '<span class="unknown">Value not recorded</span>';
+  return `${f.money(cents)}${c.known < c.count ? ` <span class="meta partial">${c.known} of ${c.count} recorded</span>` : ""}`;
+}
 
 // Donut plus a legend that carries every number, so the chart is never the
 // only place a figure lives.
@@ -139,7 +147,7 @@ function overview(ctx) {
     ...data.months.filter((m) => m.limited).map((m) => `${formatMonth(m.month).split(" ")[0]} holds ${m.limited} records only`),
     ...data.months.filter((m) => m.partial).map((m) => `${formatMonth(m.month).split(" ")[0]} is still in progress`),
   ];
-  const coverage = setting(model, "Spending coverage", "Spending history coverage", "Spending notes");
+  const coverage = regionSetting(model, "Spending coverage", "Spending history coverage", "Spending notes");
   const caveat = `<p class="hint">Recorded spending only, not every account for every month.${notes.length ? ` ${esc(notes.join(". "))}.` : ""}${coverage ? ` ${esc(coverage)}` : ""}</p>`;
 
   if (data.months.length === 1) {
@@ -213,9 +221,9 @@ export function home(ctx) {
       <div>${mix}<span class="hero-note">${sums.partial ? `Based on known balances · ${esc(sums.missing.map((a) => a.name).join(", "))} not recorded` : "All listed accounts have a recorded balance"}</span></div>
     </div>
     <div class="tiles">
-      ${tile("mint", "Money in the bank", f.money(sums.cash), plural(count("bank").length, "account"))}
-      ${tile("sky", "Investments", f.money(sums.investments), plural(count("investment").length, "account"))}
-      ${sums.counts.loan ? tile("coral", "Cards and loans owed", f.money(sums.debt + sums.loans), `${plural(creditCards.length, "card")}, ${plural(sums.counts.loan, "loan")}`) : tile("coral", "Card balances owed", f.money(sums.debt), `${creditCards.filter((a) => a.balance !== null).length} of ${plural(creditCards.length, "card")} recorded`)}
+      ${tile("mint", "Money in the bank", groupMoney(sums, "bank", sums.cash, f), plural(count("bank").length, "account"))}
+      ${tile("sky", "Investments", groupMoney(sums, "investment", sums.investments, f), plural(count("investment").length, "account"))}
+      ${sums.counts.loan || sums.counts.liability ? tile("coral", "Cards, loans and other owed", f.money(sums.debt + sums.loans + sums.liabilities), [creditCards.length ? plural(creditCards.length, "card") : "", sums.counts.loan ? plural(sums.counts.loan, "loan") : "", sums.counts.liability ? plural(sums.counts.liability, "other balance") : ""].filter(Boolean).join(", ")) : tile("coral", "Card balances owed", f.money(sums.debt), `${creditCards.filter((a) => a.balance !== null).length} of ${plural(creditCards.length, "card")} recorded`)}
       ${tile("butter", `Spent in ${month ? esc(formatMonth(month).split(" ")[0]) : "this month"}`, spend ? f.money(spend.total) : "No data", month && isPartialMonth(month, today) ? "so far" : "recorded")}
     </div>
   </section>`;
@@ -260,9 +268,15 @@ export function spending(ctx) {
   const all = months(model);
   if (!all.length) return panel("Spending", empty("No spending recorded", "Your sheet has no rows in the Spending tab yet."));
   const month = all.includes(ui.month) ? ui.month : all[0];
-  const spend = monthSpending(model, month);
-  const cmp = monthComparison(model, month, today);
+  const full = monthSpending(model, month);
+  // Exclude housing is one switch for the whole app: totals, shares, the
+  // chart and the comparison all drop housing together.
+  const noHousing = Boolean(ui.noHousing) && full.housing !== 0;
+  const spend = noHousing ? { ...full, categories: full.categories.filter((c) => !c.housing), total: full.excludingHousing, housing: 0 } : full;
+  const cmp = monthComparison(model, month, today, { noHousing });
   const partial = isPartialMonth(month, today);
+  const india = model.currency === "INR";
+  const coverage = regionSetting(model, "Spending coverage", "Spending history coverage", "Spending notes");
   const only = limitedCoverage(model, month);
   const colorKey = colorOf(model);
 
@@ -271,10 +285,12 @@ export function spending(ctx) {
     : `${esc(cmp.reason)}${cmp.priorTotal !== undefined ? ` ${formatMonth(cmp.previous)}${cmp.priorLimited ? `, ${esc(cmp.priorLimited)} card only` : ""}: ${f.money(cmp.priorTotal)}.` : ""}`;
 
   const head = `<section class="strip" aria-label="Month totals">
-    <div class="tile lav"><span class="tile-label">${only ? `${esc(only)} card spending` : "Total spending"}${partial ? " so far" : ""}</span><div><strong class="num">${f.money(spend.total)}</strong></div></div>
-    <div class="tile butter"><span class="tile-label">Housing</span><div><strong class="num">${f.money(spend.housing)}</strong></div></div>
-    <div class="tile mint"><span class="tile-label">Everything else</span><div><strong class="num">${f.money(spend.excludingHousing)}</strong></div></div>
+    <div class="tile lav"><span class="tile-label">${only ? `${esc(only)} card spending` : noHousing ? "Spending without housing" : "Total spending"}${partial ? " so far" : ""}</span><div><strong class="num">${f.money(spend.total)}</strong></div></div>
+    ${noHousing || !full.housing ? "" : `<div class="tile butter"><span class="tile-label">Housing</span><div><strong class="num">${f.money(full.housing)}</strong></div></div>
+    <div class="tile mint"><span class="tile-label">Everything else</span><div><strong class="num">${f.money(full.excludingHousing)}</strong></div></div>`}
   </section>
+  ${full.housing ? `<div class="ov-tools"><button type="button" class="chip" data-action="toggle-housing" aria-pressed="${noHousing}">Exclude housing</button></div>` : ""}
+  ${india ? `<p class="callout butter"><strong>Recorded spending only</strong> ${coverage ? esc(coverage) : "Only purchases that have been categorised are counted here, so this is not everything spent in India. Bank money in and out is listed separately below."}</p>` : ""}
   ${only ? `<p class="callout coral"><strong>${esc(only)} card history only</strong> ${esc(formatMonth(month))} holds spending from one card. Other institutions are not recorded for this month, so this is not a full monthly total.</p>` : ""}
   <p class="hint wide">${compareText}</p>`;
 
@@ -282,19 +298,8 @@ export function spending(ctx) {
   const breakdown = panel("By category", `${spendingChart(spend, f, colorKey)}
     <details class="more-facts"><summary>About these numbers</summary><p class="hint">Net of refunds and credits. Card repayments and transfers are not counted as spending. ${sources.length ? `Sources: ${esc(sources.join(", "))}.` : ""} The sheet holds category totals, not every merchant, so this is recorded spending only.</p></details>`);
 
-  const activity = model.zolve.filter((r) => r.date && r.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
-  const typeTag = { purchase: "", refund: '<span class="tag good">Refund</span>', payment: '<span class="tag later">Card payment, not spending</span>', other: '<span class="tag check">Other</span>' };
-  const activityPanel = fold("Zolve card transactions", model.hasZolveTab ? `${activity.length} in ${formatMonth(month)}` : "Not available", !model.hasZolveTab
-    ? empty("Card activity not available", "The sheet has no Zolve Activity tab, so merchant-level rows cannot be shown.")
-    : activity.length ? `
-      <label class="field search"><span>Search merchant</span><input id="merchant-search" type="search" data-input="search" autocomplete="off"></label>
-      <div class="table-wrap"><table class="activity"><thead><tr><th scope="col">Date</th><th scope="col">Merchant</th><th scope="col">Category</th><th scope="col" class="r">Amount</th></tr></thead>
-      <tbody>${activity.map((r) => `<tr data-search="${esc((r.merchant + " " + r.category).toLowerCase())}" class="${r.type === "payment" ? "muted-row" : ""}">
-        <td>${esc(formatDate(r.date))}</td><td><strong>${esc(r.merchant)}</strong>${typeTag[r.type] ?? ""}</td><td>${r.category ? `<span class="cat"><i class="sw ${colorKey(r.category)}"></i>${esc(r.category)}</span>` : '<span class="meta">Needs review</span>'}</td>
-        <td class="r num ${r.type === "refund" ? "good-text" : ""}">${r.type === "refund" ? "−" : ""}${f.money(r.amount === null ? null : Math.abs(r.amount))}</td></tr>`).join("")}</tbody></table></div>
-      <p class="hint" id="search-empty" hidden>No rows match that search.</p>
-      <p class="hint">Statement and manually supplied rows. They are already included in the category totals, so they are not added again.</p>`
-      : empty("No card activity this month", `No Zolve Activity rows are dated in ${formatMonth(month)}.`));
+  const activityPanel = transactionsPanel(ctx, month, full);
+  const flow = cashFlowPanel(ctx);
 
   const moved = model.transfers.filter((r) => r.date && r.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
   const remit = sumCents(moved.filter(isRemittance).map((r) => r.amount));
@@ -306,7 +311,63 @@ export function spending(ctx) {
     <p class="hint">Money sent abroad is recorded as a transfer. Its purpose is not classified. A card repayment and the matching bank withdrawal are one payment, not two expenses.</p>`
     : empty("No transfers this month", `No Transfers rows are dated in ${formatMonth(month)}.`));
 
-  return `${head}<div class="stack">${breakdown}${activityPanel}${transfers}</div>`;
+  return `${head}<div class="stack">${breakdown}${flow}${activityPanel}${india && !moved.length ? "" : transfers}</div>`;
+}
+
+// Every individual transaction the sheet holds, from any account, in one
+// list. It is detail only: totals come from the Spending tab.
+function transactionsPanel(ctx, month, spend) {
+  const { model, f, ui } = ctx;
+  const all = (model.transactions ?? []).filter((r) => r.date);
+  const flat = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const detailed = [...new Set(all.map((r) => flat(r.account)).filter(Boolean))];
+  // Accounts whose month is known only as totals.
+  const totalsOnly = [...new Set(spend.rows.map((r) => r.source.replace(/\s+refunds?$/i, "").trim()).filter(Boolean))].filter((s) => !detailed.some((d) => flat(s).includes(d) || d.includes(flat(s))));
+  const missing = totalsOnly.length ? `<p class="hint">Only monthly totals are recorded for ${esc(totalsOnly.join(", "))}. Their individual transactions are not in the sheet, so none are listed or made up here.</p>` : "";
+  if (!all.length) return fold("Transactions", "Not available", `${empty("No individual transactions recorded", "The sheet holds monthly totals only, so there is no list to show. The totals above are not affected.")}${missing}`);
+
+  const tx = ui.tx ?? {};
+  const colorKey = colorOf(model);
+  const scoped = tx.scope === "all" ? all : all.filter((r) => r.date.startsWith(month));
+  const keys = [["account", "Account", "All accounts"], ["category", "Category", "All categories"], ["source", "Source", "All sources"]];
+  const rows = scoped.filter((r) => keys.every(([k]) => !tx[k] || r[k] === tx[k])).sort((a, b) => b.date.localeCompare(a.date));
+  const LIMIT = 400;
+  const select = ([key, label, any]) => {
+    const list = [...new Set(all.map((r) => r[key]).filter(Boolean))].sort();
+    return list.length < 2 ? "" : `<label class="select"><span class="sr">${label}</span><select data-change="tx-${key}"><option value="">${any}</option>${list.map((v) => `<option value="${esc(v)}"${tx[key] === v ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`;
+  };
+  const typeTag = { purchase: "", refund: '<span class="tag good">Refund</span>', payment: '<span class="tag later">Repayment, not spending</span>', deposit: '<span class="tag good">Money in</span>', other: "" };
+  const filters = `<div class="tx-tools">
+    <label class="select"><span class="sr">Month</span><select data-change="tx-scope"><option value="">${esc(formatMonth(month))}</option><option value="all"${tx.scope === "all" ? " selected" : ""}>All months</option></select></label>
+    ${keys.map(select).join("")}
+    <label class="field search"><span class="sr">Search merchant</span><input id="merchant-search" type="search" placeholder="Search merchant" data-input="search" autocomplete="off"></label></div>`;
+  const table = rows.length ? `<div class="table-wrap"><table class="activity"><thead><tr><th scope="col">Date</th><th scope="col">Merchant</th><th scope="col">Account</th><th scope="col">Category</th><th scope="col" class="r">Amount</th></tr></thead>
+      <tbody>${rows.slice(0, LIMIT).map((r) => `<tr data-search="${esc(`${r.merchant} ${r.category} ${r.account}`.toLowerCase())}" class="${r.type === "payment" ? "muted-row" : ""}">
+        <td>${esc(formatDate(r.date, { year: tx.scope === "all" }))}</td><td><strong>${esc(r.merchant || "No description")}</strong>${typeTag[r.type] ?? ""}</td><td>${r.account ? esc(r.account) : '<span class="meta">Not recorded</span>'}</td>
+        <td>${r.category ? `<span class="cat"><i class="sw ${colorKey(r.category)}"></i>${esc(r.category)}</span>` : '<span class="meta">Needs review</span>'}</td>
+        <td class="r num ${r.type === "refund" ? "good-text" : ""}">${r.type === "refund" ? "−" : ""}${f.money(r.amount === null ? null : Math.abs(r.amount))}</td></tr>`).join("")}</tbody></table></div>
+      <p class="hint" id="search-empty" hidden>No rows match that search.</p>
+      ${rows.length > LIMIT ? `<p class="hint">Showing the latest ${LIMIT} of ${rows.length}. Narrow the filters to see the rest.</p>` : ""}`
+    : `${empty("No transactions match", tx.scope === "all" ? "Change a filter to see more." : `None are dated in ${formatMonth(month)} with these filters. Try All months.`)}<p class="hint" id="search-empty" hidden></p>`;
+  const active = Boolean(tx.scope || keys.some(([k]) => tx[k]));
+  return fold("Transactions", `${rows.length} ${tx.scope === "all" ? "in all months" : `in ${formatMonth(month)}`}`, `${filters}${table}
+    <p class="hint">These rows are already part of the category totals, so they are not added again. Repayments and transfers are not spending.</p>${missing}`, active);
+}
+
+// Money in and out of bank accounts by month. This is bank movement: a
+// debit can be a transfer, a repayment or an investment, so it is never
+// labelled as spending or added to it.
+function cashFlowPanel(ctx) {
+  const { model, f } = ctx;
+  const list = model.cashFlow ?? [];
+  if (!list.length) return "";
+  const coverage = regionSetting(model, "Cash flow coverage", "Cash flow notes");
+  const many = new Set(list.map((r) => r.account)).size > 1;
+  const cell = (cents) => (cents === null ? '<span class="meta">Not recorded</span>' : f.money(cents));
+  return fold("Bank activity", `${plural(new Set(list.map((r) => r.month)).size, "month")}, not counted as spending`, `
+    <div class="table-wrap"><table class="flow"><thead><tr><th scope="col">Month</th>${many ? '<th scope="col">Account</th>' : ""}<th scope="col" class="r">Money in</th><th scope="col" class="r">Money out</th><th scope="col" class="r">Closing balance</th></tr></thead>
+    <tbody>${list.map((r) => `<tr><th scope="row">${esc(formatMonth(r.month))}</th>${many ? `<td>${esc(r.account || "Not recorded")}</td>` : ""}<td class="r num">${cell(r.credits)}</td><td class="r num">${cell(r.debits)}</td><td class="r num">${cell(r.closing)}</td></tr>`).join("")}</tbody></table></div>
+    <p class="hint">${many ? "" : `${esc(list[0].account || "One account")}. `}Money out includes transfers, repayments and investments, so it is not a spending figure.${coverage ? ` ${esc(coverage)}` : ""}</p>`, true);
 }
 
 // ---- Accounts ---------------------------------------------------------------
@@ -317,15 +378,22 @@ function holdingsPanel(model, f) {
   const list = model.holdings ?? [];
   if (!list.length) return "";
   const sources = [...new Set(list.map((h) => h.source))];
-  const qty = (h) => (h.quantity === null ? "" : f.masked ? "Hidden" : h.quantity.toLocaleString("en-IN", { maximumFractionDigits: 4 }));
+  const none = '<span class="meta">Not recorded</span>';
+  const qty = (h) => (h.quantity === null ? none : f.masked ? "Hidden" : `${h.quantity.toLocaleString("en-IN", { maximumFractionDigits: 4 })}${/gold|silver/i.test(`${h.type} ${h.name}`) ? " g" : ""}`);
+  const cell = (cents) => (cents === null ? none : f.money(cents));
   const body = sources.map((source) => {
-    const mine = list.filter((h) => h.source === source);
+    const mine = list.filter((h) => h.source === source && !h.record), records = list.filter((h) => h.source === source && h.record);
     const sum = (key) => { const known = mine.filter((h) => h[key] !== null); return known.length ? sumCents(known.map((h) => h[key])) : null; };
-    const asOf = mine.map((h) => h.asOf).filter(Boolean).sort().pop();
-    return `<details class="fold-in" open><summary>${avatar(source)}<span class="acct-main"><strong>${esc(source)}</strong><span>${plural(mine.length, "holding")}${asOf ? ` · as of ${esc(formatDate(asOf, { year: true }))}` : ""}</span></span><span class="num">${f.money(sum("value"), "Value not recorded")}</span></summary>
-      <div class="table-wrap"><table class="holdings"><thead><tr><th scope="col">Holding</th><th scope="col" class="r">Quantity</th><th scope="col" class="r">Invested</th><th scope="col" class="r">Value now</th><th scope="col" class="r">Profit or loss</th></tr></thead>
-      <tbody>${mine.map((h) => `<tr><th scope="row">${esc(h.name)}${h.type ? ` <span class="meta">${esc(h.type)}</span>` : ""}</th><td class="r num">${qty(h)}</td><td class="r num">${f.money(h.invested, "")}</td><td class="r num">${f.money(h.value, "")}</td><td class="r num ${h.gain !== null && h.gain < 0 ? "bad-text" : ""}">${f.money(h.gain ?? (h.value !== null && h.invested !== null ? h.value - h.invested : null), "")}</td></tr>`).join("")}</tbody>
-      <tfoot><tr><th scope="row">Total</th><td></td><td class="r num">${f.money(sum("invested"), "")}</td><td class="r num">${f.money(sum("value"), "")}</td><td></td></tr></tfoot></table></div></details>`;
+    const asOf = [...mine, ...records].map((h) => h.asOf).filter(Boolean).sort().pop();
+    const value = sum("value");
+    const held = mine.length ? `<div class="table-wrap"><table class="holdings"><thead><tr><th scope="col">Holding</th><th scope="col" class="r">Quantity</th><th scope="col" class="r">Invested</th><th scope="col" class="r">Value now</th><th scope="col" class="r">Profit or loss</th></tr></thead>
+      <tbody>${mine.map((h) => `<tr><th scope="row">${esc(h.name)}${h.type ? ` <span class="meta">${esc(h.type)}</span>` : ""}</th><td class="r num">${qty(h)}</td><td class="r num">${cell(h.invested)}</td><td class="r num">${cell(h.value)}</td><td class="r num ${h.gain !== null && h.gain < 0 ? "warn-text" : ""}">${cell(h.gain)}</td></tr>`).join("")}</tbody>
+      ${mine.length > 1 ? `<tfoot><tr><th scope="row">Total</th><td></td><td class="r num">${cell(sum("invested"))}</td><td class="r num">${cell(value)}</td><td></td></tr></tfoot>` : ""}</table></div>` : "";
+    const notes = records.length ? `<h3 class="guide-label">Verified records</h3><ul class="records">${records.map((h) => `<li><span><strong>${esc(h.name)}</strong>${h.type ? ` <span class="meta">${esc(h.type)}</span>` : ""}${h.notes ? `<span class="meta"> · ${esc(h.notes)}</span>` : ""}</span><span class="num">${h.quantity !== null ? qty(h) : h.invested !== null ? f.money(h.invested) : h.value !== null ? f.money(h.value) : ""}${h.asOf ? ` <span class="meta">${esc(formatDate(h.asOf, { year: true }))}</span>` : ""}</span></li>`).join("")}</ul>
+      <p class="hint">These are records about the investment, such as certificates or past transfers. They are not added up as what is held today.</p>` : "";
+    const count = mine.length ? plural(mine.length, "holding") : plural(records.length, "record");
+    return `<details class="fold-in" open><summary>${avatar(source)}<span class="acct-main"><strong>${esc(source)}</strong><span>${count}${asOf ? ` · as of ${esc(formatDate(asOf, { year: true }))}` : ""}</span></span><span class="num">${value === null ? '<span class="unknown">Value not recorded</span>' : f.money(value)}</span></summary>
+      ${held}${notes}</details>`;
   }).join("");
   return `<section class="panel holdings-panel"><header class="panel-head"><h2>Holdings</h2></header>${body}<p class="hint">Values are as recorded on the date shown, not live prices.</p></section>`;
 }
@@ -338,7 +406,8 @@ export function accounts(ctx) {
   const lagging = new Set(fresh.lagging.map((a) => a.name));
 
   const placed = assignOffers(model);
-  const zolveDates = model.zolve.map((r) => r.date).filter(Boolean).sort();
+  const flatName = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const txDates = (a) => (model.transactions ?? []).filter((r) => r.date && flatName(r.account) && [a.name, a.institution].some((n) => flatName(n).includes(flatName(r.account)) || flatName(r.account).includes(flatName(n)))).map((r) => r.date).sort();
   const fact = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   // One account: the balance in view, everything else about it on tap.
   const row = (a, nested = false) => `<li class="acct"><details><summary>${nested ? '<span class="avatar-gap"></span>' : avatar(a.institution || a.name)}
@@ -353,15 +422,16 @@ export function accounts(ctx) {
       ${a.cardRef ? fact("Virtual card", `<span class="num">${f.masked ? "Hidden" : esc(a.cardRef)}</span>`) : ""}
       ${a.vault ? fact("Full details", `In your password manager: ${f.masked ? "Hidden" : esc(a.vault)}`) : a.number ? fact("Full details", "Kept in your password manager, not here") : ""}
       ${a.derived ? fact("Balance", "Added up from the holdings listed below") : ""}
-      ${fact("How it is updated", `${a.manual ? "Entered manually" : "Connected"}${a.source && !/^(connected|manual( entry)?)$/i.test(a.source) ? ` · ${esc(a.source)}` : ""}`)}
+      ${fact("How it is updated", `${sourceKind(a.source)}${a.source && sourceKind(a.source).toLowerCase() !== a.source.toLowerCase() && !/^(connected|manual( entry)?|statement)$/i.test(a.source) ? ` · ${esc(a.source)}` : ""}`)}
+      ${a.notes ? fact("Notes", esc(a.notes)) : ""}
       ${fact("Last updated", a.snapshot ? `${esc(formatDate(a.snapshot, { year: true }))}${lagging.has(a.name) ? ", older than the rest" : ""}` : "Not recorded")}
       ${a.type === "credit" ? fact("Credit limit", `<span class="num">${f.money(a.limit, "Not recorded")}</span>`) : ""}
       ${a.balance === null ? fact("Balance", "Not in your sheet yet, so it is left out of totals") : ""}
-      ${/zolve/i.test(`${a.name} ${a.institution}`) && a.type === "credit" && zolveDates.length ? fact("Transactions", `${zolveDates.length} recorded through ${esc(formatDate(zolveDates[zolveDates.length - 1]))}`) : ""}
+      ${txDates(a).length ? fact("Transactions", `${txDates(a).length} recorded through ${esc(formatDate(txDates(a).pop()))}`) : ""}
     </dl>
     ${a.type !== "credit" && placed.byAccount.get(a)?.length ? `<h3>Fees, offers and goals</h3>${offerList(placed.byAccount.get(a), today, f)}` : ""}
     ${a.type === "credit" ? '<p class="hint"><a href="#/credit">Pay-by date, rewards, offers and credit details</a></p>' : ""}
-    ${/zolve/i.test(`${a.name} ${a.institution}`) && a.type === "credit" && zolveDates.length ? '<p class="hint"><a href="#/spending">See its transactions in Spending</a></p>' : ""}
+    ${txDates(a).length ? '<p class="hint"><a href="#/spending">See its transactions in Spending</a></p>' : ""}
   </details></li>`;
 
   const group = (title, type, tone, total, note) => {
@@ -372,14 +442,14 @@ export function accounts(ctx) {
     const body = [...byInstitution].map(([institution, items]) => {
       if (items.length === 1) return `<ul class="accts">${row(items[0])}</ul>`;
       const known = items.filter((a) => a.balance !== null);
-      return `<details class="inst" open><summary>${avatar(institution)}<span class="acct-main"><strong>${esc(institution)}</strong><span>${items.length} accounts</span></span><span class="num">${f.money(sumCents(known.map((a) => a.balance)))}${known.length < items.length ? ' <span class="meta">partial</span>' : ""}</span></summary><ul class="accts nested">${items.map((a) => row(a, true)).join("")}</ul></details>`;
+      return `<details class="inst" open><summary>${avatar(institution)}<span class="acct-main"><strong>${esc(institution)}</strong><span>${items.length} accounts</span></span><span class="num">${known.length ? f.money(sumCents(known.map((a) => a.balance))) : '<span class="unknown">Not recorded</span>'}${known.length && known.length < items.length ? ' <span class="meta">partial</span>' : ""}</span></summary><ul class="accts nested">${items.map((a) => row(a, true)).join("")}</ul></details>`;
     }).join("");
-    return `<section class="panel group"><header class="group-head ${tone}"><div><h2>${title}</h2><span>${note}</span></div><strong class="num">${f.money(total)}</strong></header>${body}</section>`;
+    return `<section class="panel group"><header class="group-head ${tone}"><div><h2>${title}</h2><span>${note}</span></div><strong class="num">${groupMoney(sums, type, total, f)}</strong></header>${body}</section>`;
   };
 
   return `<div class="acct-grid">
     <div class="stack">${group("Bank accounts", "bank", "mint", sums.cash, "Money in the bank")}${group("Investments", "investment", "sky", sums.investments, "Brokerage, retirement and savings plans, not spending cash")}</div>
-    <div class="stack">${group("Credit cards", "credit", "coral", sums.debt, "Recorded balances owed, not the amount due")}${group("Loans", "loan", "lav", sums.loans, "What is still owed")}
+    <div class="stack">${group("Credit cards", "credit", "coral", sums.debt, "Recorded balances owed, not the amount due")}${group("Loans", "loan", "lav", sums.loans, "What is still owed")}${group("Other liabilities", "liability", "butter", sums.liabilities, "Owed outside cards and loans, such as a broker balance")}
     ${placed.unplaced.length ? `<section class="panel"><header class="panel-head"><h2>Offers for accounts not listed yet</h2></header>${offerList(placed.unplaced.map((o) => ({ ...o, offer: `${o.account}: ${o.offer}` })), today, f)}<p class="hint">These accounts are in your Account Offers tab but not in your Accounts tab.</p></section>` : ""}
     ${sums.partial ? `<p class="callout butter"><strong>${plural(sums.missing.length, "balance")} not recorded</strong> Left out of every total. A missing balance is never shown as zero.</p>` : ""}</div>
   </div>${holdingsPanel(model, f)}`;
@@ -417,27 +487,32 @@ export function cardGuideResult(ctx) {
   const cents = toCents(ui.cardAmount ?? "");
   const amount = cents !== null && cents > 0 ? cents : null;
   const store = usualStores(model).find((s) => s.name.toLowerCase() === query.toLowerCase());
-  const result = recommend(model, today, query, amount, { masked: f.masked, category: store?.category ?? "" });
+  const method = ["wallet", "card"].includes(ui.cardMethod) ? ui.cardMethod : "any";
+  const result = recommend(model, today, query, amount, { masked: f.masked, category: store?.category ?? "", method });
+  const later = (o) => (o.match ? `<p class="pick-cond">Later: ${esc(o.match.text)}${o.match.reward ? ` · about <strong class="num">${esc(o.match.reward)}</strong> in total` : ""}</p>` : "");
   if (!result.options.length) return empty("No reward rules to compare", "No active rule in the Card Benefits tab has a rate recorded.");
   const general = PURCHASES.some((p) => !p.words && p.label.toLowerCase() === query.toLowerCase());
   const best = result.best;
   const others = result.options.filter((o) => o !== best);
   const line = (o) => `${esc(o.rule.category || "Purchases")}${o.reward ? ` · about <strong class="num">${esc(o.reward)}</strong> back` : ""}`;
-  const tag = (o) => o.blocked ? '<span class="tag check">Not enough credit</span>' : o.points ? '<span class="tag later">Points, not cash back</span>' : "";
+  const tag = (o) => o.blocked ? '<span class="tag check">Cannot be used here</span>' : o.points ? '<span class="tag later">Points, not cash back</span>' : "";
   return `${result.matched || general ? "" : `<p class="hint">No rule names “${esc(query)}”. This is each card's everyday rate.</p>`}
     ${best ? `<div class="pick best">
       <span class="label">Best card for ${esc(query)}</span>
       <div class="pick-head"><strong>${esc(best.card)}</strong><span class="rate">${best.conditional ? "up to " : ""}${esc(best.rateText)}</span></div>
       <p>${line(best)}</p>
+      <p class="pick-why">${esc(best.reason)}${method === "wallet" ? " · paying with Apple Pay" : method === "card" ? " · paying with the card number" : ""}</p>
+      ${later(best)}
       ${best.conditions.length ? `<p class="pick-cond">${best.confirmed ? "" : '<span class="tag check">Unconfirmed</span> '}${esc(best.conditions.join(" · "))}</p>` : ""}
       ${best.cautions.map((c) => `<p class="pick-cond">${esc(c)}</p>`).join("")}
-    </div>` : empty("No card fits this purchase", "Every card with a rule for it lacks the available credit recorded.")}
+    </div>` : empty("No card fits this purchase", "No card with a recorded rate can be used for it.")}
+    ${result.notes.map((n) => `<p class="hint">${esc(n)}</p>`).join("")}
     ${others.length || (best && best.notes) ? `<details class="more-facts" id="guide-more"><summary>Other cards and conditions</summary>
       ${best && best.notes ? `<p class="hint">${esc(best.card)}: ${esc(best.notes)}</p>` : ""}
       <ol class="picks">${others.slice(0, 5).map((o) => `<li>
         <div class="pick-head"><strong>${esc(o.card)}</strong><span class="rate">${o.conditional ? "up to " : ""}${esc(o.rateText)}</span></div>
         <p>${tag(o)} ${line(o)}${o.conditions.length ? ` · ${esc(o.conditions.join(" · "))}` : ""}</p>
-        ${o.cautions.map((c) => `<p class="warn-text">${esc(c)}</p>`).join("")}</li>`).join("")}</ol></details>` : ""}`;
+        ${later(o)}${o.cautions.map((c) => `<p class="warn-text">${esc(c)}</p>`).join("")}</li>`).join("")}</ol></details>` : ""}`;
 }
 
 function cardGuide(ctx) {
@@ -459,6 +534,8 @@ function cardGuide(ctx) {
         ${rest.length ? `<details class="more-facts"${rest.some((label) => label.toLowerCase() === picked) ? " open" : ""}><summary>More stores</summary><div class="chips wrap" role="group" aria-label="More stores">${rest.map(chip).join("")}</div></details>` : ""}` : ""}
         <h3 class="guide-label">Other purchases</h3>
         <div class="chips wrap" role="group" aria-label="Other purchases">${types.map(chip).join("")}</div>
+        <h3 class="guide-label">How you will pay</h3>
+        <div class="seg" role="group" aria-label="How you will pay">${[["any", "Either"], ["wallet", "Apple Pay"], ["card", "Card number"]].map(([key, label]) => `<button type="button" data-action="card-method" data-value="${key}" aria-pressed="${(ui.cardMethod ?? "any") === key}">${label}</button>`).join("")}</div>
         <details class="more-facts"${ui.cardAmount || (picked && !known) ? " open" : ""}><summary>Search a store or estimate rewards</summary>
           <div class="guide-form">
             <label class="field"><span>Store or purchase</span><input id="card-query" type="search" data-input="card-query" autocomplete="off" value="${esc(ui.cardQuery ?? "")}"></label>

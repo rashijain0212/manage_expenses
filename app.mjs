@@ -195,7 +195,7 @@ function banners() {
   if (state.expired) out.push('<div class="alert warn" role="alert"><div><strong>Google access has expired</strong><p>You are looking at the last data read. Reconnect to update it.</p></div><button type="button" class="btn" data-action="signin">Reconnect</button></div>');
   else if (state.loadProblem) out.push(`<div class="alert warn" role="alert"><div><strong>${esc(state.loadProblem.title)}</strong><p>${esc(state.loadProblem.text)}${state.model ? " Showing the last data that was read." : ""}</p></div><button type="button" class="btn" data-action="refresh">Try again</button></div>`);
   if (state.model) {
-    const fresh = freshness(state.model, todayISO());
+    const fresh = freshness(inView(), todayISO());
     if (fresh.level === "stale") out.push(`<div class="alert warn" role="status"><div><strong>Bank data is ${fresh.age} days old</strong><p>The sheet was last updated from your banks on ${esc(formatDate(fresh.snapshot, { year: true }))}. Balances may have changed.</p></div></div>`);
   }
   if (state.mode === "live" && state.model && !standalone && isAppleTouch() && store.get(KEY_HINT) !== "1") {
@@ -211,7 +211,7 @@ function freshnessLine() {
   if (!state.model) return state.busy ? "Reading your sheet" : "";
   const fresh = freshness(state.model, todayISO());
   const time = state.checkedAt ? new Date(state.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  return `Balances last updated ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · Sheet read ${time}` : ""}`;
+  return `${state.region === "india" && state.model.india ? "India balances" : state.model.india ? "US balances" : "Balances"} last updated ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · Sheet read ${time}` : ""}`;
 }
 
 // Header, navigation and banners. Cheap, so it also runs on unchanged refreshes.
@@ -281,9 +281,10 @@ function route() {
 const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
+  "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
   "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; render(); },
   // Months and periods differ per country, so those choices start over.
-  region: (el) => { state.region = el.dataset.value === "india" ? "india" : "us"; Object.assign(state.ui, { month: null, from: null, to: null }); render(); },
+  region: (el) => { state.region = el.dataset.value === "india" ? "india" : "us"; Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },
   // Fallback for installed apps where the Google window cannot report back.
   "signin-redirect": () => signInWithRedirect({ lookup: !state.sheetId }),
   sample: startSample,
@@ -328,6 +329,7 @@ document.addEventListener("click", (event) => {
 document.addEventListener("change", (event) => {
   const key = event.target.dataset.change;
   if (["month", "period", "from", "to"].includes(key)) { state.ui[key] = event.target.value; render(); }
+  if (key?.startsWith("tx-")) { state.ui.tx = { ...state.ui.tx, [key.slice(3)]: event.target.value }; render(); }
 });
 
 document.addEventListener("input", (event) => {

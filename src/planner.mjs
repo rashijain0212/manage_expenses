@@ -204,8 +204,12 @@ export function insights(model, today, { masked = false } = {}) {
     }
   }
 
-  if (list.filter((i) => i.tags.includes("credit")).length < 2) {
-    const tip = FALLBACK_TIPS[isoWeek(today) % FALLBACK_TIPS.length];
+  // General tips are about US credit files, so they stay out of India. The
+  // annual-fee tip appears only when the sheet records a card with a fee.
+  const hasFee = [...(model.offers ?? []), ...(model.benefits ?? [])].some((r) => /annual fee/i.test(`${r.offer ?? ""} ${r.category ?? ""} ${r.requirement ?? ""} ${r.notes ?? ""}`) && !/no annual fee|\$0 annual fee/i.test(`${r.offer ?? ""} ${r.notes ?? ""}`));
+  const tips = FALLBACK_TIPS.filter((t) => hasFee || !/annual fee/i.test(t.title));
+  if (model.currency !== "INR" && list.filter((i) => i.tags.includes("credit")).length < 2) {
+    const tip = tips[isoWeek(today) % tips.length];
     add(9, "info", ["credit", "general"], { ...tip, account: "All cards", page: "credit" });
   }
   return list.sort((a, b) => a.rank - b.rank);

@@ -266,7 +266,8 @@ test("card guide: wallet rates, cashback match and store names", async () => {
   assert.equal(any.find((o) => o.card === "Red Card").conditional, true);
   const blue = any.find((o) => o.card === "Blue Card");
   assert.equal(blue.rate, 1, "a cashback match is not a rate and is never added");
-  assert.match(blue.conditions.join(" "), /cashback match/);
+  assert.equal(blue.effective, 2);
+  assert.match(blue.match.text, /2% in total once the cashback match is paid/, "the match is shown apart, as a later amount");
   assert.equal(reminders(m, TODAY).filter((r) => /Red Card/.test(r.title)).length, 1, "three rates ending together make one reminder");
 
   assert.equal(storeName("UBER *TRIP HELP.UBER.COM"), "Uber");
@@ -350,4 +351,136 @@ test("Indian statements and holdings exports are read for review", async () => {
   const result = parseHoldings(csv, { source: "Zerodha", asOf: "2026-12-11" });
   assert.equal(result.rows.length, 1, "duplicates merged, sold-out and total lines dropped");
   assert.equal(holdingsToSheetRows(result), ["Zerodha", "Tech", "ALPHA", "INE1", "15", "110.00", "1650.00", "120.00", "1800.00", "150.00", "2026-12-11"].join("\t"));
+});
+
+test("card engine: store beats category, pay method, acceptance, expiry, caps and match", async () => {
+  const { recommend } = await import("../src/benefits.mjs");
+  const head = ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status"];
+  const promo = (cat, rate, status = "Confirmed by cardholder", end = "Estimated first year") => ["Fruit Card", cat, rate, "%", "", end, "$1,000 extra in year one", "Double promotion", status];
+  const rows = [head,
+    promo("Fruit Store and partner merchants incl. Ride App, Ride App Eats, with Apple Pay", 6), promo("Apple Pay purchases", 4), promo("Other purchases with the card number", 2),
+    ["Fruit Card", "Fruit Store and partner merchants with Apple Pay (standard)", 3, "%", "", "", "", "", "Active"],
+    ["Fruit Card", "Apple Pay purchases (standard)", 2, "%", "", "", "", "", "Active"],
+    ["Fruit Card", "Other purchases (standard)", 1, "%", "", "", "", "", "Active"],
+    ["River Visa", "Rainforest and Whole Foods", 5, "%", "", "", "", "", "Active"],
+    ["River Visa", "Restaurants, gas and transit", 2, "%", "", "", "", "", "Active"],
+    ["River Visa", "Other purchases", 1, "%", "", "", "", "", "Active"],
+    ["Find Card", "Restaurants (quarterly category)", 5, "%", "2026-10-01", "2026-12-31", "$1,500 per quarter", "Activation required", "Active"],
+    ["Find Card", "Groceries (quarterly category)", 5, "%", "2027-01-01", "2027-03-31", "$1,500 per quarter", "Activation required", "Active"],
+    ["Find Card", "Other purchases", 1, "%", "", "", "", "", "Active"],
+    ["Find Card", "First-year Cashback Match", 2, "x", "", "2027-11-28", "", "", "Confirmed"],
+    ["Stay Card", "Hotels", 7, "x points", "", "", "", "", "Active"],
+    ["Stay Card", "Other purchases", 3, "x points", "", "", "", "", "Active"],
+  ];
+  const offers = [["Account", "Offer / benefit", "Reward", "Requirement", "Deadline / renewal", "Progress", "Status", "Notes"],
+    ["Fruit Card", "Double promotion", "Double daily cash", "", "2027-11-25", "", "Active", "Estimated expiry"]];
+  const accounts = [["Account", "Institution", "Type", "Balance USD", "Credit limit USD", "Snapshot", "Source", "Network"],
+    ...[["Fruit Card", "Mastercard"], ["River Visa", ""], ["Find Card", "Discover"], ["Stay Card", "Amex"]].map(([n, net]) => [n, n, "Credit", 100, 10000, "2026-12-10", "Manual", net]),
+    ["Checking", "Alpha Bank", "Bank", 5000, "", "2026-12-10", "Connected", ""]];
+  const m = model({ benefits: rows, offers, accounts });
+  const pick = (q, opts = {}, day = TODAY) => { const r = recommend(m, day, q, null, opts); return [r.best.card, r.best.rate]; };
+
+  assert.equal(m.benefits[0].end, "2027-11-25", "the promotion takes its end date from Account Offers");
+  assert.equal(m.benefits[0].endEstimated, true);
+  assert.deepEqual(pick("Fruit Store"), ["Fruit Card", 6]);
+  assert.deepEqual(pick("Ride App Eats"), ["Fruit Card", 6]);
+  assert.deepEqual(pick("Rainforest"), ["River Visa", 5]);
+  assert.deepEqual(pick("Whole Foods"), ["River Visa", 5]);
+  assert.deepEqual(pick("Corner Grocer", { category: "Groceries" }), ["Fruit Card", 4], "no grocery rate is active, so the pay-method rate leads");
+  assert.deepEqual(pick("Corner Grocer", { category: "Groceries", method: "card" }), ["Fruit Card", 2], "without Apple Pay only the card-number rate is left");
+  assert.deepEqual(pick("Restaurants"), ["Find Card", 5]);
+  const dining = recommend(m, TODAY, "Restaurants", 10000).best;
+  assert.equal(dining.reward, "$5.00", "immediate cashback only");
+  assert.equal(dining.match.reward, "$10.00");
+  assert.equal(dining.conditional, true, "activation is still a condition");
+  assert.deepEqual(pick("Corner Grocer", { category: "Groceries" }, "2027-02-01"), ["Find Card", 5], "the quarterly category changes with the date");
+  assert.deepEqual(pick("Restaurants", {}, "2027-02-01"), ["Fruit Card", 4]);
+
+  // Stores that limit how you pay.
+  const walmart = recommend(m, TODAY, "Walmart");
+  assert.deepEqual([walmart.best.card, walmart.best.rate], ["Fruit Card", 2], "no Apple Pay there, so no Apple Pay rate");
+  assert.match(walmart.notes.join(" "), /does not take Apple Pay/);
+  const costco = recommend(m, TODAY, "Costco");
+  assert.equal(costco.best.card, "River Visa");
+  assert.equal(costco.options.find((o) => o.card === "Fruit Card").blocked, true);
+
+  // The promotion ends, or its cap is used up: ordinary rates return.
+  assert.deepEqual(pick("Fruit Store", {}, "2027-12-01"), ["Fruit Card", 3]);
+  assert.deepEqual(pick("Anything", { method: "wallet" }, "2027-12-01"), ["Fruit Card", 2]);
+  const used = model({ benefits: rows.map((r) => (r[7] === "Double promotion" ? [...r.slice(0, 8), "Cap reached"] : r)), offers, accounts });
+  assert.deepEqual([recommend(used, TODAY, "Fruit Store").best.card, recommend(used, TODAY, "Fruit Store").best.rate], ["Fruit Card", 3]);
+  assert.match(recommend(m, TODAY, "Fruit Store").best.conditions.join(" "), /how much is used is not recorded/, "unknown cap use stays unknown");
+
+  // Points never outrank cash back and are never priced.
+  const hotel = recommend(m, TODAY, "Hotels", 20000);
+  assert.notEqual(hotel.best.card, "Stay Card");
+  assert.equal(hotel.options.find((o) => o.card === "Stay Card").reward, "1,400 points");
+});
+
+test("one transaction list, a housing switch that reaches every figure, and honest India totals", async () => {
+  const views = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const { totals, sourceKind, freshness } = await import("../src/calc.mjs");
+  const v = values({
+    settings: [["Key", "Value"], ["Spending coverage", "US note about cards"], ["India spending coverage", "India note about one bank"], ["India cash flow coverage", "Two months of statements"], ["Data refreshed", "2026-12-10"]],
+    zolve: [["Date", "Merchant", "Amount USD", "Category", "Type", "Source"], ["2026-12-03", "Corner Grocer", 20.5, "Groceries", "Purchase", "Statement"], ["2026-11-20", "Bus Pass", 30, "Transit", "Purchase", "Statement"]],
+    inAccounts: [["Account", "Institution", "Type", "Balance INR", "Snapshot", "Source", "Notes"],
+      ["Lotus Savings", "Lotus Bank", "Bank", 5000, "2026-12-01", "Gmail statement", ""],
+      ["Gold App", "Gold App", "Investment", "", "", "Email statement", ""],
+      ["Broker ledger", "Sample Broker", "Loan", 1200, "2026-12-01", "Statement", "Broker debit balance"],
+      ["Bike loan", "Lotus Bank", "Loan", 64000, "2026-12-01", "Statement", ""]],
+    inSpending: [["Month", "Category", "Net INR", "Source"], ["2026-12", "Groceries", 8.27, "Lotus Savings"]],
+    inHoldings: [["Source", "Type", "Name", "Quantity", "Current value INR", "As of"], ["Gold App", "Lease certificate", "Gold lease, month 1", 0.24, 900, "2026-11-01"]],
+    inCashFlow: [["Month", "Account", "Credits INR", "Debits INR", "Closing balance INR"], ["2026-11", "Lotus Savings", 90000, 70000, 5000]],
+  });
+  const m = decode(v);
+  const ctx = (mod, ui = {}) => ({ model: mod, today: TODAY, f: formatters(false, mod.currency), ui: { month: null, ...ui }, mode: "live", checkedAt: 0, standalone: false });
+
+  // US: one Transactions list, no card-specific section, totals-only accounts named.
+  const us = views.spending(ctx(m));
+  assert.match(us, /<h2>Transactions<\/h2>/);
+  assert.doesNotMatch(us, /Zolve card transactions/);
+  assert.match(us, /Corner Grocer/);
+  assert.doesNotMatch(us, /Bus Pass/, "another month's row is not listed by default");
+  assert.match(views.spending(ctx(m, { tx: { scope: "all" } })), /Bus Pass/);
+  assert.match(us, /Only monthly totals are recorded for [^<]*Alpha Bank/);
+  assert.equal(m.transactions[0].account, "Zolve", "rows without an account column take the tab's name");
+
+  // Exclude housing changes the total, the shares and the comparison together.
+  const without = views.spending(ctx(m, { noHousing: true, month: "2026-11" }));
+  assert.match(without, /Spending without housing/);
+  assert.match(without, /\$360\.00/);
+  assert.doesNotMatch(without.replace(/Exclude housing/g, "").replace(/without housing/g, ""), /Housing/, "housing is gone from the breakdown too");
+
+  // India: liabilities are not loans, a group with no balance has no total.
+  const india = m.india;
+  assert.deepEqual(india.accounts.map((a) => a.type), ["bank", "investment", "liability", "loan"]);
+  const sums = totals(india);
+  assert.equal(sums.liabilities, 120000);
+  assert.equal(sums.loans, 6400000);
+  assert.deepEqual(sums.coverage.investment, { count: 1, known: 0 });
+  const accounts = views.accounts(ctx(india));
+  assert.match(accounts, /Investments<\/h2>[\s\S]*?Value not recorded/);
+  assert.match(accounts, /Other liabilities/);
+  assert.match(accounts, /Email statement/);
+  assert.doesNotMatch(accounts, /Connected/);
+  assert.match(accounts, /Verified records/, "a lease certificate is a record, not a holding");
+  assert.equal(india.accounts[1].balance, null, "records are never added up as a balance");
+  assert.match(views.home(ctx(india)), /Value not recorded/);
+
+  // India reads its own coverage notes and never the US ones.
+  const inSpend = views.spending(ctx(india));
+  assert.match(inSpend, /India note about one bank/);
+  assert.doesNotMatch(inSpend, /US note about cards/);
+  assert.match(inSpend, /Bank activity/);
+  assert.match(inSpend, /Two months of statements/);
+  assert.doesNotMatch(inSpend, /Zolve/);
+  assert.equal(freshness(india, TODAY).snapshot, "2026-12-01", "India's date comes from India's own accounts");
+  assert.equal(freshness(m, TODAY).snapshot, "2026-12-10");
+  assert.deepEqual(insights(india, TODAY).filter((i) => /credit reports|annual fees|no-fee cards|applications/i.test(i.title)), [], "US credit tips stay out of India");
+
+  assert.equal(sourceKind("Gmail statement"), "Email statement");
+  assert.equal(sourceKind("Connected"), "Live connection");
+  assert.equal(sourceKind("PDF upload"), "Uploaded statement");
+  assert.equal(sourceKind("Manual entry"), "Manual entry");
 });
