@@ -6,6 +6,7 @@
 import { cards as buildCards, sameAccount } from "./calc.mjs";
 import { formatCents } from "./money.mjs";
 import { daysBetween, formatDate } from "./dates.mjs";
+import { normalizeMerchant } from "./importer.mjs";
 
 export const HEALTHY_UTILIZATION = 0.3;
 const SOON_DAYS = 30;
@@ -15,16 +16,16 @@ const SOON_DAYS = 30;
 export const PURCHASES = [
   { key: "groceries", label: "Groceries", words: /grocer|supermarket/i },
   { key: "restaurants", label: "Restaurants", words: /restaurant|dining|\bfood\b|cafe/i },
-  { key: "amazon", label: "Amazon", words: /amazon/i },
-  { key: "whole foods", label: "Whole Foods", words: /whole foods/i },
+  { key: "amazon", label: "Amazon", words: /amazon/i, store: true },
+  { key: "whole foods", label: "Whole Foods", words: /whole foods/i, store: true },
   { key: "shopping", label: "Shopping", words: /shopping|department|retail/i },
   { key: "gas", label: "Gas", words: /\bgas\b|fuel/i },
   { key: "travel", label: "Travel", words: /travel|flight|airline|transit/i },
   { key: "hotels", label: "Hotels", words: /hotel/i },
   { key: "entertainment", label: "Entertainment", words: /entertain|movie|streaming/i },
   { key: "utilities", label: "Utilities", words: /utilit|electric|internet/i },
-  { key: "software", label: "Software and AI", words: /software|subscription|\bai\b/i },
-  { key: "apple", label: "Apple purchases", words: /\bapple\b(?! pay)/i },
+  { key: "software", label: "Subscriptions", words: /software|subscription|\bai\b/i },
+  { key: "apple", label: "Apple purchases", words: /\bapple\b(?! pay)/i, store: true },
   { key: "other", label: "Everything else", words: null },
 ];
 
@@ -41,7 +42,24 @@ function scope(rule) {
   return { covered, excluded };
 }
 
-export const isConfirmed = (rule) => /verif|confirmed|published/i.test(rule.status) && !/unverif|not |to be|needs|tentative|assum|report/i.test(rule.status);
+// A rule counts as confirmed unless its own status says otherwise. Standard
+// issuer terms with a plain or empty status are not flagged.
+export const isConfirmed = (rule) => !/unverif|unconfirm|not (yet )?(verified|confirmed)|to be (confirmed|verified)|needs? (confirm|verif)|(pending|awaiting) (confirm|verif)|verify|tentative|assum|user.?report|\breported\b|estimate/i.test(rule.status);
+
+const WALLET = /\b(apple pay|google pay|samsung pay|paypal|mobile wallet)\b/i;
+
+// The conditions that come with a rule, most important first.
+export function ruleConditions(rule, { masked = false } = {}) {
+  const out = [];
+  if (!isConfirmed(rule)) out.push(rule.status ? `Not confirmed (${rule.status})` : "Not confirmed");
+  if (needsActivation(rule)) out.push("Activation required");
+  const wallet = `${rule.category} ${rule.notes}`.match(WALLET);
+  if (wallet) out.push(`Only when paying with ${wallet[1].replace(/\b\w/g, (c) => c.toUpperCase())}`);
+  if (rule.end) out.push(`Ends ${formatDate(rule.end)}`);
+  else if (rule.endText) out.push(rule.endText);
+  if (rule.cap && !masked) out.push(`Cap: ${rule.cap}`);
+  return out;
+}
 export const isPoints = (rule) => /point|mile|×|\bx\b/i.test(rule.unit);
 export const needsActivation = (rule) => /activat/i.test(`${rule.notes} ${rule.category}`);
 
@@ -53,21 +71,30 @@ export function ruleState(rule, today) {
 
 export const formatRate = (rule) => (rule.rate === null ? "Rate not recorded" : isPoints(rule) ? `${rule.rate}× points` : `${rule.rate}%`);
 
-// Does this rule apply to what the user typed or picked?
-function applies(rule, query) {
+// Does this rule apply to what the user typed or picked? "name" means the
+// rule names the store or purchase type itself. "category" means it only fits
+// through the kind of spending the store usually falls under, which the
+// issuer may code differently, so it always carries a condition.
+function match(rule, query, category = "") {
   const { covered, excluded } = scope(rule);
   const term = query.trim();
-  if (!term) return false;
+  if (!term) return null;
+  // "Apple Pay" in a rule is a way to pay, not the Apple store.
+  const text = /\bpay\b/i.test(term) ? covered : covered.replace(/(apple|google|samsung) pay/gi, " ");
+  const words = term.split(/\s+/);
+  const names = [term];
+  for (let n = words.length - 1; n >= 2; n -= 1) names.push(words.slice(0, n).join(" "));
+  const named = (hay) => names.some((name) => new RegExp(`\\b${escapeRe(name)}`, "i").test(hay));
+  if (excluded && named(excluded)) return null;
   const group = PURCHASES.find((p) => p.key === term.toLowerCase() || p.label.toLowerCase() === term.toLowerCase());
-  const tests = [new RegExp(`\\b${escapeRe(term)}`, "i")];
-  if (group?.words) tests.push(group.words);
-  else for (const p of PURCHASES) if (p.words && p.words.test(term)) tests.push(p.words);
-  if (excluded && tests.some((t) => t.test(excluded))) return false;
-  return tests.some((t) => t.test(covered));
+  if (group) return group.words && group.words.test(text) ? { kind: "name" } : null;
+  if (named(text)) return { kind: "name" };
+  const via = PURCHASES.find((p) => p.words && !p.store && (p.words.test(term) || (category && p.words.test(category))) && p.words.test(text));
+  return via ? { kind: "category", label: via.label } : null;
 }
 
 // Ranked options for one purchase. `amount` is optional, in cents.
-export function recommend(model, today, query, amount = null, { masked = false } = {}) {
+export function recommend(model, today, query, amount = null, { masked = false, category = "" } = {}) {
   const rules = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active");
   const accounts = buildCards(model, today);
   const money = (cents) => formatCents(cents, { masked });
@@ -76,7 +103,8 @@ export function recommend(model, today, query, amount = null, { masked = false }
 
   const options = [];
   for (const [card, list] of byCard) {
-    const specific = list.filter((r) => !GENERAL.test(scope(r).covered) && applies(r, query));
+    const kinds = new Map(list.map((r) => [r, GENERAL.test(scope(r).covered) ? null : match(r, query, category)]));
+    const specific = list.filter((r) => kinds.get(r));
     const general = list.filter((r) => GENERAL.test(scope(r).covered));
     const pool = specific.length ? specific : general;
     if (!pool.length) continue;
@@ -90,15 +118,14 @@ export function recommend(model, today, query, amount = null, { masked = false }
       else if (amount !== null && account.balance !== null && account.limit && (account.balance + amount) / account.limit > HEALTHY_UTILIZATION) cautions.push("This purchase would take the card above 30% of its limit, a common planning reference.");
       if (account.deadline && ["overdue", "past-target"].includes(account.deadline.state)) cautions.push("A payment on this card is past its date. Settle that first.");
     }
-    const conditions = [];
-    if (needsActivation(rule)) conditions.push("Activation required");
-    if (rule.cap && !masked) conditions.push(`Cap: ${rule.cap}`);
-    if (rule.end) conditions.push(`Ends ${formatDate(rule.end)}`);
-    else if (rule.endText) conditions.push(rule.endText);
-    if (!isConfirmed(rule)) conditions.push(rule.status ? `Status: ${rule.status}` : "Not confirmed");
+    const conditions = ruleConditions(rule, { masked });
+    // A store matched only through its usual category may not code that way.
+    const viaCategory = kinds.get(rule)?.kind === "category";
+    if (viaCategory) conditions.unshift(`Only if the issuer counts this purchase as ${kinds.get(rule).label.toLowerCase()}`);
+    const conditional = viaCategory || needsActivation(rule) || Boolean(rule.cap) || !isConfirmed(rule);
     const points = isPoints(rule);
     const reward = amount === null ? null : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : money(Math.round((amount * rule.rate) / 100));
-    options.push({ card, rule, specific: specific.length > 0, points, rate: rule.rate, rateText: formatRate(rule), reward, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes });
+    options.push({ card, rule, specific: specific.length > 0, viaCategory, conditional, points, rate: rule.rate, rateText: formatRate(rule), reward, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes });
   }
   // Cash back is ranked by rate. Points are listed after, never converted.
   const order = (a, b) => Number(a.blocked) - Number(b.blocked) || Number(a.points) - Number(b.points) || b.rate - a.rate;
@@ -202,4 +229,33 @@ export function benefitActions(model, today, limit = 3) {
     }));
   const dated = reminders(model, today).map((r) => ({ ...r, page: "credit" }));
   return [...open, ...dated].slice(0, limit);
+}
+
+// ---- Usual stores -----------------------------------------------------------
+// The stores and apps that appear most often in recorded card activity, with
+// the category they usually fall under. Optional favourites come from a
+// "Favorite stores" row in Settings. Nothing here is a list written in code.
+
+const tidy = (raw) => normalizeMerchant(raw).replace(/\.(com|net|org|ai|io)\b.*$/i, "").replace(/[^A-Za-z&' -]/g, " ").split(/\s+/).filter((w) => w.length > 1).slice(0, 2);
+const title = (word) => (/^([A-Z]-)+[A-Z]$/.test(word) ? word : word[0].toUpperCase() + word.slice(1).toLowerCase());
+
+export function usualStores(model, limit = 20) {
+  const groups = new Map();
+  for (const row of model.zolve ?? []) {
+    if (row.type !== "purchase" || !row.merchant) continue;
+    const words = tidy(row.merchant);
+    if (!words.length) continue;
+    const key = words.join(" ").toLowerCase();
+    const g = groups.get(key) ?? { name: words.map(title).join(" "), count: 0, categories: new Map() };
+    g.count += 1;
+    if (row.category) g.categories.set(row.category, (g.categories.get(row.category) ?? 0) + 1);
+    groups.set(key, g);
+  }
+  const top = (g) => [...g.categories].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const ranked = [...groups.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).map((g) => ({ name: g.name, count: g.count, category: top(g) }));
+  const favourites = String(model.settings ? Object.entries(model.settings).find(([k]) => /^favou?rite (stores|merchants)/i.test(k))?.[1] ?? "" : "")
+    .split(/[,;\n]/).map((s) => s.trim()).filter(Boolean)
+    .filter((name) => !ranked.some((r) => r.name.toLowerCase() === name.toLowerCase()))
+    .map((name) => ({ name, count: 0, category: ranked.find((r) => r.name.toLowerCase().startsWith(name.toLowerCase().split(" ")[0]))?.category ?? "" }));
+  return [...ranked.slice(0, limit), ...favourites].slice(0, limit + favourites.length);
 }

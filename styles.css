@@ -527,6 +527,11 @@ details[open] > summary::after { transform: rotate(180deg); }
 }
 
 
+.guide-label { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--ink-2); margin: 16px 0 8px; }
+.guide > div > .guide-label:first-child { margin-top: 0; }
+.guide .chips.wrap + .more-facts .chips.wrap { margin-top: 4px; }
+.facts.report { padding: 0; margin-top: 0; }
+.improve a { color: var(--accent); font-weight: 500; }
 /* Late overrides that depend on the shared summary rules above. */
 .accts .offer { padding: 12px 14px; border-bottom: 0; }
 .accts .offers { padding-bottom: 4px; }

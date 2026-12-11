@@ -25,17 +25,23 @@ export function paymentPlan(model, today, { masked = false } = {}) {
         why: `The official due date was ${formatDate(d.due)} (${relativeDays(d.daysToDue)}) and your records do not show it as paid.`,
         action: "Open the issuer app. If it is unpaid, pay at least the minimum today, then update the status in your sheet.",
       });
+    } else if (d && d.statement === 0 && d.state !== "paid") {
+      // A statement recorded as zero is already covered: nothing to pay.
     } else if (d && (d.state === "past-target" || d.state === "due-soon")) {
       const covered = d.statement !== null && cash >= d.statement;
       items.push({
         priority: 2, tone: "warn", account: card.name, amount: d.statement, payBy: d.payBy,
         amountLabel: d.statement === null ? "Check statement" : "Statement balance",
-        title: d.state === "past-target" ? `Pay ${card.name} today` : `Pay ${card.name} by ${formatDate(d.payBy)}`,
+        // Without a confirmed amount this is a check, not a bill: the current
+        // balance is never presented as the amount to pay.
+        title: d.statement === null
+          ? (d.state === "past-target" ? `Check the ${card.name} statement today` : `Check the ${card.name} statement by ${formatDate(d.payBy)}`)
+          : (d.state === "past-target" ? `Pay ${card.name} today` : `Pay ${card.name} by ${formatDate(d.payBy)}`),
         why: d.state === "past-target"
           ? `Your personal target of ${formatDate(d.payBy)} has passed. The official due date is ${formatDate(d.due)} (${relativeDays(d.daysToDue)}).`
           : `Your target is ${formatDate(d.payBy)} (${relativeDays(d.daysToPayBy)}), ${daysBetween(d.payBy, d.due)} days before the official due date of ${formatDate(d.due)}.`,
         action: d.statement === null
-          ? "The statement amount is not confirmed. Check it in the issuer app, then pay the statement balance in full if you can."
+          ? "The amount due is not recorded. Check the statement in the issuer app. If something is due, pay the statement balance in full if you can."
           : covered
             ? `Paying the full statement balance of ${money(d.statement)} avoids interest. Recorded bank cash covers it.`
             : `The statement balance is more than recorded bank cash. Pay at least the minimum${d.minimum === null ? "" : ` of ${money(d.minimum)}`} and as much of the statement as you can.`,

@@ -10,7 +10,7 @@ import {
   isRemittance, limitedCoverage, monthComparison, monthSpending, months, openDeadlines, payToReach, totals,
 } from "../calc.mjs";
 import { HIGH_UTILIZATION, insights, paymentPlan } from "../planner.mjs";
-import { PURCHASES, assignOffers, benefitActions, cardBenefits, formatRate, isConfirmed, offerConfirmed, offerProgress, offerState, recommend, reminders } from "../benefits.mjs";
+import { PURCHASES, assignOffers, benefitActions, cardBenefits, formatRate, isConfirmed, needsActivation, offerConfirmed, offerProgress, offerState, recommend, reminders, ruleConditions, usualStores } from "../benefits.mjs";
 
 const STATE_LABEL = {
   overdue: "Past due date, confirm payment", "past-target": "Past your target date", "due-soon": "Due soon",
@@ -30,7 +30,7 @@ function billRow(d, f) {
 
 // What kind of payment this is, and by when.
 function planKind(p) {
-  const kind = p.optional ? ["optional", "Optional"] : p.priority <= 2 ? ["required", "Required"] : p.priority === 3 && p.amount !== null ? ["later", "Not due yet"] : ["check", "Needs checking"];
+  const kind = p.optional ? ["optional", "Optional"] : p.priority === 2 && p.amount === null ? ["check", "Needs checking"] : p.priority <= 2 ? ["required", "Required"] : p.priority === 3 && p.amount !== null ? ["later", "Not due yet"] : ["check", "Needs checking"];
   const when = p.optional ? (p.payBy ? `before ${formatDate(p.payBy)}` : "before the statement closes") : p.payBy ? `by ${formatDate(p.payBy)}` : "no date recorded";
   return `<span class="tag ${kind[0]}">${kind[1]}</span><span class="meta">${esc(when)}</span>`;
 }
@@ -292,7 +292,8 @@ export function cardGuideResult(ctx) {
   if (!query) return '<p class="hint">Pick what you are buying.</p>';
   const cents = toCents(ui.cardAmount ?? "");
   const amount = cents !== null && cents > 0 ? cents : null;
-  const result = recommend(model, today, query, amount, { masked: f.masked });
+  const store = usualStores(model).find((s) => s.name.toLowerCase() === query.toLowerCase());
+  const result = recommend(model, today, query, amount, { masked: f.masked, category: store?.category ?? "" });
   if (!result.options.length) return empty("No reward rules to compare", "No active rule in the Card Benefits tab has a rate recorded.");
   const general = PURCHASES.some((p) => !p.words && p.label.toLowerCase() === query.toLowerCase());
   const best = result.best;
@@ -301,16 +302,16 @@ export function cardGuideResult(ctx) {
   const tag = (o) => o.blocked ? '<span class="tag check">Not enough credit</span>' : o.points ? '<span class="tag later">Points, not cash back</span>' : "";
   return `${result.matched || general ? "" : `<p class="hint">No rule names “${esc(query)}”. This is each card's everyday rate.</p>`}
     ${best ? `<div class="pick best">
-      <span class="label">Best card to use</span>
-      <div class="pick-head"><strong>${esc(best.card)}</strong><span class="rate">${esc(best.rateText)}</span></div>
-      <p>${line(best)}${best.confirmed ? "" : " · reported rate, not confirmed"}</p>
-      ${best.conditions.length ? `<p class="pick-cond">${best.confirmed ? "" : '<span class="tag check">Unconfirmed</span> '}${esc(best.conditions[0])}</p>` : ""}
+      <span class="label">Best card for ${esc(query)}</span>
+      <div class="pick-head"><strong>${esc(best.card)}</strong><span class="rate">${best.conditional ? "up to " : ""}${esc(best.rateText)}</span></div>
+      <p>${line(best)}</p>
+      ${best.conditions.length ? `<p class="pick-cond">${best.confirmed ? "" : '<span class="tag check">Unconfirmed</span> '}${esc(best.conditions.join(" · "))}</p>` : ""}
       ${best.cautions.map((c) => `<p class="pick-cond">${esc(c)}</p>`).join("")}
     </div>` : empty("No card fits this purchase", "Every card with a rule for it lacks the available credit recorded.")}
-    ${others.length || (best && (best.conditions.length > 1 || best.notes)) ? `<details class="more-facts" id="guide-more"><summary>Other cards and conditions</summary>
-      ${best && (best.conditions.length > 1 || best.notes) ? `<p class="hint">${esc(best.card)}: ${esc([...best.conditions, best.notes].filter(Boolean).join(" · "))}</p>` : ""}
+    ${others.length || (best && best.notes) ? `<details class="more-facts" id="guide-more"><summary>Other cards and conditions</summary>
+      ${best && best.notes ? `<p class="hint">${esc(best.card)}: ${esc(best.notes)}</p>` : ""}
       <ol class="picks">${others.slice(0, 5).map((o) => `<li>
-        <div class="pick-head"><strong>${esc(o.card)}</strong><span class="rate">${esc(o.rateText)}</span></div>
+        <div class="pick-head"><strong>${esc(o.card)}</strong><span class="rate">${o.conditional ? "up to " : ""}${esc(o.rateText)}</span></div>
         <p>${tag(o)} ${line(o)}${o.conditions.length ? ` · ${esc(o.conditions.join(" · "))}` : ""}</p>
         ${o.cautions.map((c) => `<p class="warn-text">${esc(c)}</p>`).join("")}</li>`).join("")}</ol></details>` : ""}`;
 }
@@ -320,11 +321,21 @@ function cardGuide(ctx) {
   if (!model.hasBenefitsTab || !model.benefits.length) return "";
   const notes = reminders(model, today);
   const picked = (ui.cardQuery ?? "").trim().toLowerCase();
+  const chip = (label) => `<button type="button" class="chip" data-action="card-pick" data-value="${esc(label)}" aria-pressed="${label.toLowerCase() === picked}">${esc(label)}</button>`;
+  // Stores the user actually visits come first; purchase types follow.
+  const stores = usualStores(model).map((s) => s.name);
+  const first = stores.slice(0, 12), rest = stores.slice(12);
+  const types = PURCHASES.filter((p) => !p.store).map((p) => p.label);
+  const known = [...stores, ...types].some((label) => label.toLowerCase() === picked);
   return panel("Which card should I use?", `
     <div class="guide">
       <div>
-        <div class="chips wrap" role="group" aria-label="What are you buying">${PURCHASES.map((p) => `<button type="button" class="chip" data-action="card-pick" data-value="${esc(p.label)}" aria-pressed="${p.label.toLowerCase() === picked}">${esc(p.label)}</button>`).join("")}</div>
-        <details class="more-facts"${ui.cardAmount || (picked && !PURCHASES.some((p) => p.label.toLowerCase() === picked)) ? " open" : ""}><summary>Search a store or estimate rewards</summary>
+        ${first.length ? `<h3 class="guide-label">Your usual stores and apps</h3>
+        <div class="chips wrap" role="group" aria-label="Your usual stores and apps">${first.map(chip).join("")}</div>
+        ${rest.length ? `<details class="more-facts"${rest.some((label) => label.toLowerCase() === picked) ? " open" : ""}><summary>More stores</summary><div class="chips wrap" role="group" aria-label="More stores">${rest.map(chip).join("")}</div></details>` : ""}` : ""}
+        <h3 class="guide-label">Other purchases</h3>
+        <div class="chips wrap" role="group" aria-label="Other purchases">${types.map(chip).join("")}</div>
+        <details class="more-facts"${ui.cardAmount || (picked && !known) ? " open" : ""}><summary>Search a store or estimate rewards</summary>
           <div class="guide-form">
             <label class="field"><span>Store or purchase</span><input id="card-query" type="search" data-input="card-query" autocomplete="off" value="${esc(ui.cardQuery ?? "")}"></label>
             <label class="field"><span>Amount</span><input id="card-amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" data-input="card-amount" value="${esc(ui.cardAmount ?? "")}"></label>
@@ -333,7 +344,43 @@ function cardGuide(ctx) {
       <div id="guide-result" aria-live="polite">${cardGuideResult(ctx)}</div>
     </div>
     ${notes.length ? `<ul class="insights reminders">${notes.slice(0, 3).map((n) => `<li class="insight ${n.tone}"><strong>${esc(n.title)}</strong><p>${esc(n.text)}</p></li>`).join("")}</ul>` : ""}
-    <p class="hint">For purchases you already planned. Unconfirmed rates are marked and are not guaranteed. 30% of a limit is a planning reference, shown as a note. Rates come from your Card Benefits tab.</p>`, { id: "card-guide" });
+    <p class="hint">For purchases you already planned. ${first.length ? "Stores come from recorded card activity, not all of your spending. " : ""}“Up to” rates depend on the conditions shown, and how a store is coded is the issuer's call. Rates come from your Card Benefits tab.</p>`, { id: "card-guide" });
+}
+
+// The credit report block reads whatever the Settings tab holds. Nothing about
+// the report is written in code, and every figure hides with Hide amounts.
+const REPORT_ROW = /credit|bureau|experian|equifax|transunion|payment history|on.?time|late payment|utili[sz]ation|inquir|oldest|account age|reported/i;
+const REPORT_HEAD = /^credit (score|report)( (source|model|date|bureau|provider|updated|as of|disclosure|disclosure link|link|url))?$/i;
+const DISCLOSURE_LINK = "https://help.openai.com/en/articles/20001222-finances-in-chatgpt#credit-score-disclosure";
+
+function reportValue(key, raw, f) {
+  const value = String(raw).trim();
+  if (f.masked && /\d/.test(value)) return "Hidden";
+  const n = Number(value);
+  if (value === "" || !Number.isFinite(n)) return esc(value);
+  if (/utili[sz]ation|payment history|on.?time/i.test(key) && n <= 1) return `${+(n * 100).toFixed(2)}%`;
+  if (/limit|balance|available/i.test(key)) return f.money(Math.round(n * 100));
+  return esc(value);
+}
+
+function creditReport(model, f) {
+  const score = setting(model, "Credit score").trim();
+  const source = setting(model, "Credit score source", "Credit report source", "Credit score bureau", "Credit score provider");
+  const scoreModel = setting(model, "Credit score model");
+  const date = setting(model, "Credit score date", "Credit report date", "Credit score updated", "Credit score as of");
+  const rows = Object.entries(model.settings).filter(([key, value]) => REPORT_ROW.test(key) && !REPORT_HEAD.test(key.trim()) && String(value).trim());
+  if (!/^\d{3}$/.test(score)) {
+    return empty("Credit score not available", `${score ? `Your sheet says: ${score}. ` : ""}A score appears only when a verified one is in your sheet. It is never estimated.`);
+  }
+  const link = [setting(model, "Credit score disclosure link", "Credit score link"), /vantage/i.test(scoreModel) ? DISCLOSURE_LINK : ""].find((u) => /^https:\/\//.test(u));
+  const disclosure = setting(model, "Credit score disclosure")
+    || (scoreModel ? `Calculated on the ${scoreModel} model. Your ${scoreModel}${source ? ` from ${source}` : ""} indicates your credit risk level and is not used by all lenders, so your lender may use a different score.` : "");
+  return `<span class="label">Credit score${scoreModel ? ` · ${esc(scoreModel)}` : ""}</span>
+    <strong class="figure-md num">${f.masked ? "•••" : esc(score)}</strong>
+    <p class="hint">${esc([source, date ? `report of ${/^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? formatDate(date.trim(), { year: true }) : date}` : ""].filter(Boolean).join(" · ") || "Source and report date are not recorded.")}</p>
+    ${rows.length ? `<h3 class="guide-label">From your credit report</h3>
+    <dl class="facts report">${rows.map(([key, value]) => `<div><dt>${esc(key)}</dt><dd class="num">${reportValue(key, value, f)}</dd></div>`).join("")}</dl>` : ""}
+    ${disclosure ? `<p class="hint">${esc(disclosure)}${link ? ` <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Learn more</a>` : ""}</p>` : ""}`;
 }
 
 export function credit(ctx) {
@@ -343,8 +390,6 @@ export function credit(ctx) {
   const plan = paymentPlan(model, today, { masked: f.masked });
   const allTips = insights(model, today, { masked: f.masked }).filter((i) => i.tags.includes("credit") && !i.tags.includes("bills") && !i.tags.includes("planner"));
   const generalTips = allTips.filter((t) => !cardList.some((c) => c.name === t.account)).slice(0, 3);
-  const score = setting(model, "Credit score");
-  const hasScore = /^\d{3}$/.test(score.trim());
   const agg = aggregateUtilization(cardList);
 
   // A. What to do next: three actions in view, the rest on tap.
@@ -363,7 +408,7 @@ export function credit(ctx) {
 
   // B. One card, one place: balance and pay-by date in view, the rest on tap.
   const fact = (label, value, missing = false) => `<div><dt>${label}</dt><dd class="num ${missing ? "warn-text" : ""}">${value}</dd></div>`;
-  const perkLine = ({ rule, state }) => `<li class="${state}"><strong class="rate">${esc(formatRate(rule))}</strong><span>${esc(rule.category || "Purchases")}${state === "upcoming" ? ` <span class="meta">from ${esc(formatDate(rule.start))}</span>` : ""}${state === "expired" ? ' <span class="meta">ended</span>' : ""}${rule.end && state === "active" ? ` <span class="meta">until ${esc(formatDate(rule.end))}</span>` : ""}${!rule.end && rule.endText ? ` <span class="meta">${esc(rule.endText)}</span>` : ""}${rule.cap && !f.masked ? ` <span class="meta">cap ${esc(rule.cap)}</span>` : ""}</span>${isConfirmed(rule) ? "" : '<span class="tag check">Unconfirmed</span>'}</li>`;
+  const perkLine = ({ rule, state }) => `<li class="${state}"><strong class="rate">${esc(formatRate(rule))}</strong><span>${esc(rule.category || "Purchases")}${state === "upcoming" ? ` <span class="meta">from ${esc(formatDate(rule.start))}</span>` : ""}${state === "expired" ? ' <span class="meta">ended</span>' : ""}${rule.end && state === "active" ? ` <span class="meta">until ${esc(formatDate(rule.end))}</span>` : ""}${!rule.end && rule.endText ? ` <span class="meta">${esc(rule.endText)}</span>` : ""}${rule.cap && !f.masked ? ` <span class="meta">cap ${esc(rule.cap)}</span>` : ""}${needsActivation(rule) && state !== "expired" ? ' <span class="meta">activation required</span>' : ""}</span>${isConfirmed(rule) ? "" : '<span class="tag check">Unconfirmed</span>'}</li>`;
   const placed = assignOffers(model);
   const cardPanels = cardList.map((c, i) => {
     const d = c.deadline;
@@ -380,7 +425,7 @@ export function credit(ctx) {
       <div class="ccard-due ${tone}">
         <strong>${d && d.payBy ? `${d.state === "paid" ? "Paid" : "Pay by"} ${esc(formatDate(d.payBy))}` : "No pay-by date recorded"}</strong>
         <span>${d && d.due ? `Official due date ${esc(formatDate(d.due))}` : "Due date not recorded"} · Statement ${d && d.statement !== null ? f.money(d.statement) : "amount: check the issuer app"}</span>
-        ${top ? `<span>Best reward: <b class="rate">${esc(formatRate(top.rule))}</b> ${esc(top.rule.category)}</span>` : ""}
+        ${top ? `<span>Best reward: <b class="rate">${ruleConditions(top.rule, { masked: true }).length ? "up to " : ""}${esc(formatRate(top.rule))}</b> ${esc(top.rule.category)}${ruleConditions(top.rule, { masked: true }).length ? ` · ${esc(ruleConditions(top.rule, { masked: true }).join(" · "))}` : ""}</span>` : ""}
       </div>
       <details class="more-facts"><summary>Card details and benefits</summary>
         <dl class="facts">
@@ -411,12 +456,12 @@ export function credit(ctx) {
       <p class="hint">Balances last updated ${esc(formatDate(freshness(model, today).snapshot))}. The balance shown is what you owe today, not the amount due. The ring is how much of the limit is in use.</p>`
     : empty("No credit cards listed", "Add cards to the Accounts tab with type Credit."));
 
-  // D. Credit improvement: score, overall use of limits, and general tips.
+  // D. Credit improvement. What the bureau last reported and what the cards
+  // show today are different dates and accounts, so they sit apart.
   const improve = panel("Credit improvement", `<div class="improve">
-      <div>${hasScore
-        ? `<span class="label">Credit score</span><strong class="figure-md num">${f.masked ? "•••" : esc(score.trim())}</strong><p class="hint">${esc([setting(model, "Credit score source"), setting(model, "Credit score model"), setting(model, "Credit score date")].filter(Boolean).join(" · ") || "Source, model and report date are not recorded.")}</p>`
-        : empty("Credit score not available", `${score ? `Your sheet says: ${score}. ` : ""}A score appears only when a verified one is in your sheet. It is never estimated.`)}
-        <p class="hint">${agg.ratio === null ? "No card has both a balance and a limit recorded." : `Across ${agg.included.length} of ${cardList.length} cards, ${f.percent(agg.ratio)} of your limits is in use.`} Based on today's balances, not what the bureaus last received.</p></div>
+      <div>${creditReport(model, f)}
+        <h3 class="guide-label">From today's card balances</h3>
+        <p class="hint">${agg.ratio === null ? "No card has both a balance and a limit recorded." : `Across ${agg.included.length} of ${cardList.length} cards, ${f.percent(agg.ratio)} of your limits is in use.`} This uses the balances in your sheet, so it can differ from the report above.</p></div>
       <div>${generalTips.length ? `<ul class="insights">${generalTips.map((t) => insightItem(t)).join("")}</ul>` : '<p class="hint">Paying each statement in full and on time is what builds credit. Carrying a balance or paying interest does not.</p>'}
         <details class="terms"><summary>What these words mean</summary><dl>
           <div><dt>Official due date</dt><dd>The last day to pay at least the minimum without a late mark.</dd></div>

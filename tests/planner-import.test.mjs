@@ -9,7 +9,8 @@ test("plan order: target dates first, optional utilization payments after", () =
   const plan = paymentPlan(model(), TODAY);
   assert.deepEqual(plan.map((p) => [p.priority, p.account]), [[2, "Red Card"], [3, "Blue Card"], [3, "No Limit Card"], [4, "Red Card"]]);
   assert.equal(plan[0].amount, null, "unconfirmed statement is not replaced by the current balance");
-  assert.match(plan[0].action, /not confirmed/);
+  assert.match(plan[0].action, /amount due is not recorded/);
+  assert.match(plan[0].title, /^Check the Red Card statement/, "no amount on record means check, not pay");
   const optional = plan.at(-1);
   assert.equal(optional.amount, 10000);
   assert.match(optional.action, /closing date is not recorded/);
@@ -164,4 +165,59 @@ test("every category gets its own colour until the palette runs out", async () =
   assert.equal(new Set(names.map(key)).size, 12);
   assert.equal(key("Housing"), "k0");
   assert.equal(palette([...names].reverse())("Gifts"), key("Gifts"), "order of rows does not change a colour");
+});
+
+test("card guide: standard rates are confirmed, stores are conditional, Apple Pay is not Apple", async () => {
+  const { isConfirmed, recommend, ruleConditions, usualStores } = await import("../src/benefits.mjs");
+  for (const status of ["", "Active", "Verified", "Standard issuer terms", "Needs activation"]) assert.equal(isConfirmed({ status }), true, status);
+  for (const status of ["Unverified", "Not yet confirmed", "User-reported", "Assumed", "Pending verification", "Verify with issuer"]) assert.equal(isConfirmed({ status }), false, status);
+
+  const rows = [
+    ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status"],
+    ["Blue Card", "Groceries", 5, "%", "", "", "$1,500 per quarter", "Activation required each quarter", "Active"],
+    ["Blue Card", "Other purchases", 1, "%", "", "", "", "", "Active"],
+    ["Red Card", "Purchases with Apple Pay", 3, "%", "", "", "", "", "Active"],
+    ["Red Card", "Other purchases", 1.5, "%", "", "", "", "", "Active"],
+  ];
+  const zolve = [
+    ["Date", "Time", "Merchant", "Amount USD", "Category", "Type", "Source", "Coverage"],
+    ["2026-12-01", "", "MEGA MART #204", 40, "Groceries", "Purchase", "x", ""],
+    ["2026-12-02", "", "Mega Mart #77", 12, "Groceries", "Purchase", "x", ""],
+    ["2026-12-02", "", "RIDE *APP", 9, "Transport", "Purchase", "x", ""],
+    ["2026-12-03", "", "Mega Mart", 5, "Groceries", "Refund", "x", ""],
+  ];
+  const m = model({ benefits: rows, zolve, settings: [["Key", "Value"], ["Favorite stores", "Corner Shop, Mega Mart"]] });
+
+  const stores = usualStores(m);
+  assert.deepEqual(stores.map((s) => [s.name, s.count]), [["Mega Mart", 2], ["Ride App", 1], ["Corner Shop", 0]], "ranked by purchases, names tidied, favourites added once");
+  assert.equal(stores[0].category, "Groceries");
+
+  // A store is never assumed to earn the category rate: it is conditional.
+  const mart = recommend(m, TODAY, "Mega Mart", null, { category: "Groceries" }).options.find((o) => o.card === "Blue Card");
+  assert.equal(mart.rate, 5);
+  assert.equal(mart.viaCategory, true);
+  assert.equal(mart.conditional, true);
+  assert.match(mart.conditions[0], /Only if the issuer counts this purchase as groceries/);
+  assert.match(mart.conditions.join(" "), /Activation required/);
+  assert.equal(recommend(m, TODAY, "Mega Mart").options.find((o) => o.card === "Blue Card").rate, 1, "no known category, no category rate");
+
+  // An Apple Pay rule is a way to pay. It does not make Apple a bonus store.
+  assert.equal(recommend(m, TODAY, "Apple").options.find((o) => o.card === "Red Card").rate, 1.5);
+  assert.match(ruleConditions(m.benefits.find((r) => /Apple Pay/.test(r.category))).join(" "), /Only when paying with Apple Pay/);
+});
+
+test("credit report rows come from Settings and hide in privacy mode", async () => {
+  const views = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const settings = [["Key", "Value"], ["Credit score", 702], ["Credit score model", "Test Score 9"], ["Credit score source", "Test Bureau"], ["Reported utilization", 0.0412], ["Total reported credit limit", 9000], ["Credit inquiries", 3]];
+  const m = model({ settings });
+  const ctx = (masked) => ({ model: m, today: TODAY, f: formatters(masked), ui: { month: null }, mode: "live", checkedAt: 0, standalone: false });
+  const open = views.credit(ctx(false));
+  assert.match(open, /702/);
+  assert.match(open, /Reported utilization<\/dt><dd class="num">4\.12%/);
+  assert.match(open, /\$9,000\.00/);
+  assert.match(open, /From today's card balances/);
+  assert.match(open, /Test Score 9 from Test Bureau/);
+  const hidden = views.credit(ctx(true));
+  assert.doesNotMatch(hidden, /702|4\.12|9,000/);
 });
