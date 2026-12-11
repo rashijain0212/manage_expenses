@@ -32,7 +32,13 @@ export const PURCHASES = [
 const GENERAL = /\b(other|everything|elsewhere|all purchases|general|regular|base|standard)\b/i;
 // A label in brackets such as "(standard)" or "(promotional)" describes the
 // rate, not where it applies, so it does not make a store rule an everyday one.
-const isGeneral = (covered) => { const c = covered.replace(/\((standard|regular|base|normal|ordinary|promo\w*|doubled?)[^)]*\)/gi, " ").trim(); return !c || GENERAL.test(c); };
+const isGeneral = (covered) => { const c = covered.replace(/\((standard|regular|base|normal|ordinary|promo\w*|doubled?)[^)]*\)/gi, " ").trim(); return !c || GENERAL.test(c) || CARD_ONLY.test(c); };
+// A rate for paying with the card itself rather than a phone wallet is the
+// card's everyday rate.
+const CARD_ONLY = /card number|physical card|titanium|plastic card|without (apple|google|samsung) pay|non[- ]?apple pay/i;
+// Merchants an issuer publishes as partners of a rate that the sheet records
+// only as "X and partners". Public lists, and they can change.
+const PARTNERS = [[/\bapple\b/i, /^(uber( eats)?|nike|walgreens|duane reade|exxon(mobil)?|mobil|t-mobile|ace hardware|booking\.com|chargepoint|hertz)\b/i]];
 const trim = (n) => String(Math.round(n * 100) / 100);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -114,6 +120,7 @@ function match(rule, query, category = "") {
   const group = PURCHASES.find((p) => p.key === term.toLowerCase() || p.label.toLowerCase() === term.toLowerCase());
   if (group) return group.words && group.words.test(text) ? { kind: "name" } : null;
   if (named(text)) return { kind: "name" };
+  if (/partner|participating|select merchants?/i.test(text) && PARTNERS.some(([brand, list]) => brand.test(text) && list.test(term))) return { kind: "name", partner: true };
   const via = PURCHASES.find((p) => p.words && !p.store && (p.words.test(term) || (category && p.words.test(category))) && p.words.test(text));
   return via ? { kind: "category", label: via.label } : null;
 }
@@ -140,7 +147,8 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     const list = noWallet ? all.filter((r) => !usesWallet(r)) : all;
     const everyday = (r) => isGeneral(scope(r).covered) || walletOnly(r);
     const kinds = new Map(list.map((r) => [r, everyday(r) ? null : match(r, query, category)]));
-    const named = list.filter((r) => kinds.get(r)?.kind === "name");
+    // A partner rate is earned through the phone wallet only.
+    const named = list.filter((r) => kinds.get(r)?.kind === "name" && !(noWallet && kinds.get(r).partner));
     const byCategory = list.filter((r) => kinds.get(r)?.kind === "category");
     const general = list.filter(everyday);
     const pool = named.length ? named : [...byCategory, ...general];
@@ -162,6 +170,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     // A store matched only through its usual category may not code that way.
     const viaCategory = kinds.get(rule)?.kind === "category";
     if (viaCategory) conditions.unshift(`Only if the issuer counts this purchase as ${kinds.get(rule).label.toLowerCase()}`);
+    if (kinds.get(rule)?.partner) conditions.unshift(`Partner merchants are set by the issuer and can change${method === "wallet" ? "" : "; pay with the phone wallet"}`);
     const needsWallet = usesWallet(rule) && method !== "wallet";
     const conditional = viaCategory || needsActivation(rule) || !isConfirmed(rule) || needsWallet;
     const points = isPoints(rule);

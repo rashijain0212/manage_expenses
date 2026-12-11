@@ -484,3 +484,22 @@ test("one transaction list, a housing switch that reaches every figure, and hone
   assert.equal(sourceKind("PDF upload"), "Uploaded statement");
   assert.equal(sourceKind("Manual entry"), "Manual entry");
 });
+
+test("card engine reads short rule labels: partners, card-number rate, no wallet stores", async () => {
+  const { recommend } = await import("../src/benefits.mjs");
+  const head = ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status"];
+  const m = model({ benefits: [head,
+    ["Apple Card", "Apple & eligible partners", 6, "%", "", "", "", "", "Active"],
+    ["Apple Card", "Other Apple Pay purchases", 4, "%", "", "", "", "", "Active"],
+    ["Apple Card", "Card number or titanium card", 2, "%", "", "", "", "", "Active"],
+    ["River Visa", "All other purchases", 1, "%", "", "", "", "", "Active"]] });
+  const pick = (q, o = {}) => { const r = recommend(m, TODAY, q, null, o).best; return [r.card, r.rate]; };
+  assert.deepEqual(pick("Apple"), ["Apple Card", 6]);
+  assert.deepEqual(pick("Uber"), ["Apple Card", 6]);
+  assert.deepEqual(pick("Uber Eats"), ["Apple Card", 6]);
+  assert.match(recommend(m, TODAY, "Uber").best.conditions.join(" "), /Partner merchants/);
+  assert.deepEqual(pick("Target"), ["Apple Card", 4]);
+  assert.deepEqual(pick("Walmart"), ["Apple Card", 2], "no Apple Pay, so the card-number rate");
+  assert.deepEqual(pick("Online shop", { method: "card" }), ["Apple Card", 2]);
+  assert.deepEqual(pick("Uber", { method: "card" }), ["Apple Card", 2], "the partner rate needs Apple Pay");
+});
