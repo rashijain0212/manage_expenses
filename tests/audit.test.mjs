@@ -162,3 +162,18 @@ test("balances that are all unknown are shown as not recorded, never as zero", (
   const html = views.home({ model: decode(v), today: TODAY, f: formatters(false, "USD"), ui: { month: "2026-12" }, mode: "live", checkedAt: 0, standalone: false });
   assert.ok(/Tracked net worth<\/span>\s*<strong class="figure num">Not recorded/.test(html));
 });
+
+test("transaction IDs that differ only by letter case are two transactions", () => {
+  // $10.00 + $20.00 = $30.00: neither row is a copy of the other.
+  const m = ledgerModel([bought({ "Amount USD": 10, "Transaction ID": "abcDEF123" }), bought({ "Amount USD": 20, "Transaction ID": "ABCdef123" }), bought({ "Amount USD": 5, "Transaction ID": "abcDEF123" })]);
+  assert.equal(m.transactions.length, 2);
+  assert.equal(december(m), 3000);
+  assert.equal(m.warnings.filter((w) => /twice/.test(w)).length, 1);
+});
+
+test("hiding amounts also hides free text from the sheet that may hold figures", () => {
+  const v = values(); v.accounts[5][6] = "Email statement; $4,321 limit confirmed by the issuer"; v.settings.push(["Coverage note", "Rent of $1,234 paid by someone else"]);
+  const page = (name, masked) => views[name]({ model: decode(v), today: TODAY, f: formatters(masked, "USD"), ui: { month: "2026-12" }, mode: "live", checkedAt: 0, standalone: false });
+  assert.ok(page("accounts", false).includes("$4,321 limit confirmed"));
+  for (const name of ["home", "spending", "accounts", "credit", "vault", "settings"]) assert.ok(!/\$\d/.test(page(name, true).replace(/<[^>]+>/g, " ")), name);
+});

@@ -64,7 +64,7 @@ export function accounts(ctx) {
       ${a.cardRef ? fact("Virtual card", `<span class="num">${f.masked ? "Hidden" : esc(a.cardRef)}</span>`) : ""}
       ${a.vault ? fact("Full details", `In your password manager${a.vaultUrl || a.vaultBlocked || f.masked ? "" : `: ${esc(a.vault)}`} · <a href="#/vault">Vault directory</a>`) : a.number ? fact("Full details", "Kept in your password manager, not here") : ""}
       ${a.derived ? fact("Balance", "Added up from the holdings listed below") : ""}
-      ${fact("How it is updated", `${sourceKind(a.source)}${a.source && sourceKind(a.source).toLowerCase() !== a.source.toLowerCase() && !/^(connected|manual( entry)?|statement)$/i.test(a.source) ? ` · ${rich(a.source)}` : ""}`)}
+      ${fact("How it is updated", `${sourceKind(a.source)}${a.source && sourceKind(a.source).toLowerCase() !== a.source.toLowerCase() && !/^(connected|manual( entry)?|statement)$/i.test(a.source) ? (f.masked ? " · details hidden" : ` · ${rich(a.source)}`) : ""}`)}
       ${a.notes ? fact("Notes", note(a.notes, f)) : ""}
       ${fact("Last updated", a.snapshot ? `${esc(formatDate(a.snapshot, { year: true }))}${lagging.has(a.name) ? ", older than the rest" : ""}` : "Not recorded")}
       ${a.type === "credit" ? fact("Credit limit", `<span class="num">${f.money(a.limit, "Not recorded")}</span>`) : ""}

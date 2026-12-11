@@ -387,7 +387,11 @@ export function decode(byKey) {
     for (const row of unified) { const a = model.accounts.find((x) => x.id && row.accountId && flatName(x.id) === flatName(row.accountId)); if (a) row.account = a.name; }
     const seen = new Set();
     model.hasLedger = true;
-    model.transactions = unified.filter((r) => { if (!r.id) return true; const k = `${flatName(r.accountId || r.account)}|${r.id.toLowerCase()}`; if (seen.has(k)) { warnings.push(`US Transactions lists transaction ${r.id} twice. It is counted once.`); return false; } seen.add(k); return true; });
+    model.transactions = unified.filter((r) => { if (!r.id) return true; // The same ID is the same transaction. IDs that differ only by letter
+      // case are the same one only when the date and amount agree as well:
+      // bank feeds issue case-sensitive IDs.
+      const who = flatName(r.accountId || r.account), loose = `${who}|${r.id.toLowerCase()}|${r.date}|${r.amount}`;
+      const k = seen.has(loose) ? loose : `${who}|${r.id}`; seen.add(loose); if (seen.has(k)) { warnings.push(`US Transactions lists transaction ${r.id} twice. It is counted once.`); return false; } seen.add(k); return true; });
   }
   // The Spending tab as recorded, kept apart. Where the ledger covers a
   // month, that month's figures come from the ledger instead.

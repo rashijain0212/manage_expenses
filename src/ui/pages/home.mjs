@@ -42,7 +42,7 @@ function overview(ctx) {
     ...data.months.filter((m) => m.partial).map((m) => `${formatMonth(m.month).split(" ")[0]} is still in progress`),
   ];
   const coverage = regionSetting(model, "Spending coverage", "Spending history coverage", "Spending notes");
-  const caveat = `<p class="hint">Recorded spending only, not every account for every month.${notes.length ? ` ${esc(notes.join(". "))}.` : ""}${coverage ? ` ${rich(coverage)}` : ""}</p>`;
+  const caveat = `<p class="hint">Recorded spending only, not every account for every month.${notes.length ? ` ${esc(notes.join(". "))}.` : ""}${coverage && !f.masked ? ` ${rich(coverage)}` : ""}</p>`;
 
   if (data.months.length === 1) {
     const m = data.months[0];

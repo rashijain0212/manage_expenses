@@ -194,7 +194,7 @@ export function flagDuplicates(rows, existing, account = null) {
   const full = (row) => `${key(row)}|${row.type ?? ""}`;
   const same = (row) => !account || !row.account || row.account === account.name || (account.id && String(row.accountId ?? "").toLowerCase() === account.id.toLowerCase());
   for (const row of existing.filter(same)) {
-    for (const id of [row.ref, row.id]) if (id) ids.add(String(id).toLowerCase());
+    for (const id of [row.ref, row.id]) if (id) ids.add(String(id));
     if (row.date) { for (const t of texts(row)) count(exact, key(row, t)); count(loose, looseKey(row)); }
   }
   const seen = new Map(), totals = new Map();
@@ -209,7 +209,7 @@ export function flagDuplicates(rows, existing, account = null) {
     const id = importId(row, account, seen.get(full(row)));
     const k = key(row), l = looseKey(row);
     let duplicate = "new";
-    if ((row.ref && ids.has(String(row.ref).toLowerCase())) || ids.has(id.toLowerCase())) duplicate = "duplicate";
+    if ((row.ref && ids.has(String(row.ref))) || ids.has(id)) duplicate = "duplicate";
     else if ((used.get(k) ?? 0) < (exact.get(k) ?? 0)) duplicate = "duplicate";
     if (duplicate === "duplicate") { count(used, k); count(usedByLoose, l); }
     return { ...row, id, duplicate, repeat: duplicate === "duplicate" ? false : totals.get(full(row)) > 1 };
