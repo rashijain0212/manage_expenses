@@ -15,12 +15,9 @@ $("sheet").required=false;
 document.querySelector('label[for="sheet"]').hidden=true;
 $("connect-form").noValidate=true;
 $("connect").textContent="Continue with Google";
-const bookmarkSheet=new URLSearchParams(location.hash.slice(1)).get("sheet");
-$("sheet").value=bookmarkSheet||readSetting("moneyspace.sheet");
-if(bookmarkSheet&&/^[\w-]{20,}$/.test(bookmarkSheet)){
-  saveSetting("moneyspace.sheet",bookmarkSheet);
-  history.replaceState(null,"",location.pathname+location.search);
-}
+// Discover the database on every login using the authenticated user's Drive.
+$("sheet").value="";
+try{localStorage.removeItem("moneyspace.sheet");}catch{}
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const number=v=>v===undefined||v===null||v===""||!Number.isFinite(Number(v))?null:Number(v);
 const sum=a=>a.reduce((s,v)=>s+(v??0),0);
@@ -53,21 +50,20 @@ const data=await r.json();if(current!==session)return;const next=decode(data.val
 }
 async function discoverSheet(accessToken){
 const url=new URL("https://www.googleapis.com/drive/v3/files");
-url.searchParams.set("q","trashed = false and mimeType = 'application/vnd.google-apps.spreadsheet' and name = 'Personal Finance — Private Data'");
+url.searchParams.set("q","trashed = false and mimeType = 'application/vnd.google-apps.spreadsheet' and name = 'money space'");
 url.searchParams.set("fields","nextPageToken,files(id,name)");
 url.searchParams.set("pageSize","100");
 const res=await fetch(url,{headers:{Authorization:"Bearer "+accessToken},cache:"no-store",credentials:"omit"});
-if(!res.ok)throw Error("Cannot find your finance spreadsheet. Enable Google Drive API in the MoneySpace Cloud project, then retry, or use your private dashboard bookmark.");
+if(!res.ok)throw Error("Cannot find your finance spreadsheet. Enable Google Drive API in the MoneySpace Cloud project, then retry.");
 const data=await res.json();
-if(data.nextPageToken||data.files?.length!==1)throw Error(data.files?.length?"More than one finance spreadsheet found. Use your private dashboard bookmark.":"No finance spreadsheet found. Sign in with the Google account that owns the sheet or has permission to view it.");
+if(data.nextPageToken||data.files?.length!==1)throw Error(data.files?.length?"More than one spreadsheet named money space exists. Rename the duplicate and try again.":"No finance spreadsheet found. Sign in with the Google account that owns the sheet or has permission to view it.");
 return parseSheet(data.files[0].id);
 }
 $("connect-form").addEventListener("submit",e=>{
 e.preventDefault();
 try{
 if(!window.google?.accounts?.oauth2)throw Error("Google authorization has not loaded. Refresh the page and retry.");
-const configured=$("sheet").value.trim();
-const existing=configured?parseSheet(configured):"";
+const existing="";
 clearSession();const current=session;
 status("Choose your Google account in the sign-in window.");
 client=google.accounts.oauth2.initTokenClient({
@@ -79,7 +75,7 @@ if(r.error||!r.access_token){status("Google authorization failed: "+(r.error_des
 try{
 const id=existing||await discoverSheet(r.access_token);
 if(current!==session)return;
-$("sheet").value=id;saveSetting("moneyspace.sheet",id);
+$("sheet").value=id;
 token=r.access_token;expiry=Date.now()+Math.max(0,Number(r.expires_in||3600)-60)*1000;
 mode="live";$("logout").hidden=false;refresh();
 }catch(err){if(current===session)status(err.message,true)}
