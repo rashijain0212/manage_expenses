@@ -7,10 +7,10 @@ import { sumCents, toCents } from "../money.mjs";
 import { setting } from "../schema.mjs";
 import {
   aggregateUtilization, cards as buildCards, deadlines as buildDeadlines, freshness, isCardPayment, isPartialMonth,
-  isRemittance, limitedCoverage, monthComparison, monthSpending, months, openDeadlines, payToReach, totals,
+  isRemittance, limitedCoverage, monthComparison, monthSpending, periodMonths, periodSpending, months, openDeadlines, payToReach, totals,
 } from "../calc.mjs";
 import { HIGH_UTILIZATION, insights, paymentPlan } from "../planner.mjs";
-import { PURCHASES, assignOffers, benefitActions, cardBenefits, formatRate, isConfirmed, needsActivation, offerConfirmed, offerProgress, offerState, recommend, reminders, ruleConditions, usualStores } from "../benefits.mjs";
+import { PURCHASES, assignOffers, benefitActions, cardBenefits, feeStatus, feeYearly, isMultiplier, formatRate, isConfirmed, needsActivation, offerConfirmed, offerProgress, offerState, recommend, reminders, ruleConditions, usualStores } from "../benefits.mjs";
 
 const STATE_LABEL = {
   overdue: "Past due date, confirm payment", "past-target": "Past your target date", "due-soon": "Due soon",
@@ -53,18 +53,38 @@ const share = (amount, total) => { const p = (100 * Math.max(0, amount)) / total
 // its text are hidden with everything else in privacy mode.
 function offerItem(o, today, f) {
   const state = offerState(o, today);
-  const ratio = state === "open" ? offerProgress(o) : null;
-  const tag = state === "goal" ? '<span class="tag good">Your goal</span>' : state === "closed" ? '<span class="tag later">Done or ended</span>' : offerConfirmed(o) ? '<span class="tag optional">Open</span>' : '<span class="tag check">Unconfirmed</span>';
   const show = (value) => (f.masked ? "Hidden" : esc(value));
+  const line = (label, value) => (value ? `<p><span class="meta">${label}</span> ${value}</p>` : "");
+  const more = [o.notes && !f.masked ? esc(o.notes) : "", /^https:\/\//.test(o.source ?? "") ? `<a href="${esc(o.source)}" target="_blank" rel="noopener noreferrer">Source</a>` : o.source && !f.masked ? `Source: ${esc(o.source)}` : ""].filter(Boolean);
+  const details = more.length ? `<details class="offer-more"><summary>Conditions and source</summary>${more.map((m) => `<p>${m}</p>`).join("")}</details>` : "";
+  const when = o.deadline ? esc(formatDate(o.deadline, { year: true })) : esc(o.deadlineText);
+
+  if (state === "fee") {
+    const met = feeStatus(o), yearly = feeYearly(o);
+    const tag = met === "met" ? '<span class="tag good">Looks avoided</span>' : met === "unmet" ? '<span class="tag check">Not avoided yet</span>' : '<span class="tag later">Check</span>';
+    return `<li class="offer fee ${met}">
+      <div class="offer-head"><strong>${esc(o.offer || "Account fee")}</strong>${tag}</div>
+      ${line("Fee", o.reward ? show(o.reward) : "")}
+      ${line("How to avoid it", o.requirement ? show(o.requirement) : "")}
+      ${line("Where you stand", o.progress || o.status ? show(o.progress || o.status) : "Not recorded")}
+      ${yearly && met !== "met" ? line("If not avoided", `up to <span class="num">${f.money(yearly)}</span> a year`) : ""}
+      ${details}</li>`;
+  }
+  const ratio = state === "open" ? offerProgress(o) : null;
+  const TAGS = { goal: '<span class="tag good">Your goal</span>', expected: '<span class="tag later">Expected, not received</span>', completed: '<span class="tag good">Completed</span>', ended: '<span class="tag later">Ended</span>' };
+  const tag = TAGS[state] ?? (offerConfirmed(o) ? '<span class="tag optional">Open</span>' : '<span class="tag check">Unconfirmed</span>');
   return `<li class="offer ${state}">
     <div class="offer-head"><strong>${esc(o.offer || "Offer")}</strong>${tag}</div>
-    ${o.reward ? `<p><span class="meta">Reward</span> ${show(o.reward)}</p>` : ""}
-    ${o.requirement ? `<p><span class="meta">${state === "goal" ? "Goal" : "What it takes"}</span> ${show(o.requirement)}</p>` : ""}
-    ${o.deadline || o.deadlineText ? `<p><span class="meta">By</span> ${o.deadline ? esc(formatDate(o.deadline, { year: true })) : esc(o.deadlineText)}</p>` : ""}
-    ${o.progress ? `<p><span class="meta">Progress</span> ${show(o.progress)}</p>${ratio === null ? "" : f.bar(ratio, "good")}` : ""}
-    ${o.notes && !f.masked ? `<p class="meta">${esc(o.notes)}</p>` : ""}</li>`;
+    ${line(state === "expected" ? "Amount" : "Reward", o.reward ? show(o.reward) : "")}
+    ${line(state === "goal" ? "Goal" : "What it takes", o.requirement ? show(o.requirement) : "")}
+    ${line(state === "expected" ? "Expected" : "By", when)}
+    ${o.progress ? `${line("Progress", show(o.progress))}${ratio === null ? "" : f.bar(ratio, "good")}` : ""}
+    ${details}</li>`;
 }
-const offerList = (list, today, f) => (list?.length ? `<ul class="offers">${list.map((o) => offerItem(o, today, f)).join("")}</ul>` : "");
+
+// Fees first, then what is still open, then goals, then what is finished.
+const OFFER_ORDER = ["fee", "open", "expected", "goal", "completed", "ended"];
+const offerList = (list, today, f) => (list?.length ? `<ul class="offers">${[...list].sort((a, b) => OFFER_ORDER.indexOf(offerState(a, today)) - OFFER_ORDER.indexOf(offerState(b, today))).map((o) => offerItem(o, today, f)).join("")}</ul>` : "");
 
 // A panel that stays closed until asked for: title and a one-line summary.
 const fold = (title, meta, body) => `<details class="panel fold"><summary><h2>${esc(title)}</h2><span class="meta">${esc(meta)}</span></summary><div class="fold-body">${body}</div></details>`;
@@ -86,6 +106,82 @@ function spendingChart(spend, f, colorKey, limit = 0) {
 }
 
 // ---- Home -------------------------------------------------------------------
+
+const PERIODS = [["month", "This month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["year", "This year"], ["custom", "Custom period"]];
+const shortMoney = (cents) => { const d = cents / 100; return Math.abs(d) >= 1000 ? `$${(d / 1000).toFixed(1)}K` : `$${Math.round(d)}`; };
+
+// Recorded spending over a chosen period: totals, a bar per month, and each
+// category with its month-by-month shape. Incomplete months are named.
+function overview(ctx) {
+  const { model, today, f, ui } = ctx;
+  const all = months(model);
+  if (!all.length) return empty("No spending recorded", "Your sheet has no Spending rows yet.");
+  const period = PERIODS.some(([key]) => key === ui.period) ? ui.period : "month";
+  const from = all.includes(ui.from) ? ui.from : all[Math.min(all.length - 1, 5)], to = all.includes(ui.to) ? ui.to : all[0];
+  const noHousing = Boolean(ui.noHousing);
+  const data = periodSpending(model, periodMonths(model, today, period, from, to), today);
+  const colorKey = colorOf(model);
+  const pick = (id, label, value) => `<label class="select"><span class="sr">${label}</span><select data-change="${id}">${all.map((m) => `<option value="${m}"${m === value ? " selected" : ""}>${esc(formatMonth(m))}</option>`).join("")}</select></label>`;
+  const controls = `<div class="ov-tools">
+    <label class="select"><span class="sr">Period</span><select data-change="period">${PERIODS.map(([key, label]) => `<option value="${key}"${key === period ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+    ${period === "custom" ? `${pick("from", "From", from)}<span class="meta">to</span>${pick("to", "To", to)}` : ""}
+    <button type="button" class="chip" data-action="toggle-housing" aria-pressed="${noHousing}">Exclude housing</button></div>`;
+  if (!data.months.length) return `${controls}${empty("No spending recorded for this period", "Pick another period.")}`;
+
+  const value = (m) => (noHousing ? m.other : m.total);
+  const total = noHousing ? data.other : data.total;
+  const cats = data.categories.filter((c) => c.amount !== 0 && !(noHousing && c.housing));
+  const notes = [
+    ...data.months.filter((m) => m.limited).map((m) => `${formatMonth(m.month).split(" ")[0]} holds ${m.limited} records only`),
+    ...data.months.filter((m) => m.partial).map((m) => `${formatMonth(m.month).split(" ")[0]} is still in progress`),
+  ];
+  const coverage = setting(model, "Spending coverage", "Spending history coverage", "Spending notes");
+  const caveat = `<p class="hint">Recorded spending only, not every account for every month.${notes.length ? ` ${esc(notes.join(". "))}.` : ""}${coverage ? ` ${esc(coverage)}` : ""}</p>`;
+
+  if (data.months.length === 1) {
+    const m = data.months[0];
+    const spend = monthSpending(model, m.month);
+    const shown = noHousing ? { ...spend, categories: spend.categories.filter((c) => !c.housing), total: spend.excludingHousing, housing: 0 } : spend;
+    return `${controls}<p class="ov-title">${esc(formatMonth(m.month))}${m.partial ? " so far" : ""}</p>${spendingChart(shown, f, colorKey, 7)}${caveat}`;
+  }
+
+  const stat = (label, amount, sub = "") => `<div><dt>${label}</dt><dd class="num">${f.money(amount)}</dd>${sub ? `<span class="meta">${sub}</span>` : ""}</div>`;
+  const stats = `<dl class="ov-stats">
+    ${stat(noHousing ? "Recorded, without housing" : "Total recorded", total, plural(data.months.length, "month"))}
+    ${stat("Average a month", Math.round(total / data.months.length))}
+    ${noHousing ? "" : stat("Housing", data.housing)}
+    ${noHousing ? "" : stat("Everything else", data.other)}</dl>`;
+
+  // Bars: everything else at the base, housing stacked on top.
+  const step = 64, barW = 30, top = 22, base = 132, height = 156;
+  // Few months keep their bar width: the drawing is never narrower than six slots.
+  const width = Math.max(6, data.months.length) * step, pad = (width - data.months.length * step) / 2;
+  const peak = Math.max(1, ...data.months.map(value));
+  const scale = (cents) => (Math.max(0, cents) / peak) * (base - top);
+  const bars = data.months.map((m, i) => {
+    const x = pad + i * step + (step - barW) / 2, other = scale(m.other), housing = noHousing ? 0 : scale(m.housing);
+    const label = `<text class="ov-x" x="${x + barW / 2}" y="${height - 6}" text-anchor="middle">${esc(formatMonth(m.month).slice(0, 3))}${m.limited || m.partial ? "*" : ""}</text>`;
+    if (f.masked) return label;
+    return `<rect class="ov-other" x="${x}" y="${(base - other).toFixed(1)}" width="${barW}" height="${other.toFixed(1)}" rx="4"/>
+      ${housing > 0 ? `<rect class="ov-housing" x="${x}" y="${(base - other - housing - 1).toFixed(1)}" width="${barW}" height="${housing.toFixed(1)}" rx="4"/>` : ""}
+      <text class="ov-v" x="${x + barW / 2}" y="${(base - other - housing - 7).toFixed(1)}" text-anchor="middle">${shortMoney(value(m))}</text>${label}`;
+  }).join("");
+  const chart = `<figure class="ov-chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Recorded spending by month">
+      <line class="ov-base" x1="0" x2="${width}" y1="${base + 0.5}" y2="${base + 0.5}"/>${bars}</svg>
+    <figcaption>${noHousing ? "" : '<span><i class="sw ov-sw-housing"></i>Housing</span>'}<span><i class="sw ov-sw-other"></i>${noHousing ? "Spending without housing" : "Everything else"}</span>${notes.length ? '<span class="meta">* incomplete month</span>' : ""}</figcaption></figure>`;
+
+  // Each category: total, monthly average, share, and its shape over the period.
+  const spark = (c) => {
+    const max = Math.max(1, ...c.byMonth);
+    return `<svg class="ov-spark ${colorKey(c.category)}" viewBox="0 0 ${c.byMonth.length * 7} 20" aria-hidden="true" focusable="false">${f.masked ? "" : c.byMonth.map((amount, i) => { const h = Math.max(1, (Math.max(0, amount) / max) * 18); return `<rect x="${i * 7}" y="${(20 - h).toFixed(1)}" width="5" height="${h.toFixed(1)}" rx="1"/>`; }).join("")}</svg>`;
+  };
+  const shownCats = cats.slice(0, 8);
+  const table = `<table class="ov-cats"><thead><tr><th scope="col">Category</th><th scope="col">By month</th><th scope="col" class="r">Total</th><th scope="col" class="r">A month</th><th scope="col" class="r">Share</th></tr></thead><tbody>
+    ${shownCats.map((c) => `<tr><th scope="row"><i class="sw ${colorKey(c.category)}"></i>${esc(c.category)}</th><td>${spark(c)}</td><td class="r num">${f.money(c.amount)}</td><td class="r num">${f.money(Math.round(c.amount / data.months.length))}</td><td class="r num meta">${total > 0 && !f.masked ? share(c.amount, total) : ""}</td></tr>`).join("")}
+    </tbody></table>${cats.length > shownCats.length ? `<p class="hint">${cats.length - shownCats.length} smaller categories are in Spending.</p>` : ""}`;
+  return `${controls}${stats}${chart}${table}${caveat}`;
+}
+
 
 export function home(ctx) {
   const { model, today, f } = ctx;
@@ -125,15 +221,14 @@ export function home(ctx) {
     <p class="hint">The date on the left is your pay-by date, two days before the official due date.</p>`,
     { cls: "area-attention", aside: '<a class="more" href="#/credit">Credit & Bills</a>' });
 
-  const spending = panel(month ? `Where ${formatMonth(month).split(" ")[0]} went` : "Where your money goes",
-    spend ? spendingChart(spend, f, colorOf(model), 7) : empty("No spending recorded", "Your sheet has no Spending rows yet."),
-    { cls: "area-spending", aside: '<a class="more" href="#/spending">All spending</a>' });
+  const spending = panel("Spending overview", overview(ctx), { cls: "area-spending", aside: '<a class="more" href="#/spending">All spending</a>' });
 
   // At most three things to do: the next payment first, then what the data flags.
   const next = plan[0];
   const todo = [
     ...(next ? [{ tone: next.tone, title: next.title, action: next.why, page: "credit" }] : []),
-    ...tips.map((t) => ({ tone: t.tone, title: t.title, action: t.action, page: t.page })),
+    // Not the same advice twice: skip a tip about the card the payment step covers.
+    ...tips.filter((t) => !(next && t.account === next.account && /utilization/i.test(`${t.title} ${next.title} ${next.why}`))).map((t) => ({ tone: t.tone, title: t.title, action: t.action, page: t.page })),
   ].slice(0, 3);
   const todoPanel = panel("What to do next", todo.length
     ? `<ul class="insights todo">${todo.map((t) => `<li class="insight ${t.tone}"><a href="#/${esc(t.page || "credit")}"><strong>${esc(t.title)}</strong><p>${esc(t.action)}</p></a></li>`).join("")}</ul>`
@@ -235,7 +330,7 @@ export function accounts(ctx) {
       ${a.balance === null ? fact("Balance", "Not in your sheet yet, so it is left out of totals") : ""}
       ${/zolve/i.test(`${a.name} ${a.institution}`) && a.type === "credit" && zolveDates.length ? fact("Transactions", `${zolveDates.length} recorded through ${esc(formatDate(zolveDates[zolveDates.length - 1]))}`) : ""}
     </dl>
-    ${a.type !== "credit" && placed.byAccount.get(a)?.length ? `<h3>Offers and benefits</h3>${offerList(placed.byAccount.get(a), today, f)}` : ""}
+    ${a.type !== "credit" && placed.byAccount.get(a)?.length ? `<h3>Fees, offers and goals</h3>${offerList(placed.byAccount.get(a), today, f)}` : ""}
     ${a.type === "credit" ? '<p class="hint"><a href="#/credit">Pay-by date, rewards, offers and credit details</a></p>' : ""}
     ${/zolve/i.test(`${a.name} ${a.institution}`) && a.type === "credit" && zolveDates.length ? '<p class="hint"><a href="#/spending">See its transactions in Spending</a></p>' : ""}
   </details></li>`;
@@ -254,7 +349,7 @@ export function accounts(ctx) {
   };
 
   return `<div class="acct-grid">
-    <div class="stack">${group("Bank accounts", "bank", "mint", sums.cash, "Money in the bank")}${group("Investments", "investment", "sky", sums.investments, "Retirement and HSA, not spending cash")}</div>
+    <div class="stack">${group("Bank accounts", "bank", "mint", sums.cash, "Money in the bank")}${group("Investments", "investment", "sky", sums.investments, "Brokerage, retirement and savings plans, not spending cash")}</div>
     <div class="stack">${group("Credit cards", "credit", "coral", sums.debt, "Recorded balances owed, not the amount due")}
     ${placed.unplaced.length ? `<section class="panel"><header class="panel-head"><h2>Offers for accounts not listed yet</h2></header>${offerList(placed.unplaced.map((o) => ({ ...o, offer: `${o.account}: ${o.offer}` })), today, f)}<p class="hint">These accounts are in your Account Offers tab but not in your Accounts tab.</p></section>` : ""}
     ${sums.partial ? `<p class="callout butter"><strong>${plural(sums.missing.length, "balance")} not recorded</strong> Left out of every total. A missing balance is never shown as zero.</p>` : ""}</div>
@@ -347,19 +442,48 @@ function cardGuide(ctx) {
     <p class="hint">For purchases you already planned. ${first.length ? "Stores come from recorded card activity, not all of your spending. " : ""}“Up to” rates depend on the conditions shown, and how a store is coded is the issuer's call. Rates come from your Card Benefits tab.</p>`, { id: "card-guide" });
 }
 
-// The credit report block reads whatever the Settings tab holds. Nothing about
-// the report is written in code, and every figure hides with Hide amounts.
-const REPORT_ROW = /credit|bureau|experian|equifax|transunion|payment history|on.?time|late payment|utili[sz]ation|inquir|oldest|account age|reported/i;
+// The credit report block shows a fixed list of report metrics, read from the
+// Settings tab by name. Other Settings rows (statement dates, notes, issuer
+// figures) never appear here. Every figure hides with Hide amounts.
 const REPORT_HEAD = /^credit (score|report)( (source|model|date|bureau|provider|updated|as of|disclosure|disclosure link|link|url))?$/i;
 const DISCLOSURE_LINK = "https://help.openai.com/en/articles/20001222-finances-in-chatgpt#credit-score-disclosure";
+const BUREAU_WORD = /^(credit report|experian|equifax|transunion|bureau|bureau[- ]reported|reported|total reported|total)\s+/i;
+// [metric name pattern, how to show it, needs a bureau word in front]
+const REPORT_METRICS = [
+  [/^(on.?time )?payment history$|^on.?time payments?$/, "percent", false],
+  [/^late payments?$/, "count", false],
+  [/^(credit )?utili[sz]ation$/, "percent", false],
+  [/^(credit )?limits?$/, "money", true],
+  [/^balances?$/, "money", true],
+  [/^available credit$/, "money", true],
+  [/^oldest account( age)?$|^(oldest )?account age$|^age of oldest account$/, "age", false],
+  [/^((hard )?(credit )?inquiries|credit checks)$/, "count", false],
+  [/^(open|total) accounts$/, "count", false],
+];
+// "Amex reported limit": one account's figure as the bureau last had it.
+const ACCOUNT_REPORTED = /^(?!total\b|credit\b|experian\b|bureau\b|reported\b)(\S.*?) (?:bureau[- ])?reported (?:credit )?(limit|balance|utili[sz]ation|date|as of)\b/i;
 
-function reportValue(key, raw, f) {
+function reportKind(key) {
+  let name = key.toLowerCase().replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  let bureau = false;
+  for (let m = name.match(BUREAU_WORD); m; m = name.match(BUREAU_WORD)) { bureau = true; name = name.slice(m[0].length); }
+  name = name.replace(/^credit (?=utili|limit|inquir)/, (w) => w);
+  const hit = REPORT_METRICS.find(([pattern, , needs]) => pattern.test(name) && (!needs || bureau));
+  return hit ? hit[1] : null;
+}
+
+function reportValue(key, raw, kind, f) {
   const value = String(raw).trim();
   if (f.masked && /\d/.test(value)) return "Hidden";
-  const n = Number(value);
-  if (value === "" || !Number.isFinite(n)) return esc(value);
-  if (/utili[sz]ation|payment history|on.?time/i.test(key) && n <= 1) return `${+(n * 100).toFixed(2)}%`;
-  if (/limit|balance|available/i.test(key)) return f.money(Math.round(n * 100));
+  const n = Number(value.replace(/[%$,]/g, ""));
+  const numeric = value !== "" && Number.isFinite(n);
+  if (kind === "percent" && numeric) return `${(/%/.test(value) || n > 1 ? n : n * 100).toFixed(2)}%`;
+  if (kind === "money" && numeric) return f.money(Math.round(n * 100));
+  if (kind === "age") {
+    const parts = value.match(/(\d+)\s*y\w*\W*(?:(\d+)\s*m\w*)?/i);
+    const months = parts ? Number(parts[1]) * 12 + Number(parts[2] ?? 0) : numeric ? Math.round(/month/i.test(key) ? n : n * 12) : null;
+    if (months !== null) return `${Math.floor(months / 12)} years, ${months % 12} months`;
+  }
   return esc(value);
 }
 
@@ -368,7 +492,9 @@ function creditReport(model, f) {
   const source = setting(model, "Credit score source", "Credit report source", "Credit score bureau", "Credit score provider");
   const scoreModel = setting(model, "Credit score model");
   const date = setting(model, "Credit score date", "Credit report date", "Credit score updated", "Credit score as of");
-  const rows = Object.entries(model.settings).filter(([key, value]) => REPORT_ROW.test(key) && !REPORT_HEAD.test(key.trim()) && String(value).trim());
+  const entries = Object.entries(model.settings).filter(([key, value]) => !REPORT_HEAD.test(key.trim()) && String(value).trim() && String(value).length <= 40);
+  const rows = entries.map(([key, value]) => [key, value, reportKind(key)]).filter((r) => r[2]);
+  const perAccount = entries.filter(([key]) => ACCOUNT_REPORTED.test(key.trim())).map(([key, value]) => [key, value, { limit: "money", balance: "money", utilization: "percent", utilisation: "percent" }[key.trim().match(ACCOUNT_REPORTED)[2].toLowerCase()] ?? "text"]);
   if (!/^\d{3}$/.test(score)) {
     return empty("Credit score not available", `${score ? `Your sheet says: ${score}. ` : ""}A score appears only when a verified one is in your sheet. It is never estimated.`);
   }
@@ -379,7 +505,10 @@ function creditReport(model, f) {
     <strong class="figure-md num">${f.masked ? "•••" : esc(score)}</strong>
     <p class="hint">${esc([source, date ? `report of ${/^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? formatDate(date.trim(), { year: true }) : date}` : ""].filter(Boolean).join(" · ") || "Source and report date are not recorded.")}</p>
     ${rows.length ? `<h3 class="guide-label">From your credit report</h3>
-    <dl class="facts report">${rows.map(([key, value]) => `<div><dt>${esc(key)}</dt><dd class="num">${reportValue(key, value, f)}</dd></div>`).join("")}</dl>` : ""}
+    <dl class="facts report">${rows.map(([key, value, kind]) => `<div><dt>${esc(key)}</dt><dd class="num">${reportValue(key, value, kind, f)}</dd></div>`).join("")}</dl>` : ""}
+    ${perAccount.length ? `<h3 class="guide-label">Single accounts, as last reported</h3>
+    <dl class="facts report">${perAccount.map(([key, value, kind]) => `<div><dt>${esc(key)}</dt><dd class="num">${reportValue(key, value, kind, f)}</dd></div>`).join("")}</dl>
+    <p class="hint">Reported on the report date. The card's current balance is under My credit cards.</p>` : ""}
     ${disclosure ? `<p class="hint">${esc(disclosure)}${link ? ` <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Learn more</a>` : ""}</p>` : ""}`;
 }
 
@@ -408,14 +537,14 @@ export function credit(ctx) {
 
   // B. One card, one place: balance and pay-by date in view, the rest on tap.
   const fact = (label, value, missing = false) => `<div><dt>${label}</dt><dd class="num ${missing ? "warn-text" : ""}">${value}</dd></div>`;
-  const perkLine = ({ rule, state }) => `<li class="${state}"><strong class="rate">${esc(formatRate(rule))}</strong><span>${esc(rule.category || "Purchases")}${state === "upcoming" ? ` <span class="meta">from ${esc(formatDate(rule.start))}</span>` : ""}${state === "expired" ? ' <span class="meta">ended</span>' : ""}${rule.end && state === "active" ? ` <span class="meta">until ${esc(formatDate(rule.end))}</span>` : ""}${!rule.end && rule.endText ? ` <span class="meta">${esc(rule.endText)}</span>` : ""}${rule.cap && !f.masked ? ` <span class="meta">cap ${esc(rule.cap)}</span>` : ""}${needsActivation(rule) && state !== "expired" ? ' <span class="meta">activation required</span>' : ""}</span>${isConfirmed(rule) ? "" : '<span class="tag check">Unconfirmed</span>'}</li>`;
+  const perkLine = ({ rule, state }) => `<li class="${state}"><strong class="rate">${isMultiplier(rule) ? "Match" : esc(formatRate(rule))}</strong><span>${esc(rule.category || "Purchases")}${state === "upcoming" ? ` <span class="meta">from ${esc(formatDate(rule.start))}</span>` : ""}${state === "expired" ? ' <span class="meta">ended</span>' : ""}${rule.end && state === "active" ? ` <span class="meta">until ${esc(formatDate(rule.end))}</span>` : ""}${!rule.end && rule.endText ? ` <span class="meta">${esc(rule.endText)}</span>` : ""}${rule.cap && !f.masked ? ` <span class="meta">cap ${esc(rule.cap)}</span>` : ""}${needsActivation(rule) && state !== "expired" ? ' <span class="meta">activation required</span>' : ""}</span>${isConfirmed(rule) ? "" : '<span class="tag check">Unconfirmed</span>'}</li>`;
   const placed = assignOffers(model);
   const cardPanels = cardList.map((c, i) => {
     const d = c.deadline;
     const rules = cardBenefits(model, today, c);
-    const top = rules.find((b) => b.state === "active" && b.rule.rate !== null);
+    const top = rules.find((b) => b.state === "active" && b.rule.rate !== null && !isMultiplier(b.rule));
     const need = c.utilization === null ? null : payToReach(c.balance, c.limit, HIGH_UTILIZATION);
-    const tips = allTips.filter((t) => t.account === c.name).slice(0, 2);
+    const tips = allTips.filter((t) => t.account === c.name && !/utilization/i.test(t.title)).slice(0, 2);
     const tone = d ? STATE_TONE[d.state] : "";
     return `<article class="ccard">
       <div class="ccard-face ${CARD_TONES[i % CARD_TONES.length]}">

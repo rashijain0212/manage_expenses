@@ -32,7 +32,7 @@ const state = {
   mode: "out", session: null, sheetId: "", model: null, checkedAt: null, page: "home",
   masked: store.get(KEY_MASK) === "1", busy: false, expired: false,
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
-  ui: { month: null, cardQuery: "", cardAmount: "" }, importRows: null,
+  ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: false }, importRows: null,
 };
 let timer = null, expiryTimer = null, lastError = null;
 
@@ -275,6 +275,7 @@ function route() {
 const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
+  "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; render(); },
   // Fallback for installed apps where the Google window cannot report back.
   "signin-redirect": () => signInWithRedirect({ lookup: !state.sheetId }),
   sample: startSample,
@@ -305,7 +306,8 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("change", (event) => {
-  if (event.target.dataset.change === "month") { state.ui.month = event.target.value; render(); }
+  const key = event.target.dataset.change;
+  if (["month", "period", "from", "to"].includes(key)) { state.ui[key] = event.target.value; render(); }
 });
 
 document.addEventListener("input", (event) => {

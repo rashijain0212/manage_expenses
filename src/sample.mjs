@@ -79,6 +79,8 @@ export function sampleValues(today) {
       ["Rainy Day Savings", "Savings interest", "4% a year, paid monthly", "", "", "", "Active", "Rate terms not yet verified", "", snapshot],
       ["Rainy Day Savings", "Monthly savings habit", "", "Move $300 or more each month", "", "", "Personal goal", "", "", snapshot],
       ["Maple Rewards Visa", "Welcome bonus", "$200 statement credit", "Spend $500 on purchases", addDays(today, 40), "$180 of $500", "In progress", "Progress counts verified purchases only", "", snapshot],
+      ["Harbor Checking", "Monthly maintenance fee", "$8/month", "One posted deposit or transfer each month", "", "", "Not met this month", "Published account terms", "", snapshot],
+      ["Harbor Checking", "Expected incoming transfer", "$250", "", "", "", "Expected", "", "", snapshot],
       ["Harbor Checking", "New account bonus", "$300", "Qualifying deposits, exact terms to confirm", "", "", "Unconfirmed", "", "", snapshot],
     ],
     benefits: [

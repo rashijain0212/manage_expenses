@@ -48,6 +48,14 @@ export const isConfirmed = (rule) => !/unverif|unconfirm|not (yet )?(verified|co
 
 const WALLET = /\b(apple pay|google pay|samsung pay|paypal|mobile wallet)\b/i;
 
+// A "Cashback Match" style rule multiplies what a card already earned. It is
+// not a rate of its own, so it is never ranked or added to another rate.
+export const isMultiplier = (rule) => /cash ?back match|\bmatch(es|ed|ing)?\b.*cash ?back|\bmultiplier\b/i.test(`${rule.category} ${rule.unit ?? ""}`);
+
+// A rule that names only a way to pay ("Apple Pay purchases") applies at any
+// store that takes it, so it is treated as an everyday rate with a condition.
+const walletOnly = (rule) => WALLET.test(rule.category) && !rule.category.replace(new RegExp(WALLET.source, "gi"), " ").replace(/\b(eligible|standard|all|other|purchases?|payments?|with|using|via|paid|through|made|when|you|pay|everywhere|else|daily cash)\b/gi, " ").replace(/[^a-z]/gi, "");
+
 // The conditions that come with a rule, most important first.
 export function ruleConditions(rule, { masked = false } = {}) {
   const out = [];
@@ -95,7 +103,9 @@ function match(rule, query, category = "") {
 
 // Ranked options for one purchase. `amount` is optional, in cents.
 export function recommend(model, today, query, amount = null, { masked = false, category = "" } = {}) {
-  const rules = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active");
+  const active = (model.benefits ?? []).filter((r) => r.rate !== null && ruleState(r, today) === "active");
+  const rules = active.filter((r) => !isMultiplier(r));
+  const multiplied = new Set(active.filter(isMultiplier).map((r) => r.card));
   const accounts = buildCards(model, today);
   const money = (cents) => formatCents(cents, { masked });
   const byCard = new Map();
@@ -103,9 +113,10 @@ export function recommend(model, today, query, amount = null, { masked = false, 
 
   const options = [];
   for (const [card, list] of byCard) {
-    const kinds = new Map(list.map((r) => [r, GENERAL.test(scope(r).covered) ? null : match(r, query, category)]));
+    const everyday = (r) => GENERAL.test(scope(r).covered) || walletOnly(r);
+    const kinds = new Map(list.map((r) => [r, everyday(r) ? null : match(r, query, category)]));
     const specific = list.filter((r) => kinds.get(r));
-    const general = list.filter((r) => GENERAL.test(scope(r).covered));
+    const general = list.filter(everyday);
     const pool = specific.length ? specific : general;
     if (!pool.length) continue;
     const rule = [...pool].sort((a, b) => b.rate - a.rate)[0];
@@ -122,7 +133,8 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     // A store matched only through its usual category may not code that way.
     const viaCategory = kinds.get(rule)?.kind === "category";
     if (viaCategory) conditions.unshift(`Only if the issuer counts this purchase as ${kinds.get(rule).label.toLowerCase()}`);
-    const conditional = viaCategory || needsActivation(rule) || Boolean(rule.cap) || !isConfirmed(rule);
+    if (multiplied.has(card)) conditions.push("A cashback match on this card applies afterwards to what it earned; it is not added to this rate");
+    const conditional = viaCategory || needsActivation(rule) || Boolean(rule.cap) || !isConfirmed(rule) || WALLET.test(`${rule.category} ${rule.notes}`);
     const points = isPoints(rule);
     const reward = amount === null ? null : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : money(Math.round((amount * rule.rate) / 100));
     options.push({ card, rule, specific: specific.length > 0, viaCategory, conditional, points, rate: rule.rate, rateText: formatRate(rule), reward, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes });
@@ -147,15 +159,22 @@ export function cardBenefits(model, today, account) {
 
 // Short reminders, only from dates and notes that are in the sheet.
 export function reminders(model, today) {
-  const out = [];
+  // Several rules of one card that end, start or need activation together
+  // make one reminder, not one each.
+  const groups = new Map();
+  const add = (key, rule, make) => { const g = groups.get(key) ?? { rules: [], make }; g.rules.push(rule); groups.set(key, g); };
   for (const rule of model.benefits ?? []) {
     const state = ruleState(rule, today);
-    const name = `${rule.card}: ${rule.category}`;
-    if (state === "active" && rule.end && daysBetween(today, rule.end) <= SOON_DAYS) out.push({ tone: "warn", title: `${name} ends ${formatDate(rule.end)}`, text: `${formatRate(rule)} until then.` });
-    if (state === "upcoming" && daysBetween(today, rule.start) <= SOON_DAYS) out.push({ tone: "", title: `${name} starts ${formatDate(rule.start)}`, text: needsActivation(rule) ? "Activation is required before it counts." : `${formatRate(rule)} from that date.` });
-    else if (state === "active" && needsActivation(rule)) out.push({ tone: "", title: `${name} needs activation`, text: "Check in the issuer's app that this is switched on." });
+    if (state === "active" && rule.end && daysBetween(today, rule.end) <= SOON_DAYS) {
+      add(`end|${rule.card}|${rule.end}`, rule, (rs) => ({ tone: "warn", title: rs.length > 1 ? `${rule.card}: ${rs.length} reward rates end ${formatDate(rule.end)}` : `${rule.card}: ${rule.category} ends ${formatDate(rule.end)}`, text: rs.length > 1 ? rs.map((r) => `${formatRate(r)} ${r.category}`).join(" · ") : `${formatRate(rule)} until then.` }));
+    }
+    if (state === "upcoming" && daysBetween(today, rule.start) <= SOON_DAYS) {
+      add(`start|${rule.card}|${rule.start}`, rule, (rs) => ({ tone: "", title: rs.length > 1 ? `${rule.card}: ${rs.length} reward rates start ${formatDate(rule.start)}` : `${rule.card}: ${rule.category} starts ${formatDate(rule.start)}`, text: rs.some(needsActivation) ? "Activation is required before it counts." : rs.map((r) => `${formatRate(r)} ${r.category}`).join(" · ") }));
+    } else if (state === "active" && needsActivation(rule)) {
+      add(`activate|${rule.card}`, rule, (rs) => ({ tone: "", title: rs.length > 1 ? `${rule.card}: ${rs.length} rewards need activation` : `${rule.card}: ${rule.category} needs activation`, text: "Check in the issuer's app that this is switched on." }));
+    }
   }
-  return out;
+  return [...groups.values()].map((g) => g.make(g.rules));
 }
 
 // A few everyday picks for Home: only purchase types where some card has a
@@ -179,12 +198,42 @@ export function todayPicks(model, today, limit = 4) {
 const squash = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 const first = (s) => String(s ?? "").trim().toLowerCase().split(/\s+/)[0] || "";
 
+// What kind of record this is. The Account Offers tab holds welcome offers,
+// fee rules, the user's own goals and money that is merely expected, and they
+// must not be mixed up.
+//   goal      a voluntary target, never an obligation
+//   fee       a maintenance fee and how to avoid it
+//   expected  money on its way; not an offer and not completed
+//   completed the reward was earned or used
+//   ended     expired or closed without that
+//   open      still available
 export function offerState(offer, today) {
   const words = `${offer.status} ${offer.offer} ${offer.requirement}`;
   if (/\b(goal|habit|voluntary)\b/i.test(words)) return "goal";
-  if (/used|complete|done|earned|received|redeemed|applied|expired|ended|closed/i.test(offer.status)) return "closed";
-  if (offer.deadline && offer.deadline < today) return "closed";
+  if (/\bfees?\b|maintenance|waiver|\bwaive/i.test(`${offer.offer} ${offer.reward}`)) return "fee";
+  if (/expect|incoming|awaiting|in transit|on its way|pending (deposit|funds|transfer|payout)/i.test(`${offer.offer} ${offer.status}`)) return "expected";
+  if (/used|complete|done|earned|received|redeemed|applied/i.test(offer.status)) return "completed";
+  if (/expired|ended|closed|cancel/i.test(offer.status) || (offer.deadline && offer.deadline < today)) return "ended";
   return "open";
+}
+
+// Whether a fee's waiver looks met, from the sheet's own Status and Progress
+// only. Anything unclear is "check", never a guess.
+export function feeStatus(offer) {
+  const s = `${offer.status} ${offer.progress}`;
+  if (/not (yet )?(met|waived|qualif)|unmet|charged|at risk|missed|missing|action needed|fee (was )?posted/i.test(s)) return "unmet";
+  if (/\bmet\b|waived|qualif(ies|ied|ying)|no fee|\$0\b|avoided|satisfied/i.test(s)) return "met";
+  return "check";
+}
+
+// "$10/month" is $120 a year; "$5 per quarter" is $20. Null when not stated.
+export function feeYearly(offer) {
+  const m = `${offer.reward} ${offer.offer}`.match(/\$\s*([\d,.]+)\s*(?:\/|per|a|each)?\s*(month|mo\b|quarter|qtr|year|yr|annual)/i);
+  if (!m) return null;
+  const amount = Number(m[1].replace(/,/g, ""));
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const times = /^mo/i.test(m[2]) ? 12 : /^q/i.test(m[2]) ? 4 : 1;
+  return Math.round(amount * 100) * times;
 }
 
 export const offerConfirmed = (offer) => !/unconfirm|unverif|tentative|report|assum|to be|needs|pending/i.test(`${offer.status} ${offer.notes}`);
@@ -219,6 +268,10 @@ export function assignOffers(model) {
 
 // Up to three benefits that need a decision or a step. Goals are never here.
 export function benefitActions(model, today, limit = 3) {
+  const money = (cents) => formatCents(cents, {});
+  // A fee that is not being avoided comes first: it costs money every month.
+  const fees = (model.offers ?? []).filter((o) => offerState(o, today) === "fee" && feeStatus(o) === "unmet" && feeYearly(o))
+    .map((o) => ({ tone: "warn", title: `${o.account}: avoid the maintenance fee`, text: `${o.requirement || "Check the waiver rules"} · up to ${money(feeYearly(o))} a year otherwise`, page: "accounts" }));
   const open = (model.offers ?? []).filter((o) => offerState(o, today) === "open" && (o.requirement || o.deadline))
     .sort((a, b) => (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999"))
     .map((o) => ({
@@ -228,7 +281,7 @@ export function benefitActions(model, today, limit = 3) {
       page: "accounts",
     }));
   const dated = reminders(model, today).map((r) => ({ ...r, page: "credit" }));
-  return [...open, ...dated].slice(0, limit);
+  return [...fees, ...open, ...dated].slice(0, limit);
 }
 
 // ---- Usual stores -----------------------------------------------------------
@@ -236,26 +289,47 @@ export function benefitActions(model, today, limit = 3) {
 // the category they usually fall under. Optional favourites come from a
 // "Favorite stores" row in Settings. Nothing here is a list written in code.
 
+// Statement text to the name people use. General spellings only; whose
+// stores they are comes from the sheet.
+const ALIASES = [
+  [/^uber\s*\*?\s*eats/i, "Uber Eats"], [/^uber\b/i, "Uber"], [/^lyft\b/i, "Lyft"],
+  [/whole\s*f(oo)?ds|wholefds/i, "Whole Foods"], [/anthropic|claude/i, "Claude"],
+  [/^amzn|^amazon/i, "Amazon"], [/^wal-?mart|^wm supercenter/i, "Walmart"],
+  [/^apple(\.com)?\b/i, "Apple"], [/^trader joe/i, "Trader Joe's"], [/^h-?e-?b\b/i, "H-E-B"],
+  [/^super(\.com)?\b/i, "Super.com"], [/^costco/i, "Costco"], [/^target\b/i, "Target"],
+];
 const tidy = (raw) => normalizeMerchant(raw).replace(/\.(com|net|org|ai|io)\b.*$/i, "").replace(/[^A-Za-z&' -]/g, " ").split(/\s+/).filter((w) => w.length > 1).slice(0, 2);
 const title = (word) => (/^([A-Z]-)+[A-Z]$/.test(word) ? word : word[0].toUpperCase() + word.slice(1).toLowerCase());
+const flat = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+
+export function storeName(raw, favourites = []) {
+  const clean = normalizeMerchant(raw);
+  const alias = ALIASES.find(([pattern]) => pattern.test(clean));
+  const name = alias ? alias[1] : tidy(raw).map(title).join(" ");
+  // A favourite spelled a little differently in the sheet wins.
+  const fav = favourites.find((f) => flat(f) === flat(name) || (flat(name).length >= 4 && flat(f).startsWith(flat(name)) && flat(f).length - flat(name).length <= 4));
+  return fav ?? name;
+}
 
 export function usualStores(model, limit = 20) {
+  const favourites = String(model.settings ? Object.entries(model.settings).find(([k]) => /^favou?rite (stores|merchants)/i.test(k))?.[1] ?? "" : "")
+    .split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
   const groups = new Map();
   for (const row of model.zolve ?? []) {
     if (row.type !== "purchase" || !row.merchant) continue;
-    const words = tidy(row.merchant);
-    if (!words.length) continue;
-    const key = words.join(" ").toLowerCase();
-    const g = groups.get(key) ?? { name: words.map(title).join(" "), count: 0, categories: new Map() };
+    const name = storeName(row.merchant, favourites);
+    if (!name) continue;
+    const g = groups.get(name.toLowerCase()) ?? { name, count: 0, categories: new Map() };
     g.count += 1;
     if (row.category) g.categories.set(row.category, (g.categories.get(row.category) ?? 0) + 1);
-    groups.set(key, g);
+    groups.set(name.toLowerCase(), g);
   }
   const top = (g) => [...g.categories].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
   const ranked = [...groups.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).map((g) => ({ name: g.name, count: g.count, category: top(g) }));
-  const favourites = String(model.settings ? Object.entries(model.settings).find(([k]) => /^favou?rite (stores|merchants)/i.test(k))?.[1] ?? "" : "")
-    .split(/[,;\n]/).map((s) => s.trim()).filter(Boolean)
-    .filter((name) => !ranked.some((r) => r.name.toLowerCase() === name.toLowerCase()))
-    .map((name) => ({ name, count: 0, category: ranked.find((r) => r.name.toLowerCase().startsWith(name.toLowerCase().split(" ")[0]))?.category ?? "" }));
-  return [...ranked.slice(0, limit), ...favourites].slice(0, limit + favourites.length);
+  // Favourites lead, busiest first; then other stores from recorded activity.
+  const favs = favourites.filter((f, i) => favourites.findIndex((x) => x.toLowerCase() === f.toLowerCase()) === i)
+    .map((f) => ranked.find((r) => r.name.toLowerCase() === f.toLowerCase()) ?? { name: f, count: 0, category: "" })
+    .map((s, i) => ({ ...s, favourite: true, order: i })).sort((a, b) => b.count - a.count || a.order - b.order);
+  const others = ranked.filter((r) => !favs.some((f) => f.name.toLowerCase() === r.name.toLowerCase())).slice(0, limit);
+  return [...favs, ...others];
 }

@@ -145,9 +145,9 @@ test("offers sit with their account, goals never nag, progress is never guessed"
 
   const [interest, goal, bonus, used] = m.offers;
   assert.equal(offerState(goal, TODAY), "goal");
-  assert.equal(offerState(used, TODAY), "closed");
+  assert.equal(offerState(used, TODAY), "completed");
   assert.equal(offerState(bonus, TODAY), "open");
-  assert.equal(offerState(bonus, "2026-12-21"), "closed", "past its deadline");
+  assert.equal(offerState(bonus, "2026-12-21"), "ended", "past its deadline");
   assert.equal(offerProgress(bonus), 0.24);
   assert.equal(offerProgress(interest), null, "no progress recorded means no bar");
 
@@ -189,7 +189,7 @@ test("card guide: standard rates are confirmed, stores are conditional, Apple Pa
   const m = model({ benefits: rows, zolve, settings: [["Key", "Value"], ["Favorite stores", "Corner Shop, Mega Mart"]] });
 
   const stores = usualStores(m);
-  assert.deepEqual(stores.map((s) => [s.name, s.count]), [["Mega Mart", 2], ["Ride App", 1], ["Corner Shop", 0]], "ranked by purchases, names tidied, favourites added once");
+  assert.deepEqual(stores.map((s) => [s.name, s.count]), [["Mega Mart", 2], ["Corner Shop", 0], ["Ride App", 1]], "favourites lead, then other stores by purchases");
   assert.equal(stores[0].category, "Groceries");
 
   // A store is never assumed to earn the category rate: it is conditional.
@@ -202,14 +202,16 @@ test("card guide: standard rates are confirmed, stores are conditional, Apple Pa
   assert.equal(recommend(m, TODAY, "Mega Mart").options.find((o) => o.card === "Blue Card").rate, 1, "no known category, no category rate");
 
   // An Apple Pay rule is a way to pay. It does not make Apple a bonus store.
-  assert.equal(recommend(m, TODAY, "Apple").options.find((o) => o.card === "Red Card").rate, 1.5);
+  const apple = recommend(m, TODAY, "Apple");
+  assert.equal(apple.matched, false, "no rule names the Apple store");
+  assert.match(apple.options.find((o) => o.card === "Red Card").conditions.join(" "), /Only when paying with Apple Pay/, "the pay-method rate is offered only with its condition");
   assert.match(ruleConditions(m.benefits.find((r) => /Apple Pay/.test(r.category))).join(" "), /Only when paying with Apple Pay/);
 });
 
 test("credit report rows come from Settings and hide in privacy mode", async () => {
   const views = await import("../src/ui/views.mjs");
   const { formatters } = await import("../src/ui/html.mjs");
-  const settings = [["Key", "Value"], ["Credit score", 702], ["Credit score model", "Test Score 9"], ["Credit score source", "Test Bureau"], ["Reported utilization", 0.0412], ["Total reported credit limit", 9000], ["Credit inquiries", 3]];
+  const settings = [["Key", "Value"], ["Credit score", 702], ["Credit score model", "Test Score 9"], ["Credit score source", "Test Bureau"], ["Reported utilization", 0.0412], ["Total reported credit limit", 9000], ["Credit inquiries", 3], ["Zolve statement closing date", "2026-12-19"], ["Zolve available credit", 14000], ["Reconciliation note", "prior statement reported paid"], ["Oldest account age", "4 yr 10 mo"], ["Payment history", 1], ["Amex reported limit", 26000]];
   const m = model({ settings });
   const ctx = (masked) => ({ model: m, today: TODAY, f: formatters(masked), ui: { month: null }, mode: "live", checkedAt: 0, standalone: false });
   const open = views.credit(ctx(false));
@@ -217,7 +219,74 @@ test("credit report rows come from Settings and hide in privacy mode", async () 
   assert.match(open, /Reported utilization<\/dt><dd class="num">4\.12%/);
   assert.match(open, /\$9,000\.00/);
   assert.match(open, /From today's card balances/);
+  assert.match(open, /Payment history<\/dt><dd class="num">100\.00%/);
+  assert.match(open, /4 years, 10 months/);
+  assert.match(open, /Single accounts, as last reported[\s\S]*Amex reported limit<\/dt><dd class="num">\$26,000\.00/);
+  assert.doesNotMatch(open, /Zolve statement closing date|Zolve available credit|Reconciliation note/, "only report metrics are listed");
   assert.match(open, /Test Score 9 from Test Bureau/);
   const hidden = views.credit(ctx(true));
   assert.doesNotMatch(hidden, /702|4\.12|9,000/);
+});
+
+test("fees, expected money and finished offers are told apart", async () => {
+  const { benefitActions, feeStatus, feeYearly, offerState } = await import("../src/benefits.mjs");
+  const o = (offer, reward, status, progress = "") => ({ account: "Checking", offer, reward, requirement: "One posted transaction a month", deadline: null, deadlineText: "", progress, status, notes: "" });
+  const fee = o("Monthly maintenance fee", "$10/month", "Not met, fee charged Dec 1");
+  assert.equal(offerState(fee, TODAY), "fee");
+  assert.equal(feeStatus(fee), "unmet");
+  assert.equal(feeYearly(fee), 12000);
+  assert.equal(feeYearly(o("Quarterly fee", "$5/quarter if applicable", "")), 2000);
+  assert.equal(feeYearly(o("Maintenance fee", "$0 monthly maintenance", "No fee")), null);
+  assert.equal(feeStatus(o("Maintenance fee", "$15/month", "Waiver met by balance")), "met");
+  assert.equal(feeStatus(o("Maintenance fee", "$15/month", "Active")), "check", "unclear is never guessed");
+  assert.equal(offerState(o("Expected incoming funds", "$1,000", "Expected, not yet received"), TODAY), "expected", "money on its way is not a completed offer");
+  assert.equal(offerState(o("Welcome bonus", "$400", "Bonus received"), TODAY), "completed");
+  const first = benefitActions({ ...model(), offers: [fee] }, TODAY)[0];
+  assert.match(first.title, /avoid the maintenance fee/);
+  assert.match(first.text, /\$120\.00 a year/);
+});
+
+test("card guide: wallet rates, cashback match and store names", async () => {
+  const { recommend, reminders, storeName, usualStores } = await import("../src/benefits.mjs");
+  const rows = [
+    ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status"],
+    ["Red Card", "Ride App and partner merchants with Apple Pay", 6, "%", "", "2026-12-30", "$1,000 extra in year one", "", "Confirmed by cardholder"],
+    ["Red Card", "Apple Pay purchases", 4, "%", "", "2026-12-30", "$1,000 extra in year one", "", "Confirmed by cardholder"],
+    ["Red Card", "Other purchases", 2, "%", "", "2026-12-30", "", "", "Confirmed by cardholder"],
+    ["Blue Card", "Other purchases", 1, "%", "", "", "", "", "Active"],
+    ["Blue Card", "First-year Cashback Match", 2, "x", "", "", "", "", "Confirmed"],
+  ];
+  const m = model({ benefits: rows });
+  const ride = recommend(m, TODAY, "Ride App");
+  assert.equal(ride.options.filter((o) => o.card === "Red Card").length, 1, "one line per card");
+  assert.equal(ride.best.rate, 6);
+  assert.match(ride.best.conditions.join(" "), /Only when paying with Apple Pay/);
+  const any = recommend(m, TODAY, "Corner Shop").options;
+  assert.equal(any.find((o) => o.card === "Red Card").rate, 4, "a pay-method rate applies anywhere, with its condition");
+  assert.equal(any.find((o) => o.card === "Red Card").conditional, true);
+  const blue = any.find((o) => o.card === "Blue Card");
+  assert.equal(blue.rate, 1, "a cashback match is not a rate and is never added");
+  assert.match(blue.conditions.join(" "), /cashback match/);
+  assert.equal(reminders(m, TODAY).filter((r) => /Red Card/.test(r.title)).length, 1, "three rates ending together make one reminder");
+
+  assert.equal(storeName("UBER *TRIP HELP.UBER.COM"), "Uber");
+  assert.equal(storeName("UBER *EATS PENDING"), "Uber Eats");
+  assert.equal(storeName("WHOLEFDS MKT #10234"), "Whole Foods");
+  assert.equal(storeName("ANTHROPIC CLAUDE"), "Claude");
+  assert.equal(storeName("SUPER", ["Super.com"]), "Super.com");
+});
+
+test("spending over a period: months, averages and incomplete months", async () => {
+  const { periodMonths, periodSpending } = await import("../src/calc.mjs");
+  const m = model();
+  assert.deepEqual(periodMonths(m, TODAY, "month"), [TODAY.slice(0, 7)]);
+  const three = periodMonths(m, TODAY, "3");
+  assert.ok(three.length >= 2 && three.every((x) => x <= TODAY.slice(0, 7)));
+  assert.deepEqual(periodMonths(m, TODAY, "custom", three[0], three[0]), [three[0]]);
+  const data = periodSpending(m, three, TODAY);
+  assert.equal(data.total, data.months.reduce((sum, x) => sum + x.total, 0));
+  assert.equal(data.total, data.housing + data.other);
+  assert.equal(data.categories.reduce((sum, c) => sum + c.amount, 0), data.total);
+  assert.equal(data.months.at(-1).partial, true, "the month in progress is marked");
+  for (const c of data.categories) assert.equal(c.byMonth.reduce((a, b) => a + b, 0), c.amount);
 });

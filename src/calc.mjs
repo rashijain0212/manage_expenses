@@ -250,3 +250,42 @@ export function freshness(model, today) {
   const lagging = model.accounts.filter((a) => a.type !== "other" && (!a.snapshot || (newest && daysBetween(a.snapshot, newest) >= 3)));
   return { snapshot, age, level, label: raw, lagging, source: setting(model, "Source", "Data source") };
 }
+
+// ---- Spending over a period -------------------------------------------------
+
+// The months a period covers, oldest first. Calendar months counted back from
+// today's month; only months that have rows are returned.
+export function periodMonths(model, today, period, from = null, to = null) {
+  const all = months(model).slice().reverse();
+  if (!all.length) return [];
+  const current = today.slice(0, 7);
+  if (period === "custom") {
+    const lo = from && to && from > to ? to : from, hi = from && to && from > to ? from : to;
+    return all.filter((m) => (!lo || m >= lo) && (!hi || m <= hi));
+  }
+  if (period === "year") return all.filter((m) => m.startsWith(current.slice(0, 4)));
+  const count = period === "3" ? 3 : period === "6" ? 6 : 1;
+  if (count === 1) return [all.includes(current) ? current : all[all.length - 1]];
+  const wanted = [current];
+  while (wanted.length < count) wanted.push(previousMonth(wanted[wanted.length - 1]));
+  return all.filter((m) => wanted.includes(m));
+}
+
+// Totals, monthly figures and category totals for a list of months. Each
+// month says whether it is still in progress or holds one institution only,
+// so an incomplete month is never read as a complete one.
+export function periodSpending(model, list, today) {
+  const per = [...list].sort().map((month) => {
+    const s = monthSpending(model, month);
+    return { month, total: s.total, housing: s.housing, other: s.excludingHousing, categories: s.categories, hasData: s.hasData, limited: limitedCoverage(model, month), partial: isPartialMonth(month, today) };
+  }).filter((m) => m.hasData);
+  const cats = new Map();
+  per.forEach((m, i) => m.categories.forEach((c) => {
+    const entry = cats.get(c.category) ?? { category: c.category, amount: 0, housing: c.housing, byMonth: per.map(() => 0) };
+    entry.amount += c.amount;
+    entry.byMonth[i] += c.amount;
+    cats.set(c.category, entry);
+  }));
+  const total = sumCents(per.map((m) => m.total)), housing = sumCents(per.map((m) => m.housing));
+  return { months: per, categories: [...cats.values()].sort((a, b) => b.amount - a.amount), total, housing, other: total - housing };
+}

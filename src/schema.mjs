@@ -202,6 +202,7 @@ export function decode(byKey) {
         progress: text(row.get("progress")),
         status: text(row.get("status")),
         notes: text(row.find(/note/)),
+        source: text(row.find(/^source/)),
       });
     }
   }
