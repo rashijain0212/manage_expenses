@@ -10,7 +10,7 @@ import { formatDate, todayISO } from "./src/dates.mjs";
 import { toCents } from "./src/money.mjs";
 import { freshness, utilizationAfter } from "./src/calc.mjs";
 import { setting } from "./src/schema.mjs";
-import { flagDuplicates, parseImport, summarize, toSheetRows } from "./src/importer.mjs";
+import { HOLDINGS_HEADER, flagDuplicates, holdingsToSheetRows, looksLikeHoldings, parseHoldings, parseImport, summarize, toSheetRows } from "./src/importer.mjs";
 import { esc, formatters, icon } from "./src/ui/html.mjs";
 import * as views from "./src/ui/views.mjs";
 
@@ -32,7 +32,7 @@ const state = {
   mode: "out", session: null, sheetId: "", model: null, checkedAt: null, page: "home",
   masked: store.get(KEY_MASK) === "1", busy: false, expired: false,
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
-  ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: false }, importRows: null,
+  region: "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: false }, importRows: null,
 };
 let timer = null, expiryTimer = null, lastError = null;
 
@@ -175,8 +175,14 @@ function startSample() {
 
 // ---- Rendering -------------------------------------------------------------
 
+// The model for the country in view. India is a separate set of figures.
+function inView() {
+  return state.region === "india" && state.model?.india ? state.model.india : state.model;
+}
+
 function context() {
-  return { model: state.model, today: todayISO(), f: formatters(state.masked), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone };
+  const model = inView();
+  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone };
 }
 
 function navLinks(withLabels) {
@@ -221,7 +227,7 @@ function renderChrome() {
   $("freshness").textContent = freshnessLine();
   // Page controls sit beside the title. Only rewritten when they change, so
   // an open dropdown is not closed by a background refresh.
-  const tools = state.page === "spending" && state.model ? views.monthPicker(context()) : "";
+  const tools = (state.model?.india && state.page !== "settings" ? views.regionPicker(state.region) : "") + (state.page === "spending" && state.model ? views.monthPicker(context()) : "");
   if (tools !== lastTools) { $("page-tools").innerHTML = tools; lastTools = tools; }
   $("side-nav").innerHTML = navLinks(PAGES);
   $("tabbar").innerHTML = navLinks({ ...PAGES, credit: "Credit" });
@@ -276,6 +282,8 @@ const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; render(); },
+  // Months and periods differ per country, so those choices start over.
+  region: (el) => { state.region = el.dataset.value === "india" ? "india" : "us"; Object.assign(state.ui, { month: null, from: null, to: null }); render(); },
   // Fallback for installed apps where the Google window cannot report back.
   "signin-redirect": () => signInWithRedirect({ lookup: !state.sheetId }),
   sample: startSample,
@@ -286,12 +294,24 @@ const actions = {
   "choose-sheet": async (el) => { useSheet(el.dataset.id); state.busy = true; render(); await refresher.run(); schedule(); },
   "dismiss-hint": () => { store.set(KEY_HINT, "1"); renderChrome(); },
   "import-review": () => {
-    const parsed = parseImport($("import-text").value);
+    const input = $("import-text").value;
+    if (looksLikeHoldings(input)) {
+      state.importRows = { holdings: parseHoldings(input, { source: $("import-source").value.trim() || "Zerodha", asOf: todayISO() }), header: HOLDINGS_HEADER };
+      renderImport();
+      return;
+    }
+    const parsed = parseImport(input, { dayFirst: $("import-dayfirst").checked });
     const rows = flagDuplicates(parsed.rows, state.model?.zolve ?? []);
     state.importRows = { rows, errors: parsed.errors, summary: summarize(rows) };
     renderImport();
   },
   "import-copy": async () => {
+    if (state.importRows?.holdings) {
+      const status = $("import-copied");
+      try { await navigator.clipboard.writeText(holdingsToSheetRows(state.importRows.holdings)); status.textContent = `${state.importRows.holdings.rows.length} rows copied. Paste into the India Investments tab.`; }
+      catch { status.textContent = "Copy was blocked by the browser. Select the rows in the table and copy them by hand."; }
+      return;
+    }
     const picked = [...document.querySelectorAll("[data-import-row]")].filter((box) => box.checked).map((box) => state.importRows.rows[Number(box.dataset.importRow)]);
     const note = $("import-copied");
     if (!picked.length) { note.textContent = "No rows are ticked."; return; }

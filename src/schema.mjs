@@ -18,7 +18,14 @@ export const TABS = [
   { key: "zolve", name: "Zolve Activity", range: "'Zolve Activity'!A1:Z2000", required: ["date", "merchant", "amount usd"], optional: true },
   { key: "benefits", name: "Card Benefits", range: "'Card Benefits'!A1:Z500", required: ["card", "rate"], optional: true },
   { key: "offers", name: "Account Offers", range: "'Account Offers'!A1:Z500", required: ["account"], optional: true },
+  // India: the same columns with INR in place of USD. All optional.
+  { key: "inAccounts", name: "India Accounts", range: "'India Accounts'!A1:Z1000", required: ["account", "type", "balance usd"], optional: true, inr: true },
+  { key: "inSpending", name: "India Spending", range: "'India Spending'!A1:Z2000", required: ["month", "category", "net usd"], optional: true, inr: true },
+  { key: "inDeadlines", name: "India Deadlines", range: "'India Deadlines'!A1:Z500", required: ["account", "due date"], optional: true, inr: true },
+  { key: "inTransfers", name: "India Transfers", range: "'India Transfers'!A1:Z2000", required: ["date", "description", "amount usd"], optional: true, inr: true },
+  { key: "inHoldings", name: "India Investments", range: "'India Investments'!A1:Z1000", required: [], optional: true, inr: true },
 ];
+const tab = (key) => TABS.find((t) => t.key === key);
 
 const norm = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 const text = (v) => String(v ?? "").trim();
@@ -28,7 +35,8 @@ function table(tab, values, warnings) {
     if (tab.optional) return null;
     throw new SchemaError(`The "${tab.name}" tab is empty or missing its header row.`);
   }
-  const header = values[0].map(norm);
+  // An INR tab is read with the same column names as its USD twin.
+  const header = values[0].map(norm).map((h) => (tab.inr ? h.replace(/\b(inr|rs)\b|₹/g, "usd").replace(/\s+/g, " ").trim() : h));
   const missing = tab.required.filter((column) => !header.includes(column));
   if (missing.length) {
     throw new SchemaError(`The "${tab.name}" tab is missing the column${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}.`);
@@ -60,6 +68,7 @@ function table(tab, values, warnings) {
 
 export function accountType(raw) {
   const t = norm(raw);
+  if (/loan|mortgage|\bemi\b|overdraft/.test(t)) return "loan";
   if (/credit|card/.test(t)) return "credit";
   if (/invest|retire|ira|401|hsa|broker/.test(t)) return "investment";
   if (/bank|check|saving|cash/.test(t)) return "bank";
@@ -75,19 +84,37 @@ export function activityType(raw, cents) {
   return "other";
 }
 
-// `byKey` maps a TABS key to its raw values array (header row first).
-export function decode(byKey) {
-  const warnings = [];
-  const model = { accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings };
+// Account numbers are shown as their last four characters only, whatever the
+// sheet holds. Full numbers belong in a password manager, not in the sheet;
+// the "Vault item" column says which entry holds them.
+export function maskNumber(raw) {
+  const clean = text(raw).replace(/[^A-Za-z0-9]/g, "");
+  return clean ? `••••${clean.slice(-4)}` : "";
+}
 
-  let t = table(TABS[0], byKey.accounts, warnings);
-  for (const row of t.rows) {
+function directory(row, tabName, warnings) {
+  const number = row.find(/^(account|card|loan) (number|no\.?)|last ?(4|four)/);
+  if (text(number).replace(/[^A-Za-z0-9]/g, "").length > 4) warnings.push(`${tabName} row ${row.line}: a full account number is in the sheet. Keep only the last 4 there and the full number in your password manager.`);
+  return {
+    number: maskNumber(number),
+    routing: text(row.find(/routing|aba\b/)),
+    ifsc: text(row.find(/ifsc/)).toUpperCase(),
+    cardRef: maskNumber(row.find(/virtual card|card ref/)),
+    vault: text(row.find(/vault/)),
+  };
+}
+
+// Accounts, spending, deadlines and transfers for one country.
+function readCore(tabs, values, warnings) {
+  const out = { accounts: [], spending: [], deadlines: [], transfers: [] };
+  let t = table(tabs[0], values[0], warnings);
+  for (const row of t?.rows ?? []) {
     const name = text(row.get("account"));
     if (!name) continue;
     const type = accountType(row.get("type"));
-    if (type === "other") warnings.push(`Accounts row ${row.line}: type "${text(row.get("type"))}" is not Bank, Investment or Credit, so it is left out of totals.`);
+    if (type === "other") warnings.push(`${tabs[0].name} row ${row.line}: type "${text(row.get("type"))}" is not Bank, Investment, Credit or Loan, so it is left out of totals.`);
     const source = text(row.get("source"));
-    model.accounts.push({
+    out.accounts.push({
       name,
       institution: text(row.get("institution")) || name,
       type,
@@ -97,24 +124,25 @@ export function decode(byKey) {
       snapshot: t.date(row, "snapshot"),
       source,
       manual: /manual|statement|pasted/i.test(source),
+      ...directory(row, tabs[0].name, warnings),
     });
   }
 
-  t = table(TABS[1], byKey.spending, warnings);
-  for (const row of t.rows) {
+  t = table(tabs[1], values[1], warnings);
+  for (const row of t?.rows ?? []) {
     const month = parseMonth(row.get("month"));
     const category = text(row.get("category"));
     if (!month) { warnings.push(`Spending row ${row.line}: month is not readable, row skipped.`); continue; }
     const amount = t.money(row, "net usd");
     if (amount === null) { warnings.push(`Spending row ${row.line}: amount is missing, row skipped.`); continue; }
-    model.spending.push({ month, category: category || "Uncategorized", amount, source: text(row.get("source")) });
+    out.spending.push({ month, category: category || "Uncategorized", amount, source: text(row.get("source")) });
   }
 
-  t = table(TABS[2], byKey.deadlines, warnings);
-  for (const row of t.rows) {
+  t = table(tabs[2], values[2], warnings);
+  for (const row of t?.rows ?? []) {
     const account = text(row.get("account"));
     if (!account) continue;
-    model.deadlines.push({
+    out.deadlines.push({
       account,
       due: t.date(row, "due date"),
       statement: t.money(row, "statement usd"),
@@ -125,9 +153,9 @@ export function decode(byKey) {
     });
   }
 
-  t = table(TABS[3], byKey.transfers, warnings);
-  for (const row of t.rows) {
-    model.transfers.push({
+  t = table(tabs[3], values[3], warnings);
+  for (const row of t?.rows ?? []) {
+    out.transfers.push({
       date: t.date(row, "date"),
       description: text(row.get("description")),
       amount: t.money(row, "amount usd"),
@@ -135,7 +163,42 @@ export function decode(byKey) {
     });
   }
 
-  t = table(TABS[4], byKey.settings, warnings);
+  return out;
+}
+
+// Holdings from the India Investments tab. Columns are found by meaning, and
+// a security listed twice for one source is kept once.
+function readHoldings(values, warnings) {
+  const t = table(tab("inHoldings"), values, warnings);
+  const list = [], seen = new Set();
+  const amount = (row, pattern) => { const raw = row.find(pattern); return text(raw) === "" ? null : toCents(raw); };
+  for (const row of t?.rows ?? []) {
+    const name = text(row.find(/^(name|holding|symbol|security|scheme|fund|instrument|asset)/));
+    if (!name) continue;
+    const source = text(row.find(/^(source|platform|broker|institution|account|app)/)) || "India investments";
+    const isin = text(row.find(/isin/));
+    const key = `${source}|${isin || name}`.toLowerCase();
+    if (seen.has(key)) { warnings.push(`India Investments row ${row.line}: "${name}" is listed twice for ${source}; the second row is ignored.`); continue; }
+    seen.add(key);
+    const quantity = Number(text(row.find(/quantity|units|qty|grams/)).replace(/,/g, ""));
+    list.push({
+      source, name, isin, type: text(row.find(/^(type|asset class|kind)/)),
+      quantity: Number.isFinite(quantity) && text(row.find(/quantity|units|qty|grams/)) !== "" ? quantity : null,
+      invested: amount(row, /invested|cost/), value: amount(row, /current value|market value|^value/), gain: amount(row, /profit|p&l|gain|return(?!.*%)/),
+      asOf: parseDate(row.find(/synced|as of|updated|^date/)),
+    });
+  }
+  return list;
+}
+
+// `byKey` maps a TABS key to its raw values array (header row first).
+export function decode(byKey) {
+  const warnings = [];
+  const model = { accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "USD", holdings: [], india: null };
+
+  Object.assign(model, readCore([tab("accounts"), tab("spending"), tab("deadlines"), tab("transfers")], [byKey.accounts, byKey.spending, byKey.deadlines, byKey.transfers], warnings));
+
+  let t = table(TABS[4], byKey.settings, warnings);
   for (const row of t.rows) {
     const key = text(row.get("key"));
     if (key) model.settings[key] = text(row.get("value"));
@@ -205,6 +268,24 @@ export function decode(byKey) {
         source: text(row.find(/^source/)),
       });
     }
+  }
+
+  // India is a second, separate set of figures in rupees. A problem in an
+  // India tab is reported and that tab skipped; it never stops the US data.
+  if ([byKey.inAccounts, byKey.inSpending, byKey.inDeadlines, byKey.inTransfers, byKey.inHoldings].some((v) => Array.isArray(v) && v.length)) {
+    const safe = (key) => { try { table(tab(key), byKey[key] ?? [], []); return byKey[key]; } catch (error) { warnings.push(`${error.message} That tab is skipped.`); return []; } };
+    const core = readCore(["inAccounts", "inSpending", "inDeadlines", "inTransfers"].map(tab), ["inAccounts", "inSpending", "inDeadlines", "inTransfers"].map(safe), warnings);
+    const holdings = readHoldings(byKey.inHoldings, warnings);
+    // A source that has holdings but no row in India Accounts still counts,
+    // as one investment account worth the sum of its recorded values.
+    for (const source of [...new Set(holdings.map((h) => h.source))]) {
+      const flat = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (core.accounts.some((a) => [a.name, a.institution].some((n) => flat(n) && (flat(n).includes(flat(source)) || flat(source).includes(flat(n)))))) continue;
+      const mine = holdings.filter((h) => h.source === source);
+      const valued = mine.filter((h) => h.value !== null);
+      core.accounts.push({ name: source, institution: source, type: "investment", typeLabel: "Investment", balance: valued.length ? valued.reduce((sum, h) => sum + h.value, 0) : null, limit: null, snapshot: mine.map((h) => h.asOf).filter(Boolean).sort().pop() ?? null, source: "Holdings", manual: true, number: "", routing: "", ifsc: "", cardRef: "", vault: "", derived: true });
+    }
+    model.india = { ...core, holdings, settings: model.settings, zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "INR" };
   }
   return model;
 }

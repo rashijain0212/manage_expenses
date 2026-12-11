@@ -290,3 +290,64 @@ test("spending over a period: months, averages and incomplete months", async () 
   assert.equal(data.months.at(-1).partial, true, "the month in progress is marked");
   for (const c of data.categories) assert.equal(c.byMonth.reduce((a, b) => a + b, 0), c.amount);
 });
+
+test("India is a separate rupee set: loans counted, numbers masked, holdings not double counted", async () => {
+  const { totals } = await import("../src/calc.mjs");
+  const { formatCents, toCents } = await import("../src/money.mjs");
+  const { maskNumber } = await import("../src/schema.mjs");
+  const base = values();
+  const m = decode({ ...base,
+    inAccounts: [["Account", "Institution", "Type", "Balance INR", "Account number", "IFSC", "Vault item"],
+      ["North Savings", "North Bank", "Bank", 100000, "123456789012", "nrth0000123", "North Bank entry"],
+      ["Home loan", "North Bank", "Loan", 40000, "", "", ""],
+      ["Broker One", "Broker One", "Investment", 5000, "", "", ""]],
+    inSpending: [["Month", "Category", "Net ₹", "Source"], ["2026-12", "Groceries", "₹1,250.50", "North Savings"]],
+    inHoldings: [["Source", "Name", "ISIN", "Quantity", "Invested INR", "Current value INR"],
+      ["Broker One", "ALPHA", "INE1", 10, 1000, 1200], ["Broker One", "ALPHA", "INE1", 10, 1000, 1200], ["Gold App", "Digital gold", "", 2.5, 15000, 16000]],
+  });
+  assert.equal(m.currency, "USD");
+  assert.equal(m.india.currency, "INR");
+  const sums = totals(m.india);
+  assert.equal(sums.cash, 10000000);
+  assert.equal(sums.loans, 4000000);
+  assert.equal(sums.investments, 500000 + 1600000, "the broker's account row is used; only the app without a row is added from holdings");
+  assert.equal(sums.netWorth, 10000000 + 2100000 - 4000000);
+  assert.equal(totals(m).netWorth, totals(decode(base)).netWorth, "US totals are untouched by India rows");
+  assert.equal(m.india.holdings.length, 2, "a holding listed twice is kept once");
+  assert.equal(m.india.spending[0].amount, 125050);
+  const savings = m.india.accounts[0];
+  assert.equal(savings.number, "••••9012");
+  assert.equal(savings.ifsc, "NRTH0000123");
+  assert.ok(m.warnings.some((w) => /full account number/.test(w)));
+  assert.equal(maskNumber("XX-4471"), "••••4471");
+  assert.equal(formatCents(12345678, { currency: "INR" }), "₹1,23,456.78");
+  assert.equal(toCents("Rs. 1,250.50"), 125050);
+  assert.equal(decode(base).india, null, "no India tabs, no India section");
+
+  const views = await import("../src/ui/views.mjs");
+  const { formatters } = await import("../src/ui/html.mjs");
+  const html = views.accounts({ model: m.india, today: TODAY, f: formatters(false, "INR"), ui: {} });
+  assert.match(html, /Loans/);
+  assert.match(html, /••••9012/);
+  assert.doesNotMatch(html, /123456789012|\$/);
+  assert.doesNotMatch(views.accounts({ model: m.india, today: TODAY, f: formatters(true, "INR"), ui: {} }), /9012|NRTH|₹\s?\d/);
+});
+
+test("Indian statements and holdings exports are read for review", async () => {
+  const { parseImport, parseHoldings, looksLikeHoldings, holdingsToSheetRows, statementDate } = await import("../src/importer.mjs");
+  assert.equal(statementDate("05/12/26", true), "2026-12-05");
+  assert.equal(statementDate("31/12/2026", false), "2026-12-31", "a day above 12 can only be day first");
+  assert.equal(statementDate("07-Dec-2026", false), "2026-12-07");
+  const statement = "Date,Narration,Withdrawal Amt.,Deposit Amt.,Closing Balance\n05/12/26,UPI-SWIGGY-ORDER,450.00,,10000\n06/12/26,SALARY DEC,,85000.00,95000\n07/12/26,OPENING NOTE,,,95000\n05/12/26,UPI-SWIGGY-ORDER,450.00,,9550";
+  const { rows, errors } = parseImport(statement, { dayFirst: true });
+  assert.deepEqual(errors, []);
+  assert.deepEqual(rows.map((r) => [r.date, r.amount, r.category, r.type]), [["2026-12-05", 45000, "Dining", "purchase"], ["2026-12-06", 8500000, "Income", "deposit"], ["2026-12-05", 45000, "Dining", "purchase"]]);
+  assert.deepEqual(flagDuplicates(rows, []).map((r) => r.duplicate), ["new", "new", "duplicate"]);
+
+  const csv = "Symbol,ISIN,Sector,Quantity Available,Average Price,Previous Closing Price,Unrealized P&L\nALPHA,INE1,Tech,10,100,120,200\nALPHA,INE1,Tech,5,130,120,-50\nBETA,INE2,Bank,0,50,60,0\nTotal,,,15,,,150";
+  assert.equal(looksLikeHoldings(csv), true);
+  assert.equal(looksLikeHoldings(statement), false);
+  const result = parseHoldings(csv, { source: "Zerodha", asOf: "2026-12-11" });
+  assert.equal(result.rows.length, 1, "duplicates merged, sold-out and total lines dropped");
+  assert.equal(holdingsToSheetRows(result), ["Zerodha", "Tech", "ALPHA", "INE1", "15", "110.00", "1650.00", "120.00", "1800.00", "150.00", "2026-12-11"].join("\t"));
+});

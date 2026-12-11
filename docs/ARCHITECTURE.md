@@ -64,7 +64,22 @@ A safe update routine for that workflow:
 
 ## Import helper
 
+It also reads Indian bank statements (day-first dates, separate withdrawal and deposit columns) and holdings exports such as a Zerodha Console CSV, which become rows for `India Investments`. PDFs are not read in the app.
+
+
 Settings has a review-only importer. It parses pasted lines or CSV, normalizes merchant text, suggests a category from a short rule list, marks purchases, refunds, payments and transfers, and flags rows that match existing Zolve Activity rows. It never removes a row by itself. The app has read-only access, so the result is copied to the clipboard as tab-separated rows for pasting into the sheet. Adding a write scope was left out on purpose to keep access read-only.
+
+## US and India
+
+India is a second, separate set of figures in rupees. Optional tabs `India Accounts`, `India Spending`, `India Deadlines`, `India Transfers` use the same columns as their US twins with `INR` in place of `USD`; `India Investments` lists holdings (source, name, quantity, invested, current value, as of). The header switch between US and India appears only when one of these tabs exists. Dollars and rupees are never added together or converted. Account type `Loan` is counted as money owed.
+
+Holdings are detail only. Totals come from the account rows; a source with holdings but no account row is counted once, as the sum of its recorded values.
+
+## Account directory and the vault
+
+MoneySpace shows the last four characters of an account number, whatever the sheet holds, and warns in Data checks if a longer number is found. Routing numbers and IFSC codes identify a bank branch, not a person, and are shown as written. Optional Accounts columns: `Account last 4`, `Routing number`, `IFSC`, `Virtual card`, `Vault item`.
+
+Full account numbers, card numbers, CVVs, PINs and passwords are not stored by MoneySpace, the sheet or this repository. They belong in an established encrypted password manager (Apple Passwords, 1Password or similar). The `Vault item` column holds only the name of the entry there, so the app can say where to look. MoneySpace has no encryption code of its own and no access to the vault: nothing here can leak what it never holds.
 
 ## Known limits
 
