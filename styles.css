@@ -576,6 +576,26 @@ details[open] > summary::after { transform: rotate(180deg); }
   .ov-cats thead th:nth-child(4), .ov-cats td:nth-child(4) { display: none; }
   .ov-tools .select, .ov-tools .select select { flex: 1 1 auto; }
 }
+/* Country switch and India additions */
+.seg { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface); }
+.seg button { min-height: 32px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; font-size: 14px; font-weight: 600; color: var(--ink-2); cursor: pointer; transition: background-color 140ms var(--ease), color 140ms var(--ease); }
+.seg button:hover { background: var(--accent-soft); }
+.seg button[aria-pressed="true"] { background: var(--plum); color: #fff; }
+#page-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.holdings-panel { margin-top: 16px; }
+.fold-in { border-top: 1px solid var(--line); padding: 4px 0 8px; }
+.fold-in > summary { display: flex; align-items: center; gap: 12px; padding: 12px 28px 12px 0; cursor: pointer; position: relative; }
+.fold-in > summary::after { content: ""; position: absolute; right: 4px; top: 50%; width: 16px; height: 16px; margin-top: -8px; background: var(--chevron) center / 16px 16px no-repeat; transition: transform 160ms var(--ease); }
+.fold-in > summary > .num { margin-left: auto; font-weight: 600; }
+.holdings th, .holdings td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
+.holdings thead th { font-size: 12px; color: var(--ink-2); }
+.holdings tbody th { font-weight: 500; }
+.holdings tfoot th, .holdings tfoot td { font-weight: 600; border-bottom: 0; }
+.holdings .r { text-align: right; white-space: nowrap; }
+.import-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin: 12px 0; }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+@media (max-width: 860px) { .seg button { min-height: 38px; } }
 /* Late overrides that depend on the shared summary rules above. */
 .accts .offer { padding: 12px 14px; border-bottom: 0; }
 .accts .offers { padding-bottom: 4px; }

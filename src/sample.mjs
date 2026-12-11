@@ -93,5 +93,31 @@ export function sampleValues(today) {
       ["Birch Card", "Hotels", 7, "x points", "", "", "", "Points, not cash back", "Assumed, confirm card variant", "", snapshot],
       ["Birch Card", "Other purchases", 1, "%", "", "", "", "", "Tentative", "", snapshot],
     ],
+    inAccounts: [
+      ["Account", "Institution", "Type", "Balance INR", "Credit limit INR", "Snapshot", "Source", "Account last 4", "IFSC", "Vault item"],
+      ["Lotus Savings", "Lotus Bank", "Bank", 184250.4, "", snapshot, "Statement", "4471", "LOTS0001234", "Lotus Bank savings"],
+      ["Banyan Salary Account", "Banyan Bank", "Bank", 52310, "", snapshot, "Statement", "9902", "BNYN0000456", ""],
+      ["Lotus Platinum Card", "Lotus Bank", "Credit", 12480.75, 150000, snapshot, "Statement", "3310", "", ""],
+      ["Two-wheeler loan", "Banyan Bank", "Loan", 64000, "", snapshot, "Statement", "", "", ""],
+    ],
+    inSpending: [
+      ["Month", "Category", "Net INR", "Source"],
+      [month, "Groceries", 8420.5, "Lotus Savings"],
+      [month, "Utilities", 3150, "Lotus Savings"],
+      [month, "Dining", 2760, "Lotus Platinum Card"],
+      [prior, "Groceries", 9105, "Lotus Savings"],
+      [prior, "Travel", 14200, "Lotus Platinum Card"],
+      [prior, "Utilities", 2980, "Lotus Savings"],
+    ],
+    inDeadlines: [
+      ["Account", "Due date", "Statement INR", "Minimum INR", "Status", "Notes", "Pay/check by"],
+      ["Lotus Platinum Card", addDays(today, 12), 12480.75, 625, "Upcoming", "Sample row", ""],
+    ],
+    inHoldings: [
+      ["Source", "Type", "Name", "ISIN", "Quantity", "Average price INR", "Invested INR", "Last price INR", "Current value INR", "Profit/loss INR", "As of"],
+      ["Sample Broker", "Stock", "ALPHATECH", "INE000A00001", 20, 115, 2300, 120, 2400, 100, snapshot],
+      ["Sample Broker", "Mutual fund", "Sample Index Fund", "INF000C00003", 312.5, 40, 12500, 44.2, 13812.5, 1312.5, snapshot],
+      ["Sample Gold App", "Gold", "Digital gold", "", 4.25, 6100, 25925, 6480, 27540, 1615, snapshot],
+    ],
   };
 }

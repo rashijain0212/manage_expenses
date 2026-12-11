@@ -11,7 +11,7 @@ import {
 export const HIGH_UTILIZATION = 0.3;
 
 export function paymentPlan(model, today, { masked = false } = {}) {
-  const money = (cents) => formatCents(cents, { masked });
+  const money = (cents) => formatCents(cents, { masked, currency: model.currency });
   const pct = (ratio) => formatPercent(ratio, { masked });
   const cash = totals(model).cash;
   const items = [];
@@ -98,7 +98,7 @@ function isoWeek(today) {
 
 // Returns ranked insights. Each has what happened, why it matters and what to do.
 export function insights(model, today, { masked = false } = {}) {
-  const money = (cents) => formatCents(cents, { masked });
+  const money = (cents) => formatCents(cents, { masked, currency: model.currency });
   const pct = (ratio) => formatPercent(ratio, { masked });
   const list = [];
   const sums = totals(model);

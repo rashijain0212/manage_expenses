@@ -7,7 +7,7 @@ export function toCents(value) {
   if (!text) return null;
   let negative = false;
   if (/^\(.*\)$/.test(text)) { negative = true; text = text.slice(1, -1); }
-  text = text.replace(/[$,\s]/g, "");
+  text = text.replace(/rs\.?|inr|usd/gi, "").replace(/[$₹,\s]/g, "");
   if (text.startsWith("-")) { negative = !negative; text = text.slice(1); }
   else if (text.startsWith("+")) text = text.slice(1);
   if (!/^(\d+\.?\d*|\.\d+)$/.test(text)) return null;
@@ -22,10 +22,14 @@ export const sumCents = (values) => values.reduce((total, v) => total + (v ?? 0)
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
-export function formatCents(cents, { masked = false, unknown = "Unknown" } = {}) {
+// Rupees use Indian digit grouping (₹1,23,456.00). Amounts in different
+// currencies are never added together or converted.
+const FORMATS = { USD: usd, INR: new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }) };
+
+export function formatCents(cents, { masked = false, unknown = "Unknown", currency = "USD" } = {}) {
   if (cents === null || cents === undefined) return unknown;
   if (masked) return "••••";
-  return usd.format(cents / 100);
+  return (FORMATS[currency] ?? usd).format(cents / 100);
 }
 
 export function formatPercent(ratio, { masked = false, unknown = "Unknown" } = {}) {

@@ -108,7 +108,11 @@ function spendingChart(spend, f, colorKey, limit = 0) {
 // ---- Home -------------------------------------------------------------------
 
 const PERIODS = [["month", "This month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["year", "This year"], ["custom", "Custom period"]];
-const shortMoney = (cents) => { const d = cents / 100; return Math.abs(d) >= 1000 ? `$${(d / 1000).toFixed(1)}K` : `$${Math.round(d)}`; };
+const shortMoney = (cents, symbol = "$") => { const d = cents / 100; return Math.abs(d) >= 100000 && symbol === "₹" ? `₹${(d / 100000).toFixed(1)}L` : Math.abs(d) >= 1000 ? `${symbol}${(d / 1000).toFixed(1)}K` : `${symbol}${Math.round(d)}`; };
+
+// US and India are two separate sets of figures, each in its own currency.
+// The switch appears only when the sheet has India tabs.
+export const regionPicker = (region) => `<div class="seg" role="group" aria-label="Country">${[["us", "US"], ["india", "India"]].map(([key, label]) => `<button type="button" data-action="region" data-value="${key}" aria-pressed="${region === key}">${label}</button>`).join("")}</div>`;
 
 // Recorded spending over a chosen period: totals, a bar per month, and each
 // category with its month-by-month shape. Incomplete months are named.
@@ -164,7 +168,7 @@ function overview(ctx) {
     if (f.masked) return label;
     return `<rect class="ov-other" x="${x}" y="${(base - other).toFixed(1)}" width="${barW}" height="${other.toFixed(1)}" rx="4"/>
       ${housing > 0 ? `<rect class="ov-housing" x="${x}" y="${(base - other - housing - 1).toFixed(1)}" width="${barW}" height="${housing.toFixed(1)}" rx="4"/>` : ""}
-      <text class="ov-v" x="${x + barW / 2}" y="${(base - other - housing - 7).toFixed(1)}" text-anchor="middle">${shortMoney(value(m))}</text>${label}`;
+      <text class="ov-v" x="${x + barW / 2}" y="${(base - other - housing - 7).toFixed(1)}" text-anchor="middle">${shortMoney(value(m), f.symbol)}</text>${label}`;
   }).join("");
   const chart = `<figure class="ov-chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Recorded spending by month">
       <line class="ov-base" x1="0" x2="${width}" y1="${base + 0.5}" y2="${base + 0.5}"/>${bars}</svg>
@@ -211,7 +215,7 @@ export function home(ctx) {
     <div class="tiles">
       ${tile("mint", "Money in the bank", f.money(sums.cash), plural(count("bank").length, "account"))}
       ${tile("sky", "Investments", f.money(sums.investments), plural(count("investment").length, "account"))}
-      ${tile("coral", "Card balances owed", f.money(sums.debt), `${creditCards.filter((a) => a.balance !== null).length} of ${plural(creditCards.length, "card")} recorded`)}
+      ${sums.counts.loan ? tile("coral", "Cards and loans owed", f.money(sums.debt + sums.loans), `${plural(creditCards.length, "card")}, ${plural(sums.counts.loan, "loan")}`) : tile("coral", "Card balances owed", f.money(sums.debt), `${creditCards.filter((a) => a.balance !== null).length} of ${plural(creditCards.length, "card")} recorded`)}
       ${tile("butter", `Spent in ${month ? esc(formatMonth(month).split(" ")[0]) : "this month"}`, spend ? f.money(spend.total) : "No data", month && isPartialMonth(month, today) ? "so far" : "recorded")}
     </div>
   </section>`;
@@ -307,6 +311,25 @@ export function spending(ctx) {
 
 // ---- Accounts ---------------------------------------------------------------
 
+// Individual holdings, grouped by where they are held. Detail only: totals
+// come from the accounts above, so nothing is counted twice.
+function holdingsPanel(model, f) {
+  const list = model.holdings ?? [];
+  if (!list.length) return "";
+  const sources = [...new Set(list.map((h) => h.source))];
+  const qty = (h) => (h.quantity === null ? "" : f.masked ? "Hidden" : h.quantity.toLocaleString("en-IN", { maximumFractionDigits: 4 }));
+  const body = sources.map((source) => {
+    const mine = list.filter((h) => h.source === source);
+    const sum = (key) => { const known = mine.filter((h) => h[key] !== null); return known.length ? sumCents(known.map((h) => h[key])) : null; };
+    const asOf = mine.map((h) => h.asOf).filter(Boolean).sort().pop();
+    return `<details class="fold-in" open><summary>${avatar(source)}<span class="acct-main"><strong>${esc(source)}</strong><span>${plural(mine.length, "holding")}${asOf ? ` · as of ${esc(formatDate(asOf, { year: true }))}` : ""}</span></span><span class="num">${f.money(sum("value"), "Value not recorded")}</span></summary>
+      <div class="table-wrap"><table class="holdings"><thead><tr><th scope="col">Holding</th><th scope="col" class="r">Quantity</th><th scope="col" class="r">Invested</th><th scope="col" class="r">Value now</th><th scope="col" class="r">Profit or loss</th></tr></thead>
+      <tbody>${mine.map((h) => `<tr><th scope="row">${esc(h.name)}${h.type ? ` <span class="meta">${esc(h.type)}</span>` : ""}</th><td class="r num">${qty(h)}</td><td class="r num">${f.money(h.invested, "")}</td><td class="r num">${f.money(h.value, "")}</td><td class="r num ${h.gain !== null && h.gain < 0 ? "bad-text" : ""}">${f.money(h.gain ?? (h.value !== null && h.invested !== null ? h.value - h.invested : null), "")}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><th scope="row">Total</th><td></td><td class="r num">${f.money(sum("invested"), "")}</td><td class="r num">${f.money(sum("value"), "")}</td><td></td></tr></tfoot></table></div></details>`;
+  }).join("");
+  return `<section class="panel holdings-panel"><header class="panel-head"><h2>Holdings</h2></header>${body}<p class="hint">Values are as recorded on the date shown, not live prices.</p></section>`;
+}
+
 export function accounts(ctx) {
   const { model, today, f } = ctx;
   const sums = totals(model);
@@ -324,6 +347,12 @@ export function accounts(ctx) {
       <span class="${lagging.has(a.name) ? "warn-text" : ""}">${a.snapshot ? `Updated ${esc(formatDate(a.snapshot))}` : "No update date"}</span></div></summary>
     <dl class="facts">
       ${fact("Institution", esc(a.institution || "Not recorded"))}
+      ${a.number ? fact("Account number", `<span class="num">${f.masked ? "Hidden" : esc(a.number)}</span>`) : ""}
+      ${a.routing ? fact("Routing number", `<span class="num">${f.masked ? "Hidden" : esc(a.routing)}</span>`) : ""}
+      ${a.ifsc ? fact("IFSC", `<span class="num">${f.masked ? "Hidden" : esc(a.ifsc)}</span>`) : ""}
+      ${a.cardRef ? fact("Virtual card", `<span class="num">${f.masked ? "Hidden" : esc(a.cardRef)}</span>`) : ""}
+      ${a.vault ? fact("Full details", `In your password manager: ${f.masked ? "Hidden" : esc(a.vault)}`) : a.number ? fact("Full details", "Kept in your password manager, not here") : ""}
+      ${a.derived ? fact("Balance", "Added up from the holdings listed below") : ""}
       ${fact("How it is updated", `${a.manual ? "Entered manually" : "Connected"}${a.source && !/^(connected|manual( entry)?)$/i.test(a.source) ? ` · ${esc(a.source)}` : ""}`)}
       ${fact("Last updated", a.snapshot ? `${esc(formatDate(a.snapshot, { year: true }))}${lagging.has(a.name) ? ", older than the rest" : ""}` : "Not recorded")}
       ${a.type === "credit" ? fact("Credit limit", `<span class="num">${f.money(a.limit, "Not recorded")}</span>`) : ""}
@@ -350,10 +379,10 @@ export function accounts(ctx) {
 
   return `<div class="acct-grid">
     <div class="stack">${group("Bank accounts", "bank", "mint", sums.cash, "Money in the bank")}${group("Investments", "investment", "sky", sums.investments, "Brokerage, retirement and savings plans, not spending cash")}</div>
-    <div class="stack">${group("Credit cards", "credit", "coral", sums.debt, "Recorded balances owed, not the amount due")}
+    <div class="stack">${group("Credit cards", "credit", "coral", sums.debt, "Recorded balances owed, not the amount due")}${group("Loans", "loan", "lav", sums.loans, "What is still owed")}
     ${placed.unplaced.length ? `<section class="panel"><header class="panel-head"><h2>Offers for accounts not listed yet</h2></header>${offerList(placed.unplaced.map((o) => ({ ...o, offer: `${o.account}: ${o.offer}` })), today, f)}<p class="hint">These accounts are in your Account Offers tab but not in your Accounts tab.</p></section>` : ""}
     ${sums.partial ? `<p class="callout butter"><strong>${plural(sums.missing.length, "balance")} not recorded</strong> Left out of every total. A missing balance is never shown as zero.</p>` : ""}</div>
-  </div>`;
+  </div>${holdingsPanel(model, f)}`;
 }
 
 // ---- Credit & Bills ---------------------------------------------------------
@@ -623,8 +652,12 @@ export function settings(ctx) {
     : empty("No problems found", "Every row in the sheet was readable."));
 
   const importer = panel("Import helper", `
-    <p class="hint">Paste card transactions or CSV rows. MoneySpace checks them against Zolve Activity, flags possible duplicates and prepares rows for you to paste into the sheet. It cannot write to the sheet, and nothing leaves this device.</p>
-    <label class="field block"><span>Transactions</span><textarea id="import-text" rows="5" spellcheck="false" placeholder="2026-12-03, Example Store, 21.50"></textarea></label>
+    <p class="hint">Paste a bank or card statement, or a holdings export such as a Zerodha Console CSV. MoneySpace sorts the lines into categories, flags possible duplicates and prepares rows to paste into the sheet. It cannot write to the sheet, and nothing leaves this device.</p>
+    <label class="field block"><span>Statement lines or holdings</span><textarea id="import-text" rows="5" spellcheck="false" placeholder="2026-12-03, Example Store, 21.50"></textarea></label>
+    <div class="import-opts">
+      <label class="check"><input type="checkbox" id="import-dayfirst"> Dates are day first, as on Indian statements</label>
+      <label class="field inline"><span>Holdings source</span><input id="import-source" type="text" autocomplete="off" placeholder="Zerodha"></label>
+    </div>
     <div class="actions"><button type="button" class="btn" data-action="import-review">Review</button></div>
     <div id="import-result" aria-live="polite"></div>`);
 
@@ -643,6 +676,16 @@ export function settings(ctx) {
 
 export function importResult(result, f) {
   if (!result) return "";
+  if (result.holdings) {
+    const h = result.holdings;
+    const rupees = (n) => (n === null ? "" : f.masked ? "Hidden" : esc(`₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`));
+    return `${h.errors.length ? `<ul class="plain bad-text">${h.errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
+      ${h.rows.length ? `<p class="lede">${h.rows.length} holding${h.rows.length === 1 ? "" : "s"} read. The same security on two lines is merged.</p>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Holding</th><th scope="col" class="r">Quantity</th><th scope="col" class="r">Invested</th><th scope="col" class="r">Value</th></tr></thead>
+      <tbody>${h.rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="r num">${f.masked ? "Hidden" : esc(String(Math.round(r.quantity * 10000) / 10000))}</td><td class="r num">${rupees(r.invested)}</td><td class="r num">${rupees(r.value)}</td></tr>`).join("")}</tbody></table></div>
+      <div class="actions"><button type="button" class="btn" data-action="import-copy">Copy rows for India Investments</button><span id="import-copied" class="hint" role="status"></span></div>
+      <p class="hint">Replace this source's old rows in the India Investments tab with these. Columns: ${esc(result.header.join(", "))}.</p>` : ""}`;
+  }
   const { rows, errors, summary } = result;
   const flag = { new: "New", duplicate: "Already in sheet", possible: "Possible duplicate" };
   return `

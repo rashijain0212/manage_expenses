@@ -1,8 +1,0 @@
-{
-  "name": "moneyspace-zerodha-sync",
-  "private": true,
-  "type": "module",
-  "description": "Local, read-only Zerodha portfolio sync for MoneySpace. Never places orders.",
-  "scripts": { "sync": "node sync.mjs", "status": "node sync.mjs status", "test": "node --test" },
-  "dependencies": { "kiteconnect": "5.3.0" }
-}

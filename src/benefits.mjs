@@ -107,7 +107,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   const rules = active.filter((r) => !isMultiplier(r));
   const multiplied = new Set(active.filter(isMultiplier).map((r) => r.card));
   const accounts = buildCards(model, today);
-  const money = (cents) => formatCents(cents, { masked });
+  const money = (cents) => formatCents(cents, { masked, currency: model.currency });
   const byCard = new Map();
   for (const rule of rules) byCard.set(rule.card, [...(byCard.get(rule.card) ?? []), rule]);
 
@@ -268,7 +268,7 @@ export function assignOffers(model) {
 
 // Up to three benefits that need a decision or a step. Goals are never here.
 export function benefitActions(model, today, limit = 3) {
-  const money = (cents) => formatCents(cents, {});
+  const money = (cents) => formatCents(cents, { currency: model.currency });
   // A fee that is not being avoided comes first: it costs money every month.
   const fees = (model.offers ?? []).filter((o) => offerState(o, today) === "fee" && feeStatus(o) === "unmet" && feeYearly(o))
     .map((o) => ({ tone: "warn", title: `${o.account}: avoid the maintenance fee`, text: `${o.requirement || "Check the waiver rules"} · up to ${money(feeYearly(o))} a year otherwise`, page: "accounts" }));

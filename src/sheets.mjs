@@ -61,8 +61,11 @@ function batchUrl(sheetId, tabs) {
 
 // Returns { byKey, fingerprint }. An optional tab that does not exist is left
 // out and the read retried, so older sheets keep working.
+const absent = new Set();
+
 export async function readSheet(token, sheetId, fetchImpl = fetch) {
-  let tabs = TABS, data;
+  // India tabs found missing are not asked for again until the page reloads.
+  let tabs = TABS.filter((t) => !absent.has(`${sheetId}|${t.key}`)), data;
   // The API names one unreadable range per error, so drop one optional tab
   // at a time until the read succeeds or a required tab is the problem.
   for (;;) {
@@ -73,6 +76,7 @@ export async function readSheet(token, sheetId, fetchImpl = fetch) {
         if (error.code === "bad_range") throw new SheetsError("structure", `A required tab is missing from the spreadsheet. ${error.detail ?? ""}`.trim());
         throw error;
       }
+      if (gone.inr) absent.add(`${sheetId}|${gone.key}`);
       tabs = tabs.filter((t) => t !== gone);
     }
   }

@@ -28,13 +28,14 @@ export function totals(model) {
   const cash = sumCents(known(bank).map((a) => a.balance));
   const investments = sumCents(known(investment).map((a) => a.balance));
   const debt = sumCents(known(credit).map((a) => a.balance));
+  const loans = sumCents(known(of("loan")).map((a) => a.balance));
   return {
-    cash, investments, debt,
-    netWorth: cash + investments - debt,
+    cash, investments, debt, loans,
+    netWorth: cash + investments - debt - loans,
     partial: missing.length > 0,
     missing,
     hasAccounts: model.accounts.some((a) => a.type !== "other"),
-    counts: { bank: bank.length, investment: investment.length, credit: credit.length },
+    counts: { bank: bank.length, investment: investment.length, credit: credit.length, loan: of("loan").length },
   };
 }
 

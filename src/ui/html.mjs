@@ -19,9 +19,10 @@ const PATHS = {
 export const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${PATHS[name] ?? ""}</svg>`;
 
 // Formatters bound to the privacy setting, so masking is applied in one place.
-export function formatters(masked) {
+export function formatters(masked, currency = "USD") {
   return {
-    money: (cents, unknown = "Not recorded") => esc(formatCents(cents, { masked, unknown })),
+    currency, symbol: currency === "INR" ? "₹" : "$",
+    money: (cents, unknown = "Not recorded") => esc(formatCents(cents, { masked, unknown, currency })),
     percent: (ratio, unknown = "Unknown") => esc(formatPercent(ratio, { masked, unknown })),
     // Bars are drawn with SVG attributes, which a strict style-src CSP allows.
     bar: (ratio, kind = "") => {
