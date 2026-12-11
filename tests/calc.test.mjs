@@ -184,3 +184,15 @@ test("structure problems are explicit errors; the Zolve tab and extra columns ar
   const reordered = values(); reordered.settings = [["Value", "Key", "Extra"], ["2026-12-10", "Data refreshed", "x"]];
   assert.equal(decode(reordered).settings["Data refreshed"], "2026-12-10");
 });
+
+test("a settled prior statement with no new amount raises no payment warning", async () => {
+  const { paymentPlan } = await import("../src/planner.mjs");
+  const base = model();
+  const row = base.deadlines.find((d) => d.statement === null && d.due);
+  assert.ok(row, "fixture has a deadline without a statement amount");
+  const m = { ...base, deadlines: base.deadlines.map((d) => (d === row ? { ...d, status: "Check statement - prior statement paid" } : d)) };
+  for (const day of [TODAY, "2026-12-20", "2027-01-05"]) {
+    assert.equal(deadlines(m, day).find((d) => d.account === row.account).state, "upcoming", day);
+    assert.ok(!paymentPlan(m, day).some((p) => p.account === row.account && p.priority <= 2), `no urgent step on ${day}`);
+  }
+});

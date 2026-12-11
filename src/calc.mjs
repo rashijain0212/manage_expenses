@@ -86,6 +86,9 @@ export function deadlines(model, today) {
     else if (daysToDue < 0) state = "overdue";
     else if (daysToPayBy < 0) state = "past-target";
     else if (daysToPayBy <= DUE_SOON_DAYS) state = "due-soon";
+    // The sheet says the earlier statement is settled and the next amount is
+    // not out yet: nothing is owed on these dates, so they never escalate.
+    if (!paid && d.statement === null && /\b(prior|previous|last)\b.*\bpaid\b/i.test(String(d.status ?? "")) && state !== "undated") state = "upcoming";
     return {
       ...d, payBy, paid, daysToDue, daysToPayBy, state,
       bufferSource: d.payBy ? "sheet" : d.due ? "default" : null,
