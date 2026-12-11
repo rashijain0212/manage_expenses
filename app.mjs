@@ -4,7 +4,20 @@ const ranges=["Accounts!A1:G1000","Spending!A1:D500","Deadlines!A1:F500","Transf
 let state=null, mode="none", token=null, client=null, expiry=0, page="overview", month="", masked=false, busy=false, session=0;
 const readSetting=k=>{try{return localStorage.getItem(k)||""}catch{return ""}};
 const saveSetting=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
-$("client").value=readSetting("moneyspace.client");$("sheet").value=readSetting("moneyspace.sheet");
+// OAuth client IDs are public identifiers, never secrets.
+const PUBLIC_CLIENT_ID="828978842767-490tv5kfam9qgmodvlan8f27gmog6vdn.apps.googleusercontent.com";
+$("client").value=PUBLIC_CLIENT_ID;
+$("client").readOnly=true;
+$("client").hidden=true;
+document.querySelector('label[for="client"]').hidden=true;
+// A private bookmark can carry the Sheet ID in the URL fragment. Fragments
+// are not sent to the hosting server; access still requires Google consent.
+const bookmarkSheet=new URLSearchParams(location.hash.slice(1)).get("sheet");
+$("sheet").value=bookmarkSheet||readSetting("moneyspace.sheet");
+if(bookmarkSheet&&/^[\w-]{20,}$/.test(bookmarkSheet)){
+  saveSetting("moneyspace.sheet",bookmarkSheet);
+  history.replaceState(null,"",location.pathname+location.search);
+}
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const number=v=>v===undefined||v===null||v===""||!Number.isFinite(Number(v))?null:Number(v);
 const sum=a=>a.reduce((s,v)=>s+(v??0),0);
@@ -35,7 +48,7 @@ if(!r.ok)throw Error(r.status===403?"Google denied access. Check the Sheets API,
 const data=await r.json();if(current!==session)return;const next=decode(data.valueRanges.map(v=>v.values||[]));state=next;$("setup").hidden=true;$("dashboard").hidden=false;$("logout").hidden=false;render();status("Sheet checked "+new Date().toLocaleTimeString()+" · Bank snapshot: "+(state.settings["Data refreshed"]||"Unknown"));
 }catch(e){if(current===session)status((state?"Showing previous data. ":"")+e.message,true)}finally{if(current===session){busy=false;$("refresh").disabled=false}}
 }
-$("connect-form").addEventListener("submit",e=>{e.preventDefault();try{const id=parseSheet($("sheet").value),cid=$("client").value.trim();if(!/^[\w-]+\.apps\.googleusercontent\.com$/.test(cid))throw Error("Enter a Google OAuth web client ID.");if(!window.google?.accounts?.oauth2)throw Error("Google authorization is not ready. Check your network and retry.");clearSession();const current=session;saveSetting("moneyspace.client",cid);saveSetting("moneyspace.sheet",id);$("sheet").value=id;client=google.accounts.oauth2.initTokenClient({client_id:cid,scope:"https://www.googleapis.com/auth/spreadsheets.readonly",callback:r=>{if(current!==session)return;if(r.error||!r.access_token){status("Google authorization was not completed.",true);return}token=r.access_token;expiry=Date.now()+Math.max(0,Number(r.expires_in||3600)-60)*1000;mode="live";$("logout").hidden=false;refresh()},error_callback:()=>{if(current===session)status("Google sign-in was interrupted. Retry.",true)}});client.requestAccessToken({prompt:"consent"});}catch(err){status(err.message,true)}});
+$("connect-form").addEventListener("submit",e=>{e.preventDefault();try{const id=parseSheet($("sheet").value),cid=$("client").value.trim();if(!/^[\w-]+\.apps\.googleusercontent\.com$/.test(cid))throw Error("Enter a Google OAuth web client ID.");if(!window.google?.accounts?.oauth2)throw Error("Google authorization is not ready. Check your network and retry.");clearSession();const current=session;saveSetting("moneyspace.client",cid);saveSetting("moneyspace.sheet",id);$("sheet").value=id;client=google.accounts.oauth2.initTokenClient({client_id:cid,scope:"https://www.googleapis.com/auth/spreadsheets.readonly",callback:r=>{if(current!==session)return;if(r.error||!r.access_token){status("Google authorization was not completed.",true);return}token=r.access_token;expiry=Date.now()+Math.max(0,Number(r.expires_in||3600)-60)*1000;mode="live";$("logout").hidden=false;refresh()},error_callback:()=>{if(current===session)status("Google sign-in was interrupted. Retry.",true)}});client.requestAccessToken({prompt:""});}catch(err){status(err.message,true)}});
 $("demo").addEventListener("click",()=>{clearSession();mode="demo";state=sample();$("setup").hidden=true;$("dashboard").hidden=false;$("logout").hidden=false;render();status("SAMPLE MODE · No real financial information.")});
 $("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);$("hide").addEventListener("click",()=>{masked=!masked;$("hide").textContent=masked?"Show amounts":"Hide amounts";$("hide").setAttribute("aria-pressed",String(masked));render()});
 $("nav").addEventListener("click",e=>{const b=e.target.closest("button[data-page]");if(!b)return;page=b.dataset.page;document.querySelectorAll("#nav button").forEach(el=>el===b?el.setAttribute("aria-current","page"):el.removeAttribute("aria-current"));$("page-title").textContent=pages[page];render()});
