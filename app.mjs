@@ -1,7 +1,7 @@
 // MoneySpace entry point: state, routing, events and the refresh loop.
 // Financial data and the Google token live in this module's memory only.
 
-import { consumeRedirect, isExpired, isStandalone, requestVaultWrite, revoke, signInWithPopup, signInWithRedirect } from "./src/auth.mjs";
+import { consumeRedirect, isExpired, isStandalone, requestVaultWrite, revoke, signInWithDrive, signInWithPopup, signInWithRedirect } from "./src/auth.mjs";
 import { REGIONS, decode, SchemaError } from "./src/schema.mjs";
 import { discoverSheets, parseSheetId, readSheet, SheetsError } from "./src/sheets.mjs";
 import { createRefresher } from "./src/refresh.mjs";
@@ -16,13 +16,15 @@ import * as views from "./src/ui/views.mjs";
 import { wireVault } from "./src/vaultapp.mjs";
 import { openTest, writeTest } from "./src/drivetest.mjs";
 import { StoreError } from "./src/datastore.mjs";
+import { driveAccount } from "./src/drive.mjs";
+import { addManual, loadData, locate, migrate, preview } from "./src/drivedata.mjs";
 
 const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit"];
 // The sidebar has room for the Vault; the phone tab bar keeps five items
 // and reaches the Vault from Accounts and Settings.
 const SIDE_NAV = [...NAV, "vault"];
-const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing", KEY_LOCK = "moneyspace.autoSignOut";
+const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing", KEY_LOCK = "moneyspace.autoSignOut", KEY_SOURCE = "moneyspace.source";
 
 // Only display preferences and the sheet's ID are ever stored. Never tokens or data.
 const store = {
@@ -36,11 +38,16 @@ const standalone = isStandalone();
 
 const state = {
   mode: "out", session: null, sheetId: "", model: null, checkedAt: null, page: "home",
+  // Where the finance data is read from on this device: the spreadsheet, or the files in Drive.
+  source: store.get(KEY_SOURCE) === "drive" ? "drive" : "sheet", driveAccount: "", dataInfo: null,
   masked: store.get(KEY_MASK) === "1", busy: false, expired: false,
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
   region: REGIONS.india && store.get(KEY_REGION) === "india" ? "india" : "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: store.get(KEY_HOUSING) === "1" }, importRows: null,
 };
 let timer = null, expiryTimer = null, lastError = null, idleTimer = null, lastActive = Date.now();
+// Drive source: where the files are and the last good copy read. Sheet
+// source: the rows last read, for the move to Drive. Memory only.
+let driveWhere = null, driveCache = null, lastByKey = null;
 // Minutes without use before signing out by itself. 0 is off. A preference only.
 const lockMinutes = () => { const n = Number(store.get(KEY_LOCK)); return [5, 15, 30].includes(n) ? n : 0; };
 
@@ -50,7 +57,15 @@ const vaultApp = wireVault({ state, render: () => render(), store, $, download: 
 
 // ---- Errors in plain language ----------------------------------------------
 
+const DRIVE_SOURCE = {
+  not_found: ["The finance file was not found", "finance.json is no longer in this Drive account. Look in the Trash in Google Drive, or go back to the spreadsheet in Settings."],
+  forbidden: ["This Google account cannot open the finance file", "Sign in with the account that holds your MoneySpace files."],
+  api_disabled: ["Google Drive is not switched on for MoneySpace", "The Google Drive API has to be enabled once in the MoneySpace Cloud project."],
+  server: ["Google Drive had a temporary problem", "MoneySpace will retry shortly."],
+};
 function explain(error) {
+  if (error instanceof StoreError) return { title: "The finance file could not be used", text: error.message, kind: "store" };
+  if (state.source === "drive" && DRIVE_SOURCE[error?.code]) return { title: DRIVE_SOURCE[error.code][0], text: DRIVE_SOURCE[error.code][1], kind: "store" };
   if (error instanceof SchemaError) return { title: "The spreadsheet layout is not what MoneySpace expects", text: error.message, kind: "structure" };
   const code = error?.code ?? "failed";
   const table = {
@@ -80,7 +95,16 @@ const refresher = createRefresher({
   load: async () => {
     if (state.mode !== "live") throw new SheetsError("expired", "Not signed in.");
     if (isExpired(state.session)) throw new SheetsError("expired", "Google access has expired.");
+    if (state.source === "drive") {
+      // Unchanged files are not downloaded again, and a file that lost
+      // history is refused: the copy on screen stays.
+      const data = await loadData(state.session.token, driveWhere, driveCache, { today: todayISO() });
+      if (data !== driveCache) { data.model = decode(data.byKey); driveCache = data; }
+      state.dataInfo = data.info;
+      return { fingerprint: data.stamp, model: data.model };
+    }
     const { byKey, fingerprint } = await readSheet(state.session.token, state.sheetId);
+    lastByKey = byKey;
     return { fingerprint, model: decode(byKey) };
   },
   onData: ({ model }, at) => { state.model = model; state.checkedAt = at; state.loadProblem = null; lastError = null; state.busy = false; render(); },
@@ -107,7 +131,8 @@ function endSession() {
   refresher.reset();
   // The vault locks and forgets its storage with the session.
   vaultApp.end();
-  driveAccess = null; state.ui.driveTest = null;
+  driveAccess = null; state.ui.driveTest = null; state.ui.move = null;
+  driveWhere = null; driveCache = null; lastByKey = null; state.dataInfo = null; state.driveAccount = "";
   // What was typed or filtered belongs to the session that is ending.
   Object.assign(state.ui, { tx: {}, importDraft: null, cardQuery: "", cardAmount: "" });
   Object.assign(state, { mode: "out", session: null, model: null, checkedAt: null, busy: false, expired: false, loadProblem: null, candidates: null, needLink: false, importRows: null });
@@ -141,6 +166,28 @@ async function startLive(session) {
   armIdle();
   clearTimeout(expiryTimer);
   expiryTimer = setTimeout(() => { state.expired = true; state.session = null; clearTimeout(timer); render(); }, Math.max(0, session.expiresAt - Date.now()));
+  if (state.source === "drive") {
+    render();
+    try {
+      const account = await driveAccount(session.token), where = await locate(session.token);
+      if (state.session !== session) return;
+      state.driveAccount = account;
+      if (!where.financeId) throw new StoreError("missing", "");
+      driveWhere = where;
+    } catch (error) {
+      if (state.session !== session) return;
+      const account = state.driveAccount;
+      const problem = error.code === "missing"
+        ? { title: "No finance file in this Google account", text: `MoneySpace has not created a finance.json in the Drive of ${account || "this account"}. Sign in with the account that holds your MoneySpace files, or use the spreadsheet instead.` }
+        : explain(error);
+      endSession();
+      state.authProblem = problem;
+      render(); return;
+    }
+    await refresher.run();
+    schedule();
+    return;
+  }
   if (!state.sheetId) {
     render();
     try {
@@ -174,11 +221,13 @@ function useSheet(id) {
 }
 
 async function signIn() {
-  if (state.session && !state.expired && !isExpired(state.session) && state.sheetId) { state.mode = "live"; state.authProblem = null; state.busy = true; render(); await refresher.run(); schedule(); return; }
+  if (state.session && !state.expired && !isExpired(state.session) && (state.sheetId || state.source === "drive")) { state.mode = "live"; state.authProblem = null; state.busy = true; render(); await refresher.run(); schedule(); return; }
   const lookup = !state.sheetId;
   state.busy = true; state.authProblem = null; render();
   try {
-    await startLive(await signInWithPopup({ lookup, prompt: state.expired ? "" : "select_account" }));
+    await startLive(state.source === "drive"
+      ? await signInWithDrive({ choose: !state.expired, hint: state.expired ? state.driveAccount : "" })
+      : await signInWithPopup({ lookup, prompt: state.expired ? "" : "select_account" }));
   } catch (error) {
     state.busy = false;
     if (state.expired && state.model) { state.loadProblem = explain(error); render(); return; }
@@ -231,7 +280,7 @@ function inView() {
 
 function context() {
   const model = inView();
-  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes(), vault: state.page === "vault" ? vaultApp.context() : null };
+  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes(), source: state.source, dataInfo: state.dataInfo, driveAccount: state.driveAccount, vault: state.page === "vault" ? vaultApp.context() : null };
 }
 
 function navLinks(withLabels, list = NAV) {
@@ -305,7 +354,7 @@ function render() {
   // A passphrase being typed survives a redraw. It is held for this call only.
   const held = [...view.querySelectorAll("input[data-hold]")].map((el) => [el.id, el.value]);
   if (state.mode === "out" || state.mode === "choose") {
-    view.innerHTML = views.signIn({ busy: state.busy, error: state.authProblem, candidates: state.candidates, needLink: state.needLink, standalone });
+    view.innerHTML = views.signIn({ busy: state.busy, error: state.authProblem, candidates: state.candidates, needLink: state.needLink, standalone, drive: state.source === "drive" });
     document.title = "MoneySpace";
   } else if (!state.model) {
     view.innerHTML = state.loadProblem
@@ -325,7 +374,7 @@ function render() {
 
 function renderImport() {
   const el = $("import-result");
-  if (el) el.innerHTML = views.importResult(state.importRows, formatters(state.masked));
+  if (el) el.innerHTML = views.importResult(state.importRows, formatters(state.masked), { drive: state.source === "drive" && state.mode === "live" });
 }
 
 function route() {
@@ -343,8 +392,8 @@ function route() {
 // button needs it. The request must be the first thing the button does.
 let driveAccess = null;
 const DRIVE_TEXT = {
-  not_found: "The test file was not found in your Drive. It may have been deleted or moved to the Trash.",
-  forbidden: "This Google account cannot open the test file.",
+  not_found: "The file was not found in your Drive. It may have been deleted or moved to the Trash.",
+  forbidden: "This Google account cannot open the file.",
   api_disabled: "Google Drive is not switched on for MoneySpace yet. The Google Drive API has to be enabled once in the MoneySpace Cloud project.",
 };
 async function driveTest(work, choose = false) {
@@ -362,10 +411,58 @@ async function driveTest(work, choose = false) {
   render();
 }
 
+// Switches this device between the spreadsheet and the Drive files. The two
+// use different Google permissions, so the session ends and sign-in follows.
+function setSource(next) {
+  if (next === "drive") store.set(KEY_SOURCE, "drive"); else store.remove(KEY_SOURCE);
+  signOut();
+  state.source = next;
+  render();
+}
+
 // ---- Events ----------------------------------------------------------------
 
 const actions = {
   ...vaultApp.actions,
+  // Moving the data to Drive. The first button only counts; the second
+  // creates the files, in the account chosen in Google's window.
+  "move-preview": () => {
+    if (state.source !== "sheet" || !lastByKey) return;
+    const plan = preview(lastByKey);
+    state.ui.move = { plan: { rows: plan.rows, identical: plan.identical, bytes: plan.bytes } }; render();
+  },
+  "move-create": async () => {
+    if (state.source !== "sheet" || !lastByKey || !state.ui.move?.plan?.identical || state.ui.move.busy) return;
+    const plan = state.ui.move.plan;
+    state.ui.move = { plan, busy: true }; render();
+    try {
+      driveAccess = await requestVaultWrite(Date.now(), { choose: true });
+      state.ui.move = { plan, done: await migrate(driveAccess.token, lastByKey) };
+    } catch (error) {
+      state.ui.move = { plan, error: error instanceof StoreError ? error.message : DRIVE_TEXT[error?.code] ?? (explain(error).text || "Try again in a moment.") };
+    }
+    render();
+  },
+  "source-drive": () => setSource("drive"),
+  "source-sheet": () => setSource("sheet"),
+  "import-save": async () => {
+    const say = (text) => { const el = $("import-copied"); if (el) el.textContent = text; };
+    const picked = pickedImport();
+    if (!picked.length) { say("No rows are ticked."); return; }
+    if (state.source !== "drive" || !driveWhere?.manualId) { say("This Drive account has no manual.json yet."); return; }
+    say("Saving to Google Drive.");
+    try {
+      const account = importAccount();
+      const records = picked.map((row) => {
+        const cells = ledgerRow(row, account);
+        const data = Object.fromEntries(LEDGER_HEADER.map((name, i) => [name, name === "Amount USD" ? Number(cells[i]) : cells[i]]).filter(([, value]) => value !== ""));
+        return { id: String(data["Transaction ID"]), table: "transactions", data };
+      });
+      const out = await addManual(state.session.token, driveWhere.manualId, records);
+      await refresher.run();
+      say(out.added ? `${out.added} row${out.added > 1 ? "s" : ""} saved to your manual records.${out.added < records.length ? ` ${records.length - out.added} were already there.` : ""}` : "These rows were already in your manual records. Nothing was added.");
+    } catch (error) { say(`Not saved. ${error instanceof StoreError ? error.message : explain(error).text}`); }
+  },
   "drive-test-open": () => driveTest((token) => openTest(token)),
   "drive-test-account": () => { state.ui.driveTest = null; driveTest((token) => openTest(token), true); },
   "drive-test-write": () => driveTest(async (token, kept) => writeTest(token, kept?.fileId ?? (await openTest(token)).fileId)),

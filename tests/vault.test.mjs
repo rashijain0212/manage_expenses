@@ -247,7 +247,7 @@ test("backup and restore: the file is ciphertext, needs its passphrase, and repl
   const before = JSON.stringify(storage.peek());
   await assert.rejects(() => v.restore(file, OTHER), (e) => e.code === "wrong");
   await assert.rejects(() => v.restore("{}", PASS), (e) => e.code === "format");
-  await assert.rejects(() => v.restore(file.replace(/"body":"(.{20})./, '"body":"$1A'), PASS));
+  await assert.rejects(() => v.restore(file.replace(/"body":"(.{20})(.)/, (m, head, c) => `"body":"${head}${c === "A" ? "B" : "A"}`), PASS));
   assert.equal(JSON.stringify(storage.peek()), before, "a backup that does not open changes nothing");
   await v.restore(file, PASS);
   assert.deepEqual(v.items.map((i) => i.id), ["a:acct-1"]);

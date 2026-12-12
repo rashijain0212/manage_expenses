@@ -6,7 +6,7 @@ export function fakeDrive({ foreign = [], account = "owner@example.test" } = {})
   const files = new Map(), calls = []; let n = 0;
   for (const f of foreign) files.set(f.id, { ...f, foreign: true });
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
-  const meta = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: false, shared: f.shared ?? false, ownedByMe: true, parents: f.parents ?? [] });
+  const meta = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: f.trashed ?? false, md5Checksum: String((f.text ?? '').length) + ':' + [...(f.text ?? '')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7), shared: f.shared ?? false, ownedByMe: true, parents: f.parents ?? [] });
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(String(input)), method = init.method ?? "GET", body = typeof init.body === "string" ? init.body : "";
     calls.push({ method, url: String(input), auth: init.headers?.Authorization ?? "", body });

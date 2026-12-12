@@ -1,0 +1,125 @@
+// Finance data in Drive: locating, loading, moving and manual records. Invented data only.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fakeDrive } from "./fakedrive.mjs";
+import { MANUAL_FILE, addManual, emptyManual, loadData, locate, mergeManual, migrate, parseManual, preview } from "../src/drivedata.mjs";
+import { FINANCE_FILE, parseStore } from "../src/datastore.mjs";
+import { decode } from "../src/schema.mjs";
+import { sampleValues } from "../src/sample.mjs";
+
+const TODAY = "2026-12-11";
+const sheet = () => sampleValues(TODAY);
+const at = () => "2026-12-11T10:00:00Z";
+const setup = async () => { const drive = fakeDrive(); const made = await migrate("t", sheet(), { fetchImpl: drive.fetchImpl, now: at }); return { drive, made, where: await locate("t", drive.fetchImpl) }; };
+const edit = (drive, id, change) => { const f = drive.files.get(id); const doc = JSON.parse(f.text); change(doc); f.text = JSON.stringify(doc); };
+const manualTx = (id, amount = 9.5) => ({ id, table: "transactions", data: { Date: "2026-12-09", "Amount USD": amount, Merchant: "Hand Entered Shop", "Spending status": "Included", Account: "Everyday Checking" } });
+
+test("preview: same counts on both sides and identical data, without touching Drive", () => {
+  const p = preview(sheet(), { now: at });
+  assert.ok(p.rows.length >= 5);
+  assert.ok(p.rows.every((r) => r.sheet === r.file), JSON.stringify(p.rows));
+  assert.equal(p.identical, true);
+  assert.ok(p.bytes > 1000);
+});
+
+test("move: creates finance.json and manual.json once, private, and the app then reads the same data", async () => {
+  const { drive, made, where } = await setup();
+  assert.deepEqual([...drive.files.values()].map((f) => f.name).sort(), ["MoneySpace", FINANCE_FILE, MANUAL_FILE].sort());
+  assert.deepEqual([where.financeId, where.manualId], [made.financeId, made.manualId]);
+  assert.equal(made.private, true);
+  assert.equal(made.account, "owner@example.test");
+  assert.ok(drive.calls.every((c) => !/permissions/.test(c.url)), "no sharing permission is added");
+  assert.ok(drive.calls.every((c) => !/spreadsheets/.test(c.url)), "the spreadsheet is not written or read by the move");
+  const loaded = await loadData("t", where, null, { today: TODAY, fetchImpl: drive.fetchImpl });
+  assert.deepEqual(decode(loaded.byKey), decode(sheet()));
+  assert.deepEqual([loaded.info.revision, loaded.info.manual], [1, 0]);
+});
+
+test("move: never replaces a finance file that exists", async () => {
+  const { drive, made } = await setup();
+  const before = drive.files.get(made.financeId).text;
+  await assert.rejects(() => migrate("t", sheet(), { fetchImpl: drive.fetchImpl }), (e) => e.code === "exists");
+  assert.equal(drive.files.get(made.financeId).text, before);
+  assert.equal(drive.files.size, 3);
+});
+
+test("load: unchanged files are not downloaded again; a refresh is picked up", async () => {
+  const { drive, where } = await setup();
+  const first = await loadData("t", where, null, { today: TODAY, fetchImpl: drive.fetchImpl });
+  const n = drive.calls.length;
+  const second = await loadData("t", where, first, { today: TODAY, fetchImpl: drive.fetchImpl });
+  assert.equal(second, first);
+  assert.ok(drive.calls.slice(n).every((c) => !/alt=media/.test(c.url)), "only the two small metadata requests");
+  assert.equal(drive.calls.length - n, 2);
+  edit(drive, where.financeId, (d) => { d.revision = 2; d.source = "Daily refresh"; d.tables.transactions.push({ "Transaction ID": "new-1", Date: "2026-12-10", "Amount USD": 3, Merchant: "Test Kiosk", "Spending status": "Included" }); });
+  const third = await loadData("t", where, first, { today: TODAY, fetchImpl: drive.fetchImpl });
+  assert.notEqual(third.stamp, first.stamp);
+  assert.deepEqual([third.info.revision, third.info.source], [2, "Daily refresh"]);
+  assert.equal(decode(third.byKey).transactions.length, decode(first.byKey).transactions.length + 1);
+});
+
+test("load: a refresh that lost history, or a damaged or binned file, is refused and the last good copy stays", async () => {
+  const { drive, where } = await setup();
+  const good = await loadData("t", where, null, { today: TODAY, fetchImpl: drive.fetchImpl });
+  const text = drive.files.get(where.financeId).text;
+  const oldMonth = JSON.parse(text).tables.transactions.map((r) => String(r.Date).slice(0, 7)).filter((m) => m < "2026-12").sort()[0];
+  assert.ok(oldMonth, "the sample has a finished month");
+  edit(drive, where.financeId, (d) => { d.revision = 2; d.tables.transactions = d.tables.transactions.filter((r) => !String(r.Date).startsWith(oldMonth)); });
+  await assert.rejects(() => loadData("t", where, good, { today: TODAY, fetchImpl: drive.fetchImpl }), (e) => e.code === "regressed" && e.message.includes(oldMonth));
+  for (const bad of [text.slice(0, 500), "", "<html>", '{"format":"moneyspace-finance"}']) {
+    drive.files.get(where.financeId).text = bad;
+    await assert.rejects(() => loadData("t", where, good, { today: TODAY, fetchImpl: drive.fetchImpl }), (e) => ["corrupt", "empty", "invalid"].includes(e.code), bad.slice(0, 10));
+  }
+  drive.files.get(where.financeId).text = text;
+  drive.files.get(where.financeId).trashed = true;
+  await assert.rejects(() => loadData("t", where, good, { today: TODAY, fetchImpl: drive.fetchImpl }), (e) => e.code === "trashed");
+  drive.files.get(where.financeId).trashed = false;
+  drive.files.delete(where.financeId);
+  await assert.rejects(() => loadData("t", where, good, { today: TODAY, fetchImpl: drive.fetchImpl }), (e) => e.code === "not_found");
+  await assert.rejects(() => loadData("t", { financeId: "" }, null, {}), (e) => e.code === "missing");
+});
+
+test("manual records: saved once, shown with the finance data, and untouched by a refresh", async () => {
+  const { drive, where } = await setup();
+  const opts = { fetchImpl: drive.fetchImpl, now: at };
+  const base = await loadData("t", where, null, { today: TODAY, fetchImpl: drive.fetchImpl });
+  assert.deepEqual(await addManual("t", where.manualId, [manualTx("m-1"), manualTx("m-2", 4)], opts), { added: 2, total: 2, revision: 2 });
+  assert.deepEqual(await addManual("t", where.manualId, [manualTx("m-1"), manualTx("m-3", 1)], opts), { added: 1, total: 3, revision: 3 }, "the same record is not stored twice");
+  assert.deepEqual(await addManual("t", where.manualId, [manualTx("m-1")], opts), { added: 0, total: 3, revision: 3 }, "nothing new: nothing written");
+  const withManual = await loadData("t", where, base, { today: TODAY, fetchImpl: drive.fetchImpl });
+  const n = decode(base.byKey).transactions.length;
+  assert.equal(decode(withManual.byKey).transactions.length, n + 3);
+  assert.deepEqual([withManual.info.manual, withManual.info.manualShown], [3, 3]);
+  // The refresh replaces finance.json whole. It does not know about manual records.
+  const manualBefore = drive.files.get(where.manualId).text;
+  edit(drive, where.financeId, (d) => { d.revision = 2; d.tables.transactions.push({ "Transaction ID": "m-2", Date: "2026-12-09", "Amount USD": 4, Merchant: "Hand Entered Shop", "Spending status": "Included" }); });
+  const after = await loadData("t", where, withManual, { today: TODAY, fetchImpl: drive.fetchImpl });
+  assert.equal(drive.files.get(where.manualId).text, manualBefore, "manual.json is not touched by a refresh");
+  assert.equal(decode(after.byKey).transactions.length, n + 3, "the bank's copy of m-2 replaces the hand-entered one: no duplicate");
+  assert.equal(after.info.manualShown, 2);
+  // finance.json was never written by adding manual records.
+  assert.ok(drive.calls.filter((c) => c.method === "PATCH").every((c) => c.url.includes(where.manualId)));
+});
+
+test("manual records: a malformed file is refused and never overwritten", async () => {
+  const { drive, where } = await setup();
+  const good = JSON.stringify(emptyManual(at()));
+  for (const bad of ["", "{", "[]", '{"format":"moneyspace-finance"}', JSON.stringify({ ...emptyManual(at()), schema: 2 }), JSON.stringify({ ...emptyManual(at()), records: [{ id: "x", table: "vault", data: {} }] }), JSON.stringify({ ...emptyManual(at()), records: [{ id: "", table: "transactions", data: {} }] }), JSON.stringify({ ...emptyManual(at()), records: [{ id: "x", table: "transactions", data: { a: { b: 1 } } }] })]) {
+    assert.throws(() => parseManual(bad), (e) => ["empty", "corrupt", "invalid"].includes(e.code), bad.slice(0, 30));
+    drive.files.get(where.manualId).text = bad;
+    await assert.rejects(() => addManual("t", where.manualId, [manualTx("m-9")], { fetchImpl: drive.fetchImpl }));
+    assert.equal(drive.files.get(where.manualId).text, bad);
+    await assert.rejects(() => loadData("t", where, null, { today: TODAY, fetchImpl: drive.fetchImpl }));
+  }
+  assert.doesNotThrow(() => parseManual(good));
+  assert.deepEqual(mergeManual(parseStore(drive.files.get(where.financeId).text), parseManual(good)).added, 0);
+});
+
+test("locate: two finance files are reported, neither is chosen; an empty Drive finds nothing", async () => {
+  const empty = fakeDrive();
+  assert.deepEqual(await locate("t", empty.fetchImpl), { folderId: "", financeId: "", manualId: "" });
+  const { drive, where } = await setup();
+  drive.files.set("second_finance_file_id", { ...drive.files.get(where.financeId), id: "second_finance_file_id" });
+  await assert.rejects(() => locate("t", drive.fetchImpl), (e) => e.code === "several");
+});

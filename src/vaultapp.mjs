@@ -47,7 +47,11 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   // browser blocks Google's window. The finance data is out of reach.
   async function needWrite() {
     if (isSample() || (write && now() < write.expiresAt - 30_000)) return;
-    write = await requestVaultWrite();
+    // Signed in to Drive already: the vault lives in that same account.
+    if (state.session?.drive && now() < state.session.expiresAt - 30_000) { write = { token: state.session.token, expiresAt: state.session.expiresAt }; return; }
+    // Otherwise Google shows its account list the first time, so the vault's
+    // account is chosen on purpose.
+    write = await requestVaultWrite(now(), { choose: !write });
   }
 
   function fail(title, error) {

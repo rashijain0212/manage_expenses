@@ -72,7 +72,7 @@ export function signInWithPopup({ lookup = false, prompt = "select_account" } = 
 // It carries the one permission above and none of those granted at sign-in.
 // `choose` makes Google show its account list, so Drive can be a different
 // account from the one that reads the spreadsheet.
-export function requestVaultWrite(now = Date.now(), { choose = false } = {}) {
+export function requestVaultWrite(now = Date.now(), { choose = false, hint = "" } = {}) {
   return new Promise((resolve, reject) => {
     const gis = globalThis.google?.accounts?.oauth2;
     if (!gis) return reject(authError("gis_missing"));
@@ -87,8 +87,14 @@ export function requestVaultWrite(now = Date.now(), { choose = false } = {}) {
       },
       error_callback: (error) => reject(authError(error?.type === "popup_failed_to_open" ? "popup_blocked" : error?.type === "popup_closed" ? "popup_closed" : "failed")),
     });
-    client.requestAccessToken({ prompt: choose ? "select_account" : "" });
+    client.requestAccessToken({ prompt: choose ? "select_account" : "", ...(hint ? { login_hint: hint } : {}) });
   });
+}
+
+// Sign-in when the finance data is kept in Drive: the same narrow Drive
+// permission, and no access to Google Sheets at all.
+export async function signInWithDrive({ choose = true, hint = "" } = {}) {
+  return { ...(await requestVaultWrite(Date.now(), { choose, hint })), drive: true, canLookup: false };
 }
 
 function randomState() {

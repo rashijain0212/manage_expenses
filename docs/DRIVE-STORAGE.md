@@ -6,17 +6,28 @@ Status on 2026-12-11, branch `feature/drive-storage` (built on `feature/secure-v
 
 | Item | State | Kind of test |
 | --- | --- | --- |
-| Drive client (`src/drive.mjs`): find, create, read, replace a file | Implemented | Unit, and a browser run against a faked Drive |
+| Drive client: find, create, read, replace a file | Implemented | Unit; browser against a faked Google; real Google through the test panel |
+| App creates, reads and updates a private Drive file across sessions | Shown | Real Google, synthetic file, reported by the owner |
+| ChatGPT reads and replaces the file the app created, same file ID | Shown | Real Google, interactive, reported by ChatGPT |
+| App reads back ChatGPT's change | Not yet confirmed | The owner presses Read the test file again |
 | Vault stored as one encrypted file in Drive | Implemented | 24 unit tests, 56 browser checks against a faked Google |
-| Finance file format, validation, sheet-to-file conversion (`src/datastore.mjs`) | Implemented | 9 unit tests |
-| Existing app behaviour | Unchanged | 148 unit tests, 39 browser checks |
-| App reading finance data from Drive | Not started | none |
-| Manual records file written by the app | Not started | none |
-| Anything against the real Google Drive | Blocked: Drive API is off in the Cloud project | none |
-| ChatGPT replacing a file the app created | Not tested | none |
-| ChatGPT writing unattended on a schedule | Not shown; an earlier scheduled test was blocked before its first write | none |
+| Finance file format, validation, sheet conversion | Implemented | 9 unit tests |
+| App reads finance data from Drive, with last-good handling | Implemented, behind a per-device switch | 8 unit tests, 44 browser checks against a faked Google |
+| Move screen (preview, create, switch, switch back) | Implemented | Same 44 browser checks |
+| `manual.json` and saving imported rows to it | Implemented | Same tests |
+| Spreadsheet mode | Unchanged and still the default | 39 browser checks |
+| ChatGPT writing unattended on a schedule | Not shown | Prompt below |
+| The real data moved | Not done; needs the owner's approval | none |
 | iPhone Safari and installed app | Not tested | none |
 | Independent security review of the Vault | Not done | none |
+
+Unit tests: 160. All browser checks use a faked Google and invented data.
+
+## Which Google account
+
+Files made under `drive.file` live in the Drive of the account that gave consent. The refresh reaches them only if it is connected to that same account. The first real test failed with a 404 for exactly this reason: the app had been given Drive access with a different account from the one the refresh uses. The app now shows Google's account list whenever it first asks for Drive access, and names the Drive account in Settings.
+
+The Drive account does not have to be the account that owns the spreadsheet or the Cloud project.
 
 ## Does the architecture meet the requirements?
 
@@ -123,28 +134,57 @@ These need the owner's Google sign-in and cannot be done from here.
 
 No billing account is needed for either.
 
-## Migration (not started)
+## Moving the data
 
-Planned to run in the browser, so the data goes from Google to Google and through nothing else: the app reads the spreadsheet with the read-only access it has today, converts it with `fromSheet`, shows a count per table beside the sheet's counts, and creates `finance.json` only when the owner confirms. The spreadsheet is not changed and stays as the backup.
+Built, not yet run on real data. In Settings, under Where your data is kept:
+
+1. **Preview the move** counts the rows in each sheet tab beside the records the file would hold, and checks that the file reads back as exactly the same data. Nothing leaves the browser.
+2. **Create the files in Drive** asks Google which account to use, then creates `finance.json` and an empty `manual.json`, reads `finance.json` back and compares it. It stops if that account already has a `finance.json` from MoneySpace. The spreadsheet is only read.
+3. **Use Drive on this device** switches this device to the Drive files. Sign-in then asks for `drive.file` only, with no access to Google Sheets.
+4. **Go back to the spreadsheet on this device** undoes step 3. The spreadsheet stays as the backup.
+
+The data goes from Google to Google through the browser and nothing else.
+
+After the move, the refresh must write `finance.json`, not the spreadsheet, or the two drift apart. Order for the real switch: verify unattended writes, move, point the refresh at `finance.json`, compare one day's result with the spreadsheet, then switch devices.
+
+## Reading from Drive
+
+- Every minute the app asks Drive for the two files' checksums. It downloads a file only when its checksum changed.
+- A new `finance.json` is validated, then compared with the copy already on screen. If a finished month has fewer transactions, the revision went down, or a required table was emptied, the new copy is refused, a warning says why, and the copy on screen stays. Reloading the app accepts the new file.
+- A damaged, cut-off, missing or binned file is reported and the copy on screen stays.
+- The last good copy is kept in memory only. Nothing financial is stored on the device.
+
+## Records entered by hand
+
+`manual.json` holds records the owner adds: today, rows from the import helper. Each has a stable ID. When the app reads, it adds them to the finance data unless the refresh has since delivered a record with the same ID. The refresh never writes this file, so it cannot remove or overwrite them.
+
+```json
+{ "format": "moneyspace-manual", "schema": 1, "revision": 2, "updatedAt": "2026-12-11T15:00:00Z",
+  "records": [{ "id": "imp-1", "table": "transactions", "addedAt": "2026-12-11T15:00:00Z", "data": { "Date": "2026-12-09", "Amount USD": 21.5, "Merchant": "Hand Entered Bookshop" } }] }
+```
 
 ## Prompt for ChatGPT: unattended write test
 
+Replace `<FILE_ID>` with the ID shown in Settings, Drive storage test.
+
 ```text
-MoneySpace Drive test, synthetic data only. Do not read or change any real financial file, any spreadsheet, or any file named vault.enc.json.
+MoneySpace unattended Drive test. Synthetic data only. Work on exactly one file: Google Drive file ID <FILE_ID> (finance.test.json, in the folder MoneySpace-Test). Do not open, create, change or delete any other file. Never touch finance.json, manual.json, vault.enc.json or any spreadsheet.
 
-Part 1, now, interactive:
-1. In my Google Drive create a folder "MoneySpace-Test" and in it a file "finance.test.json" with this exact content:
-{"format":"moneyspace-finance","schema":1,"revision":1,"updatedAt":"<current UTC time, ISO 8601>","source":"test","tables":{"accounts":[{"Account":"Test Checking","Type":"Bank","Balance USD":100}],"spending":[],"deadlines":[],"transfers":[],"settings":[],"transactions":[{"Transaction ID":"t-1","Date":"2026-12-01","Amount USD":5,"Merchant":"Test Shop","Spending status":"Included"}]}}
-2. Report the file ID and confirm it is shared with nobody.
+Schedule a one-time task for 15 minutes from now. It must run with nobody present and no approval click. When it runs:
 
-Part 2, scheduled, unattended: schedule a one-time task 15 minutes from now that does the following with nobody present:
-1. Read finance.test.json by its file ID. If it is not valid JSON with "format":"moneyspace-finance", stop and report.
-2. Add one transaction {"Transaction ID":"t-2","Date":"2026-12-02","Amount USD":7,"Merchant":"Test Cafe","Spending status":"Included"}. If t-2 is already there, do not add it again.
-3. Set "revision" to the old value plus 1 and "updatedAt" to the current time.
-4. Replace the content of the same file. Do not create a new file.
-5. Read the file again. Confirm: same file ID, revision is 2, exactly two transactions, sharing unchanged.
+1. Download the file by ID. Record its "revision" (call it N) and the number of items in tables.transactions (call it T). If the content is not valid JSON, or "format" is not "moneyspace-finance", or "schema" is not 1, stop and report. Change nothing.
+2. Build the new content in memory from the downloaded content:
+   - Keep every existing field and every existing transaction exactly as it is.
+   - If no transaction has "Transaction ID" equal to "auto-<N+1>", append {"Transaction ID":"auto-<N+1>","Date":"2026-12-03","Amount USD":9,"Merchant":"Scheduled Test Shop","Spending status":"Included"}.
+   - Set "revision" to N+1, "updatedAt" to the current UTC time in ISO 8601, "source" to "ChatGPT scheduled".
+3. Check the new content before writing: valid JSON, revision is N+1, transaction count is T+1, every earlier Transaction ID still present. If any check fails, stop and report. Change nothing.
+4. Replace the content of the same file ID. Do not create a new file and do not use a staging file.
+5. Download the file again and verify: same file ID, revision N+1, T+1 transactions, last one is auto-<N+1>, sharing still owner only.
 
-Afterwards report, for each step, whether it ran unattended, the file ID before and after, the revision before and after, and any error word for word. If the scheduled run was blocked, say at which step and with what message. Do not report success for a step that did not run.
-
-Part 3, later, only after Claude says the app has created its own test file: repeat Part 2 on the file ID Claude gives you, to show you can replace a file that the MoneySpace app created.
+Afterwards report, without my asking:
+- Whether the task started by itself at the scheduled time, and the actual start time.
+- For each step 1 to 5: done or not done, and any error message word for word.
+- N and T before, revision and transaction count after.
+- Whether anything asked for confirmation or approval during the run.
+If the run was blocked or did not start, say at which point and why. Do not report a step as done unless it ran in the scheduled task itself. Do not repeat the steps interactively to make up for a failed scheduled run.
 ```
