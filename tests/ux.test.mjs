@@ -8,6 +8,9 @@ import { wireVault } from "../src/vaultapp.mjs";
 import { fakeDrive } from "./fakedrive.mjs";
 import * as views from "../src/ui/views.mjs";
 import { formatters } from "../src/ui/html.mjs";
+// The Cards page shows one section at a time; these checks read all four.
+const allCredit = (c) => ["guide", "payments", "cards", "health"].map((t) => views.credit({ ...c, ui: { ...c.ui, creditTab: t } })).join("");
+
 
 test("an account is named by its institution and product, from the recorded institution only", () => {
   assert.equal(accountTitle({ name: "Total Checking", institution: "Summit Bank" }), "Summit Bank Total Checking");
@@ -29,8 +32,8 @@ test("an account is named by its institution and product, from the recorded inst
   const page = views.accounts(ctx);
   assert.match(page, /<strong>Alpha Bank Checking<\/strong><span>Checking account<\/span>/);
   assert.match(page, /<strong>Gamma Invest IRA<\/strong><span>Retirement account<\/span>/);
-  assert.match(views.credit(ctx), /Plain Issuer No Limit Card/);
-  assert.doesNotMatch(views.credit(ctx), /Red Issuer Red Card/, "Red Card already carries its issuer's name");
+  assert.match(allCredit(ctx), /Plain Issuer No Limit Card/);
+  assert.doesNotMatch(allCredit(ctx), /Red Issuer Red Card/, "Red Card already carries its issuer's name");
 });
 
 const vaultPage = (vault) => views.vault({ model: decode(values()), today: TODAY, f: formatters(false, "USD"), ui: {}, mode: "live", vault });

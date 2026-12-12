@@ -219,7 +219,8 @@ test("credit report rows come from Settings and hide in privacy mode", async () 
   const settings = [["Key", "Value"], ["Credit score", 702], ["Credit score model", "Test Score 9"], ["Credit score source", "Test Bureau"], ["Reported utilization", 0.0412], ["Total reported credit limit", 9000], ["Credit inquiries", 3], ["Zolve statement closing date", "2026-12-19"], ["Zolve available credit", 14000], ["Reconciliation note", "prior statement reported paid"], ["Oldest account age", "4 yr 10 mo"], ["Payment history", 1], ["Amex reported limit", 26000]];
   const m = model({ settings });
   const ctx = (masked) => ({ model: m, today: TODAY, f: formatters(masked), ui: { month: null }, mode: "live", checkedAt: 0, standalone: false });
-  const open = views.credit(ctx(false));
+  const allCredit = (c) => ["guide", "payments", "cards", "health"].map((t) => views.credit({ ...c, ui: { ...c.ui, creditTab: t } })).join("");
+  const open = allCredit(ctx(false));
   assert.match(open, /702/);
   assert.match(open, /Reported utilization<\/dt><dd class="num">4\.12%/);
   assert.match(open, /\$9,000\.00/);
@@ -229,7 +230,7 @@ test("credit report rows come from Settings and hide in privacy mode", async () 
   assert.match(open, /Single accounts, as last reported[\s\S]*Amex reported limit<\/dt><dd class="num">\$26,000\.00/);
   assert.doesNotMatch(open, /Zolve statement closing date|Zolve available credit|Reconciliation note/, "only report metrics are listed");
   assert.match(open, /Test Score 9 from Test Bureau/);
-  const hidden = views.credit(ctx(true));
+  const hidden = allCredit(ctx(true));
   assert.doesNotMatch(hidden, /702|4\.12|9,000/);
 });
 

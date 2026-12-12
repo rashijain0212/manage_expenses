@@ -12,6 +12,9 @@ import { deadlines, isHousing, sameAccount } from "../src/calc.mjs";
 import { offerItem } from "../src/ui/pages/shared.mjs";
 import * as views from "../src/ui/views.mjs";
 import { formatters } from "../src/ui/html.mjs";
+// The Cards page shows one section at a time; these checks read all four.
+const allCredit = (c) => ["guide", "payments", "cards", "health"].map((t) => views.credit({ ...c, ui: { ...c.ui, creditTab: t } })).join("");
+
 
 const RULES = ["Card", "Benefit / category", "Rate", "Unit", "Start", "End / duration", "Cap", "Conditions / notes", "Status", "Applies to", "Merchants", "Purchase types", "Payment method", "Activation", "Cap group", "Cap type", "Cap remaining", "Verified", "Excluded merchants"];
 const rule = (o) => RULES.map((h) => o[h] ?? "");
@@ -263,7 +266,7 @@ test("a request that never answers is given up on", async () => {
 });
 
 test("with amounts hidden the page holds no balance or limit in its markup", () => {
-  const page = (masked) => views.credit({ model: model(), today: TODAY, f: formatters(masked, "USD"), ui: { month: "2026-12" }, mode: "live", checkedAt: 0, standalone: false });
+  const page = (masked) => allCredit({ model: model(), today: TODAY, f: formatters(masked, "USD"), ui: { month: "2026-12" }, mode: "live", checkedAt: 0, standalone: false });
   assert.ok(page(false).includes("data-balance"));
   assert.ok(!page(true).includes("data-balance") && !page(true).includes("data-limit"));
 });

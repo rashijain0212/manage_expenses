@@ -115,6 +115,7 @@ a { color: var(--accent); }
 #freshness { color: var(--ink-3); font-size: 13px; line-height: 20px; min-height: 20px; }
 .top-actions { display: flex; gap: 8px; flex: none; }
 .top .top-settings { display: none; }
+.top .top-settings[aria-current="page"] { color: var(--accent); border-color: var(--accent); }
 .tabbar { display: none; }
 
 /* ---- Controls ---- */

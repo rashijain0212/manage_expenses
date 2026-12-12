@@ -379,6 +379,9 @@ test("changing a row changes the answer, with no rate in the code", async () => 
 // ---- Household cards: compared for rewards only ----------------------------
 import * as calc from "../src/calc.mjs";
 import { cardBenefits, reminders, todayPicks, guideChoices } from "../src/benefits.mjs";
+// The Cards page shows one section at a time; these checks read all four.
+const allCredit = (c) => ["guide", "payments", "cards", "health"].map((t) => views.credit({ ...c, ui: { ...c.ui, creditTab: t } })).join("");
+
 const HH = [...HEAD2, "Owner", "Connection", "Eligibility state", "Reward currency", "Active days", "Cap group"];
 const hh = (o) => HH.map((h) => o[h] ?? "");
 const H = (card, category, rate, o = {}) => hh({ Card: card, "Benefit / category": category, Rate: rate, Unit: "%", Status: "Verified", Owner: "Partner", Connection: "Not connected", ...o });
@@ -425,11 +428,11 @@ test("the household view compares both people's cards and says whose each is", (
   assert.match(page, /Not a connected account: balance and available credit are not known/);
   assert.match(views.cardGuideResult(ctx(m, { cardQuery: "Shell", cardScope: "mine" })), /Best card for Shell<\/span>\s*<div class="pick-head"><strong>Blue Card<\/strong>/);
   // The selector and the owner's name come from the sheet.
-  const whole = views.credit(ctx(m));
+  const whole = allCredit(ctx(m));
   assert.match(whole, /data-action="card-scope" data-value="household" aria-pressed="true">Household</);
   assert.match(whole, /data-action="card-scope" data-value="others" aria-pressed="false">Partner’s cards</);
   assert.match(whole, /Household cards are compared for rewards only/);
-  assert.doesNotMatch(views.credit(ctx(decode(values({ benefits: [HEAD2, EVERY, BLUE2] })))), /card-scope/);
+  assert.doesNotMatch(allCredit(ctx(decode(values({ benefits: [HEAD2, EVERY, BLUE2] })))), /card-scope/);
   assert.deepEqual(guideChoices(m).owners, ["Partner"]);
 });
 
@@ -453,7 +456,7 @@ test("each phone wallet is its own way to pay", () => {
   assert.deepEqual([rate("wallet:samsung pay", "Blue Card"), rate("wallet:samsung pay", "Amber Card")], [2, 3]);
   assert.deepEqual([rate("card", "Blue Card"), rate("card", "Amber Card")], [2, 1.5]);
   assert.equal(pick(m, "Quiet Corner Books").best.needs, "Apple Pay");
-  const whole = views.credit(ctx(m));
+  const whole = allCredit(ctx(m));
   assert.match(whole, /data-action="card-method" data-value="wallet:apple pay"[^>]*>Apple Pay</);
   assert.match(whole, /data-action="card-method" data-value="wallet:samsung pay"[^>]*>Samsung Pay</);
   assert.match(views.cardGuideResult(ctx(m, { cardQuery: "Quiet Corner Books", cardMethod: "wallet:samsung pay" })), /Partner’s Amber Card<\/strong><span class="rate">up to 3%/);
@@ -608,8 +611,8 @@ test("where the purchase is made rules channel-limited rates in or out", () => {
   assert.deepEqual([at("Macy's", "store").rate, at("Macy's", "online").rate, at("Macy's", "online").conditional], [2, 3, true]);
   assert.match(at("Macy's", "any").conditions.join(" "), /Direct online purchases only/);
   assert.deepEqual([at("Marriott", "online").rate, at("Marriott", "portal").rate], [2, 6]);
-  assert.match(views.credit(ctx(m)), /data-action="card-channel" data-value="portal"/);
-  assert.doesNotMatch(views.credit(ctx(world([X_EVERY, X_BLUE]))), /card-channel/);
+  assert.match(allCredit(ctx(m)), /data-action="card-channel" data-value="portal"/);
+  assert.doesNotMatch(allCredit(ctx(world([X_EVERY, X_BLUE]))), /card-channel/);
 });
 
 test("the sheet's word on phone wallets replaces what the app assumed, and a blank stays unknown", () => {
