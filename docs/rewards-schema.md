@@ -36,6 +36,7 @@ One row per reward rule.
 | `Purchase types` | optional | list of categories (see below) | Categories the rule covers |
 | `Excluded merchants` | optional | list | Merchant names or categories the rule leaves out |
 | `Payment method` | optional | `Wallet`, `Card`, `Any` | `Wallet`: phone wallet only. `Card`: card number or physical card only |
+| `Card network` | optional | `Visa`, `Mastercard`, `Amex`, `Discover` | The network the card runs on. See "Card network" below |
 | `Activation` | optional | `Required`, `Activated`, `Not needed`, `Unknown` | `Required` and `Unknown` make the reward conditional |
 | `Verified` | optional | `Yes`, `No` | Overrides what `Status` says |
 | `Cap group` | optional | text | Rules of one card with the same value share one cap |
@@ -110,7 +111,7 @@ One row per merchant. It tells the app what a merchant sells and how it can be p
 | `Services` | optional | list of categories, usual one first | What the merchant sells. The first is assumed; the user can switch to another |
 | `Subcategory` | optional | text | Finer detail, for reference |
 | `Wallet accepted` | optional | `Yes`, `No`, wallet names (`Apple Pay, Google Pay`), blank | `No`: rates that need a phone wallet are left out. Named wallets: those are accepted, others are not known. Blank or any other text: not known, so a wallet rate is shown as conditional. A row here replaces anything the app assumed about the merchant |
-| `Card networks` | optional | list of `Visa`, `Mastercard`, `Amex`, `Discover` | When set, only these networks can be used |
+| `Card networks` | optional | list of `Visa`, `Mastercard`, `Amex`, `Discover` | When set, only these networks can be used: a card on another network is left out of the first choice and the backup. A card whose network is not recorded is shown as conditional with "Check that this card is one". Blank: nothing is assumed |
 | `Card fee %` | optional | number 0–100 | Surcharge for paying by card |
 | `Non-card discount USD` | optional | money | Saved per bill by not paying with a card (autopay from a bank account) |
 | `Discount requires` | optional | text | For example `Autopay from a checking account` |
@@ -165,3 +166,27 @@ How a welcome bonus is used in a recommendation:
 - Points, never converted to cash.
 - After fees and discounts: the card fee and the non-card discount from the Merchant Directory, with the bill size above which a card comes out ahead.
 - When the merchant's category is unknown, the app asks the user and names the promotions that could apply.
+
+
+## Card network
+
+Optional column `Card network`, with the same header in `Card Benefits` and `Household Card Benefits`. It may sit anywhere after the existing columns.
+
+- Values: `Visa`, `Mastercard`, `Amex`, `Discover`. `American Express`, `Master Card`, `MC` and longer forms such as `Visa Signature` are read as the same four. Leave it blank when the network is not confirmed.
+- One filled row per card is enough: the value applies to every rule of that card in that tab. Filling every row is fine. Rows of one card must not disagree; the first filled row is used.
+- It matters only at a merchant whose Merchant Directory row lists `Card networks`.
+- Order of trust: this column, then the network recorded on the user's own account, then the card's name. For a household card the name counts only when it spells a network out (`... Visa ...`); nothing else is inferred from a household card's name.
+- A network written in `Notes` is not read.
+
+Example (invented):
+
+| Card | Benefit / category | Rate | Unit | Applies to | Payment method | Owner | Card network |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Slate Card | Wallet purchases | 3 | % | Everyday | Samsung Pay | Partner | Visa |
+| Slate Card | Other purchases | 1 | % | Everyday | | Partner | |
+
+## Wallet acceptance
+
+- A wallet rate at a merchant with no `Wallet accepted` value is shown as conditional, with "Only if <merchant> takes <wallet>", however the purchase is paid.
+- Wallets are separate. `Wallet accepted` = `Samsung Pay` settles Samsung Pay only; an Apple Pay rate there stays conditional and says the directory lists Samsung Pay, not Apple Pay. To rule a wallet out, the cell must be `No` (no phone wallets at all); a single wallet cannot yet be marked as refused while another is accepted.
+

@@ -98,3 +98,6 @@ export function serviceFromHistory(rows) {
   const [key, n] = [...counts].sort((a, b) => b[1] - a[1])[0];
   return n / known >= 0.75 ? key : null;
 }
+
+// One spelling per card network; anything else is kept as written.
+export const networkName = (value) => { const v = String(value ?? "").trim().toLowerCase(); return /visa/.test(v) ? "visa" : /master ?card|^mc$/.test(v) ? "mastercard" : /amex|american express/.test(v) ? "amex" : /discover/.test(v) ? "discover" : v; };

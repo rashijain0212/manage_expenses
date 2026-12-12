@@ -3,6 +3,7 @@
 // invents a value: blank or unreadable cells become null and are reported.
 
 import { toCents } from "./money.mjs";
+import { networkName } from "./merchants.mjs";
 import { parseDate, parseMonth } from "./dates.mjs";
 import { activityKind, mergeSpending } from "./ledger.mjs";
 
@@ -356,6 +357,9 @@ function ruleFields(row) {
     appliesTo: /every|all|other|general/.test(applies) ? "everyday" : /merchant|store/.test(applies) ? "merchants" : /type|categor/.test(applies) ? "types" : "",
     owner: text(row.find(/^owner$/)),
     connection: text(row.find(/^connection$/)),
+    // The card's network, as recorded: the engine reads this rather than
+    // working it out from the card's name.
+    network: networkName(row.find(/^(card )?network$/)),
     // Whether this account qualifies: yes, no, or not established.
     eligibility: ((v) => (!v ? "" : /not eligible|ineligible|^no\b|declined|closed/.test(v) ? "no" : /^(eligible|confirmed|verified|yes|enrolled|active)\b/.test(v) ? "yes" : "unknown"))(norm(row.find(/^eligibility( state| status)?$/))),
     eligibilityText: text(row.find(/^eligibility( state| status)?$/)),
@@ -545,7 +549,7 @@ export function decode(byKey) {
         // rollout in progress, a blank) is not known either way.
         wallet: yesNo(row.find(/wallet/)) ?? (walletsIn(row.find(/wallet/)).length && !/\b(no|not|except)\b/.test(norm(row.find(/wallet/))) ? true : null),
         wallets: walletsIn(row.find(/wallet/)),
-        networks: list(row.find(/^(card )?networks?/)).map((n) => n.toLowerCase()),
+        networks: list(row.find(/^(card )?networks?/)).map(networkName),
         cardFee, discount, discountNeeds: text(row.find(/discount (requires|needs|condition)/)),
         notes: text(row.find(/note/)), source: text(row.find(/^source/)), checked: text(row.get("checked")),
         nextReview: text(row.find(/^next review/)) ? parseDate(row.find(/^next review/)) : null,

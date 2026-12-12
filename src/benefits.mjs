@@ -7,7 +7,7 @@ import { cards as buildCards, sameAccount } from "./calc.mjs";
 import { formatCents } from "./money.mjs";
 import { daysBetween, formatDate } from "./dates.mjs";
 import { normalizeMerchant } from "./importer.mjs";
-import { SERVICES, merchantServices, serviceFromCategory, serviceFromHistory, serviceOf } from "./merchants.mjs";
+import { SERVICES, networkName, merchantServices, serviceFromCategory, serviceFromHistory, serviceOf } from "./merchants.mjs";
 
 export const HEALTHY_UTILIZATION = 0.3;
 const SOON_DAYS = 30;
@@ -110,7 +110,15 @@ const ACCEPTANCE = [
   [/^costco/i, { networks: ["visa"], note: "Costco warehouses take Visa cards only." }],
 ];
 const acceptance = (query) => ACCEPTANCE.find(([pattern]) => pattern.test(query.trim()) || pattern.test(canonical(query)))?.[1] ?? {};
-const cardNetwork = (card, account) => (account?.network || (/visa/i.test(card) ? "visa" : /amex|american express|hilton|delta/i.test(card) ? "amex" : /discover/i.test(card) ? "discover" : /apple card|master/i.test(card) ? "mastercard" : "")).toLowerCase();
+// A card's network: the sheet's own column first, then the account's
+// record. A name is read only for the user's own cards, as before; for a
+// household card only a network written out in the name counts.
+const cardNetwork = (card, account, rules = []) => {
+  const recorded = rules.find((r) => r.network)?.network || networkName(account?.network ?? "");
+  if (recorded) return recorded;
+  if (rules[0]?.household) return /visa/i.test(card) ? "visa" : /master ?card/i.test(card) ? "mastercard" : /amex|american express/i.test(card) ? "amex" : /discover/i.test(card) ? "discover" : "";
+  return /visa/i.test(card) ? "visa" : /amex|american express|hilton|delta/i.test(card) ? "amex" : /discover/i.test(card) ? "discover" : /apple card|master/i.test(card) ? "mastercard" : "";
+};
 
 // A rule that names only a way to pay ("Apple Pay purchases") applies at any
 // store that takes it, so it is treated as an everyday rate with a condition.
@@ -362,7 +370,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     const account = household ? null : accounts.find((a) => sameAccount(card, a)) ?? null;
     const cautions = [];
     let blocked = false, networkUnknown = false;
-    const network = cardNetwork(card, account);
+    const network = cardNetwork(card, account, all);
     if (store.networks && network && !store.networks.includes(network)) { blocked = true; cautions.push(store.note); }
     else if (store.networks && !network) { networkUnknown = true; cautions.push(`${store.note} Check that this card is one.`); }
     if (account && !blocked) {
@@ -402,7 +410,13 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       // store takes it. Only a rule that names the store settles that.
       const takesWallet = (kinds.get(rule)?.kind === "name" && !kinds.get(rule)?.partner) || (store.wallet === true && (!entry?.wallets?.length || !walletName(rule) || entry.wallets.includes(walletName(rule))));
       const needsWallet = usesWallet(rule) && !(how === "wallet" && takesWallet);
-      if (usesWallet(rule) && how === "wallet" && !takesWallet) conditions.unshift("Only if this store takes the phone wallet");
+      // Whether the store takes this wallet is said as a condition however
+      // the purchase is paid: one wallet being taken says nothing of another.
+      if (usesWallet(rule) && !takesWallet) {
+        const wanted = walletName(rule) ? walletName(rule).replace(/\b\w/g, (c) => c.toUpperCase()) : "the phone wallet";
+        const listed = store.wallet === true && entry?.wallets?.length && walletName(rule) && !entry.wallets.includes(walletName(rule)) ? ` (your Merchant Directory lists ${entry.wallets.map((w) => w.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ")} there, not ${wanted})` : "";
+        conditions.unshift(`Only if ${entry?.name ?? "this store"} takes ${wanted}${listed}`);
+      }
       // A capped rate with no record of how much is used may already be gone.
       const capUnknown = Boolean(rule.cap || rule.capGroup) && !capKnown(rule);
       if (capLeft(rule) !== null && !masked && rule.capGroup && rule.capRemaining === null) conditions.push(`${formatCents(capLeft(rule))} of the shared cap is left`);

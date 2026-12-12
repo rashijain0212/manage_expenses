@@ -179,7 +179,7 @@ test("how the purchase is paid and where it is taken still rule rates in and out
   assert.match(r.notes.join(" "), /does not take Apple Pay/);
   // Paying by phone leaves out the card-number rates.
   assert.equal(of(ask(BASE, "Kroger", { method: "wallet" }).r, "Blue Card").rate, 4);
-  assert.match(of(ask(BASE, "Kroger", { method: "wallet" }).r, "Blue Card").conditions.join(" "), /Only if this store takes the phone wallet/);
+  assert.match(of(ask(BASE, "Kroger", { method: "wallet" }).r, "Blue Card").conditions.join(" "), /Only if this store takes Apple Pay/);
 });
 
 test("a rule that names the store still wins over its category, and an exclusion still holds", () => {
@@ -622,7 +622,7 @@ test("the sheet's word on phone wallets replaces what the app assumed, and a bla
   for (const cell of ["", "Rollout in progress, varies by location"]) {
     const got = blue([["Walmart", "", "Shopping", cell, "", "", "", "", "", "Wallets are being rolled out"]]);
     assert.deepEqual([got.o.rate, got.o.conditional], [4, true], cell);
-    assert.match(got.o.conditions.join(" "), /Only if this store takes the phone wallet/);
+    assert.match(got.o.conditions.join(" "), /Only if Walmart takes Apple Pay/);
     assert.doesNotMatch(got.notes, /does not take/);
     assert.match(got.notes, /Wallets are being rolled out/);
   }
@@ -753,4 +753,77 @@ test("a reward that is only paid later says so on the primary and the backup car
   const both = mainOf(views.cardGuideResult(ctx(world([all("Red Card", 3, X)], [all("Amber Card", 5, P)]), { cardQuery: "Quiet Corner Books" }))).split('<span class="label">Backup</span>');
   assert.match(both[0], /Partner’s Amber Card[\s\S]*Paid later, not with the purchase/);
   assert.match(both[1], /Your Red Card[\s\S]*Paid later, not with the purchase/);
+});
+
+// ---- Card network column and merchant acceptance (invented data) -----------
+const HN = [...HX, "Card network"];
+const hn = (o) => HN.map((h) => o[h] ?? "");
+const N = (card, category, rate, o = {}) => hn({ Card: card, "Benefit / category": category, Rate: rate, Unit: "%", Status: "Verified", "Applies to": "Everyday", ...o });
+const NP = (card, category, rate, o = {}) => N(card, category, rate, { Owner: "Partner", Connection: "Not connected", ...o });
+const net = (mine, theirs = [], merchants = []) => decode(values({ benefits: [HN, ...mine], household: [HN, ...theirs], merchants: [DIR2, ...merchants] }));
+const BULK = (networks, wallet = "") => [["Bulk Barn", "", "Wholesale clubs", wallet, networks, "", "", "", "", ""]];
+
+test("a card's network comes from the sheet's Card network column, in either rewards table", () => {
+  // A household card whose name says nothing: unknown without the column, settled with it.
+  const bare = pick(net([N("Red Card", "Other purchases", 1, { "Card network": "Visa" })], [NP("Amber Card", "Other purchases", 3)], BULK("Visa")), "Bulk Barn", { scope: "household" });
+  assert.deepEqual([bare.best.card, bare.best.conditional], ["Amber Card", true]);
+  assert.match(bare.best.cautions.join(" "), /Bulk Barn takes Visa cards only\. Check that this card is one\./);
+  const told = pick(net([N("Red Card", "Other purchases", 1, { "Card network": "Visa" })], [NP("Amber Card", "Other purchases", 3, { "Card network": "Visa" })], BULK("Visa")), "Bulk Barn", { scope: "household" });
+  assert.deepEqual([told.best.card, told.best.conditional, told.best.cautions.join(" ")], ["Amber Card", false, ""]);
+  // One filled row is enough for the card's other rows, and spellings are read alike.
+  for (const cell of ["VISA", "Visa Signature", "visa"]) {
+    const two = pick(net([N("Red Card", "Other purchases", 1, { "Card network": "Visa" })], [NP("Amber Card", "Wholesale", 3, { "Applies to": "Purchase types", "Purchase types": "Wholesale clubs" }), NP("Amber Card", "Other purchases", 1.5, { "Card network": cell })], BULK("Visa")), "Bulk Barn", { scope: "household", service: "wholesale" });
+    assert.deepEqual([two.best.card, two.best.rate, two.best.cautions.join(" ")], ["Amber Card", 3, ""], cell);
+  }
+  assert.deepEqual(["Master Card", "MC", "American Express", "Amex", "Discover"].map((v) => net([N("Red Card", "Other purchases", 1, { "Card network": v })]).benefits[0].network), ["mastercard", "mastercard", "amex", "amex", "discover"]);
+  // The column beats what the name suggests.
+  const named = pick(net([N("Red Visa Card", "Other purchases", 5, { "Card network": "Mastercard" }), N("Blue Card", "Other purchases", 1, { "Card network": "Visa" })], [], BULK("Visa")), "Bulk Barn");
+  assert.equal(named.best.card, "Blue Card");
+  // A household card's name is not guessed at: only a network written in it counts.
+  const guess = pick(net([N("Red Card", "Other purchases", 1, { "Card network": "Visa" })], [NP("Delta Sky Card", "Other purchases", 3)], BULK("Visa")), "Bulk Barn", { scope: "household" });
+  assert.deepEqual([guess.best.card, guess.best.conditional], ["Delta Sky Card", true]);
+});
+
+test("the first choice and the backup both respect the networks a merchant takes", () => {
+  const cards = [N("Red Card", "Other purchases", 5, { "Card network": "Amex" }), N("Blue Card", "Other purchases", 4, { "Card network": "Discover" }), N("Green Card", "Other purchases", 1, { "Card network": "Mastercard" })];
+  const theirs = [NP("Amber Card", "Other purchases", 2, { "Card network": "Visa" }), NP("Slate Card", "Other purchases", 3, { "Card network": "Amex" })];
+  const r = pick(net(cards, theirs, BULK("Visa, Mastercard")), "Bulk Barn", { scope: "household" });
+  assert.deepEqual([r.best.card, r.backup.card], ["Amber Card", "Green Card"]);
+  assert.deepEqual(r.options.filter((o) => o.blocked).map((o) => o.card).sort(), ["Blue Card", "Red Card", "Slate Card"]);
+  for (const list of [r.now, r.later]) assert.ok(list.every((o) => !o.blocked));
+  // Only one card fits: no backup is offered from the ones that cannot be used.
+  const one = pick(net(cards, theirs, BULK("Visa")), "Bulk Barn", { scope: "household" });
+  assert.deepEqual([one.best.card, one.backup], ["Amber Card", null]);
+  // A card whose network is not recorded is offered only as unconfirmed, never as a sure backup.
+  const open = pick(net([N("Red Card", "Other purchases", 5, { "Card network": "Visa" }), N("Quartz Card", "Other purchases", 4)], [], BULK("Visa")), "Bulk Barn");
+  assert.deepEqual([open.best.card, open.backup.card, open.backup.conditional], ["Red Card", "Quartz Card", true]);
+  // A merchant with no network recorded restricts nothing and asserts nothing.
+  const free = pick(net(cards, theirs, BULK("")), "Bulk Barn", { scope: "household" });
+  assert.deepEqual([free.best.card, free.options.some((o) => o.blocked), free.notes.join(" ")], ["Red Card", false, ""]);
+});
+
+test("whether a store takes a wallet is never taken as read, and one wallet does not stand for another", () => {
+  const apple = N("Blue Card", "Apple Pay purchases", 4, { "Payment method": "Apple Pay" });
+  const samsung = NP("Amber Card", "Samsung Pay purchases", 3, { "Payment method": "Samsung Pay" });
+  const base = [N("Red Card", "Other purchases", 1), N("Blue Card", "Other purchases", 2)];
+  const ask = (dir, q, method = "any") => pick(net([...base, apple], [samsung, NP("Amber Card", "Other purchases", 1.5)], dir), q, { scope: "household", method });
+  const of = (r, card) => r.options.find((o) => o.card === card);
+  // A store nothing is known about: the wallet rate is shown, as conditional, saying why, however it is paid.
+  for (const method of ["any", "wallet:apple pay"]) {
+    const r = ask([], "Quiet Corner Books", method);
+    assert.deepEqual([r.best.card, r.best.rate, r.best.conditional], ["Blue Card", 4, true], method);
+    assert.match(r.best.conditions.join(" "), /Only if this store takes Apple Pay/, method);
+    assert.deepEqual([r.verified.card, r.verified.rate, r.verified.conditional], ["Blue Card", 2, false], method);
+  }
+  // The directory names one wallet: that one is settled, the other is not.
+  const dir = [["Corner Grocer", "", "Groceries", "Samsung Pay", "", "", "", "", "", ""]];
+  const r = ask(dir, "Corner Grocer");
+  assert.match(of(r, "Blue Card").conditions.join(" "), /Only if Corner Grocer takes Apple Pay \(your Merchant Directory lists Samsung Pay there, not Apple Pay\)/);
+  assert.equal(of(r, "Blue Card").conditional, true);
+  const bySamsung = ask(dir, "Corner Grocer", "wallet:samsung pay");
+  assert.deepEqual([of(bySamsung, "Amber Card").rate, of(bySamsung, "Amber Card").conditional, of(bySamsung, "Blue Card").rate], [3, false, 2]);
+  assert.doesNotMatch(of(bySamsung, "Amber Card").conditions.join(" "), /Only if/);
+  // The directory says no wallets: wallet rates are left out for every card.
+  const none = ask([["Corner Grocer", "", "Groceries", "No", "", "", "", "", "", ""]], "Corner Grocer");
+  assert.deepEqual([of(none, "Blue Card").rate, of(none, "Amber Card").rate], [2, 1.5]);
 });

@@ -606,7 +606,7 @@ test("card engine: structured rule columns decide without reading the wording", 
   const m = model({ benefits: rows(500) });
   assert.deepEqual(pick(m, "Ride App Eats", { method: "wallet" }), ["Fruit Card", 6, false], "the rule names the store, so paying by phone there is settled");
   assert.deepEqual(pick(m, "Corner Shop", { method: "wallet" }), ["Fruit Card", 4, true], "choosing the phone wallet does not prove the store takes it");
-  assert.match(recommend(m, TODAY, "Corner Shop", null, { method: "wallet" }).best.conditions.join(" "), /Only if this store takes the phone wallet/);
+  assert.match(recommend(m, TODAY, "Corner Shop", null, { method: "wallet" }).best.conditions.join(" "), /Only if this store takes Apple Pay/);
   assert.deepEqual(pick(m, "Corner Shop", { method: "card" }), ["Fruit Card", 2, false]);
   assert.deepEqual(pick(m, "Restaurants", { method: "card" }), ["Find Card", 5, true], "activation is not confirmed");
   assert.deepEqual(pick(model({ benefits: rows(500, "Activated") }), "Restaurants", { method: "card" }), ["Find Card", 5, false]);
