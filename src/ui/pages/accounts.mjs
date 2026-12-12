@@ -1,4 +1,5 @@
-// Accounts: every account by kind, with holdings under investments.
+// Accounts: every account under its institution, with its kind as a label,
+// totals by kind above and holdings below.
 
 import { accountKind, accountTitle } from "../../accountnames.mjs";
 import { avatar, esc, rich, panel, empty } from "../html.mjs";
@@ -77,22 +78,43 @@ export function accounts(ctx) {
     ${txDates(a).length ? '<p class="hint"><a href="#/spending">See its transactions in Spending</a></p>' : ""}
   </details></li>`;
 
-  const group = (title, type, tone, total, note) => {
-    const list = model.accounts.filter((a) => a.type === type);
-    if (!list.length) return "";
-    const byInstitution = new Map();
-    for (const a of list) byInstitution.set(a.institution, [...(byInstitution.get(a.institution) ?? []), a]);
-    const body = [...byInstitution].map(([institution, items]) => {
-      if (items.length === 1) return `<ul class="accts">${row(items[0])}</ul>`;
-      const known = items.filter((a) => a.balance !== null);
-      return `<details class="inst" open><summary>${avatar(institution)}<span class="acct-main"><strong>${esc(institution)}</strong><span>${items.length} accounts</span></span><span class="num">${known.length ? f.money(sumCents(known.map((a) => a.balance))) : '<span class="unknown">Not recorded</span>'}${known.length && known.length < items.length ? ' <span class="meta">partial</span>' : ""}</span></summary><ul class="accts nested">${items.map((a) => row(a, true)).join("")}</ul></details>`;
-    }).join("");
-    return `<section class="panel group"><header class="group-head ${tone}"><div><h2>${title}</h2><span>${note}</span></div><strong class="num">${groupMoney(sums, type, total, f)}</strong></header>${body}</section>`;
-  };
+  // The five kinds of account the page lists, with the total of each kind.
+  const TYPES = [
+    ["bank", "Bank accounts", sums.cash, "Money in the bank"],
+    ["investment", "Investments", sums.investments, "Brokerage, retirement and savings plans, not spending cash"],
+    ["credit", "Credit cards", sums.debt, "Recorded balances owed, not the amount due"],
+    ["loan", "Loans", sums.loans, "What is still owed"],
+    ["liability", "Other liabilities", sums.liabilities, "Owed outside cards and loans, such as a broker balance"],
+  ];
+  const order = TYPES.map(([type]) => type);
+  const listed = model.accounts.filter((a) => order.includes(a.type));
+  const present = TYPES.filter(([type]) => listed.some((a) => a.type === type));
 
-  return `${VAULT_LINK}<div class="acct-grid">
-    <div class="stack">${group("Bank accounts", "bank", "mint", sums.cash, "Money in the bank")}${group("Investments", "investment", "sky", sums.investments, "Brokerage, retirement and savings plans, not spending cash")}</div>
-    <div class="stack">${group("Credit cards", "credit", "coral", sums.debt, "Recorded balances owed, not the amount due")}${group("Loans", "loan", "lav", sums.loans, "What is still owed")}${group("Other liabilities", "liability", "butter", sums.liabilities, "Owed outside cards and loans, such as a broker balance")}
+  // Totals stay by kind: assets and debts are never added into one figure.
+  const typeTotals = present.length ? `<section class="panel type-totals"><header class="panel-head"><h2>Totals by type</h2></header><dl class="facts wide">${present.map(([type, title, total, about]) => `<div><dt>${title}<span class="meta">${about}</span></dt><dd><strong class="num">${groupMoney(sums, type, total, f)}</strong></dd></div>`).join("")}</dl></section>` : "";
+
+  // Accounts sit under their institution, as they do in the Vault. An account
+  // with no institution recorded stands under its own name.
+  const byInstitution = new Map();
+  for (const a of listed) { const inst = a.institution || a.name; byInstitution.set(inst, [...(byInstitution.get(inst) ?? []), a]); }
+  const institution = ([inst, items]) => {
+    const body = present.map(([type, title]) => {
+      const mine = items.filter((a) => a.type === type);
+      if (!mine.length) return "";
+      // Several accounts of one kind keep their subtotal; kinds are not mixed.
+      const known = mine.filter((a) => a.balance !== null);
+      const subtotal = mine.length > 1 ? `<li class="acct-sum"><span>${title} · ${mine.length} accounts</span><span class="num">${known.length ? f.money(sumCents(known.map((a) => a.balance))) : '<span class="unknown">Not recorded</span>'}${known.length && known.length < mine.length ? ' <span class="meta">partial</span>' : ""}</span></li>` : "";
+      return `${subtotal}${mine.map((a) => row(a)).join("")}`;
+    }).join("");
+    return `<section class="panel group inst-group"><header class="group-head"><div><h2>${esc(inst)}</h2><span>${plural(items.length, "account")}</span></div></header><ul class="accts">${body}</ul></section>`;
+  };
+  const sections = [...byInstitution].sort(([x], [y]) => x.localeCompare(y, undefined, { sensitivity: "base" })).map(institution);
+  // Two columns on a wide screen, read down the first and then the second.
+  const half = Math.ceil(sections.length / 2);
+
+  return `${VAULT_LINK}${typeTotals}<div class="acct-grid">
+    <div class="stack">${sections.slice(0, half).join("")}</div>
+    <div class="stack">${sections.slice(half).join("")}
     ${placed.unplaced.length ? `<section class="panel"><header class="panel-head"><h2>Offers for accounts not listed yet</h2></header>${offerList(placed.unplaced.map((o) => ({ ...o, offer: `${o.account}: ${o.offer}` })), today, f)}<p class="hint">These accounts are in your Account Offers tab but not in your Accounts tab.</p></section>` : ""}
     ${sums.partial ? `<p class="callout butter"><strong>${plural(sums.missing.length, "balance")} not recorded</strong> Left out of every total. A missing balance is never shown as zero.</p>` : ""}</div>
   </div>${holdingsPanel(model, f)}`;

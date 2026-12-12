@@ -472,7 +472,7 @@ test("one transaction list, a housing switch that reaches every figure, and hone
   assert.equal(sums.loans, 6400000);
   assert.deepEqual(sums.coverage.investment, { count: 1, known: 0 });
   const accounts = views.accounts(ctx(india));
-  assert.match(accounts, /Investments<\/h2>[\s\S]*?Value not recorded/);
+  assert.match(accounts, /<dt>Investments<span class="meta">[^<]*<\/span><\/dt><dd><strong class="num"><span class="unknown">Value not recorded/);
   assert.match(accounts, /Other liabilities/);
   assert.match(accounts, /Email statement/);
   assert.doesNotMatch(accounts, /Connected/);

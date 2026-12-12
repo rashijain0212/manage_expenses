@@ -135,3 +135,6 @@ export function bankActivity(ctx) {
     <tbody>${list.map((r) => `<tr><th scope="row">${esc(formatMonth(r.month))}</th>${many ? `<td>${esc(r.account || "Not recorded")}</td>` : ""}<td class="r num">${cell(r.credits)}</td><td class="r num">${cell(r.debits)}</td><td class="r num">${cell(r.closing)}</td></tr>`).join("")}</tbody></table></div>
     <p class="hint">${many ? "" : `${esc(list[0].account || "One account")}. `}Money out includes transfers, repayments and investments, so it is not a spending figure.${coverage && !f.masked ? ` ${rich(coverage)}` : ""}</p>`);
 }
+
+// A hint kept to its first sentence, with the rest of the explanation on request.
+export const hintMore = (first, rest) => `<p class="hint">${first}</p><details class="more-facts"><summary>More detail</summary><p class="hint">${rest}</p></details>`;

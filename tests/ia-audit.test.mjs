@@ -20,7 +20,8 @@ const DEADLINES = ["Account", "Due date", "Statement USD", "Minimum USD", "Statu
 
 test("Accounts keeps a card to its identity, balance and limit, and links to My cards", () => {
   const html = views.accounts(ctx());
-  const red = html.slice(html.indexOf("<strong>Red Card</strong>"), html.indexOf("<strong>Blue Card</strong>"));
+  // Accounts are grouped by institution, so the card's row ends with its section.
+  const red = html.slice(html.indexOf("<strong>Red Card</strong>"), html.indexOf("</section>", html.indexOf("<strong>Red Card</strong>")));
   assert.match(red, /Credit card/);
   assert.match(red, /\$400\.00/);
   assert.match(red, /Credit limit/);

@@ -9,7 +9,7 @@ import { aggregateUtilization, cards as buildCards, deadlines as buildDeadlines,
 import { HIGH_UTILIZATION, insights, paymentPlan } from "../../planner.mjs";
 import { PURCHASES, assignOffers, cardBenefits, isMultiplier, formatRate, isConfirmed, needsActivation, recommend, reminders, ruleConditions, usualStores, purchaseKind, guideChoices } from "../../benefits.mjs";
 import { serviceOf } from "../../merchants.mjs";
-import { STATE_TONE, CARD_TONES, billRow, planKind, insightItem, offerList, note , ageText } from "./shared.mjs";
+import { STATE_TONE, CARD_TONES, billRow, planKind, insightItem, offerList, note , ageText, hintMore } from "./shared.mjs";
 
 // ---- Cards ------------------------------------------------------------------
 
@@ -57,7 +57,7 @@ export function cardGuideResult(ctx) {
   const kindChips = (keys) => `<div class="chips wrap" role="group" aria-label="Kind of purchase">${keys.map((k) => `<button type="button" class="chip" data-action="card-service" data-value="${k}" aria-pressed="${k === kind.key}">${esc(serviceOf(k).label)}</button>`).join("")}</div>`;
   const HOW = { choice: "your choice", directory: "from your Merchant Directory", merchant: "what this merchant is usually billed as", history: "from your past purchases there" };
   const unknownKind = !kind.key && kind.source !== "query" && !result.matched;
-  const kindLine = kind.key ? `<div class="pick-kind"><p class="hint">Counted as <strong>${esc(kind.label)}</strong> (${HOW[kind.source]}). A merchant can sell more than one kind of thing, and rates can differ.</p><details class="more-facts" data-keep="guide-kind"><summary>Change the kind of purchase</summary>${kindChips(kind.choices)}</details></div>`
+  const kindLine = kind.key ? `<div class="pick-kind"><p class="hint">Counted as <strong>${esc(kind.label)}</strong> (${HOW[kind.source]}).</p><details class="more-facts" data-keep="guide-kind"><summary>Change the kind of purchase</summary><p class="hint">A merchant can sell more than one kind of thing, and rates can differ.</p>${kindChips(kind.choices)}</details></div>`
     : unknownKind ? `<div class="callout butter pick-kind"><strong>What kind of purchase is “${esc(query)}”?</strong><p>MoneySpace does not recognise it and no rule names it, so no category rate is applied. Choose one to compare category rates.</p>
       ${result.possible.length ? `<p>These could pay more if it is their kind of purchase: ${result.possible.map((p) => `<strong>${esc(scope === "mine" ? "" : p.owner ? `${p.owner}’s ` : "Your ")}${esc(p.card)}</strong> ${esc(String(p.rate))}% on ${esc(p.category)}${p.end ? ` (to ${esc(formatDate(p.end))})` : ""}`).join("; ")}.</p>` : ""}${kindChips(kind.choices)}</div>` : "";
   // What paying by card costs or forgoes at this merchant, from the sheet.
@@ -153,7 +153,7 @@ function cardGuide(ctx) {
       <div id="guide-result" aria-live="polite">${cardGuideResult(ctx)}</div>
     </div>
     ${notes.length ? `<ul class="insights reminders">${notes.slice(0, 3).map((n) => `<li class="insight ${n.tone}"><strong>${esc(n.title)}</strong><p>${esc(n.text)}</p></li>`).join("")}</ul>` : ""}
-    <p class="hint">For purchases you already planned. ${first.length ? "Stores come from recorded card activity, not all of your spending. " : ""}“Up to” rates depend on the conditions shown, and how a store is coded is the issuer's call. Rates come from your Card Benefits tab${choices.household ? ". Household cards are compared for rewards only: they are not part of your balances, credit use, spending or deadlines" : ""}.</p>`, { id: "card-guide" });
+    ${hintMore("For purchases you already planned.", `${first.length ? "Stores come from recorded card activity, not all of your spending. " : ""}“Up to” rates depend on the conditions shown, and how a store is coded is the issuer's call. Rates come from your Card Benefits tab${choices.household ? ". Household cards are compared for rewards only: they are not part of your balances, credit use, spending or deadlines" : ""}.`)}`, { id: "card-guide" });
 }
 
 // The credit report block shows a fixed list of report metrics, read from the
@@ -244,7 +244,7 @@ export function credit(ctx) {
       ${plan.length > 3 ? `<details class="more-facts"><summary>${plan.length - 3} more</summary><ol class="plan">${plan.slice(3).map((p, i) => step(p, i + 3)).join("")}</ol></details>` : ""}
       ${dl.length ? `<details class="more-facts"><summary>Calendar and every due date</summary>${calendar(dl, today)}<ul class="bills">${dl.map((d) => billRow(d, f, accountNamer(model))).join("")}</ul>
         <p class="hint">Pay by is the date in your sheet, or two days before the official due date. A payment shows as paid only when your sheet says so.</p></details>` : ""}
-      <p class="hint">Required payments come first; optional early payments are marked. MoneySpace never makes a payment. You pay in the issuer's app.</p>`
+      ${hintMore("Required payments come first; optional early payments are marked.", "MoneySpace never makes a payment. You pay in the issuer's app.")}`
     : dl.length ? `${calendar(dl, today)}<ul class="bills">${dl.map((d) => billRow(d, f, accountNamer(model))).join("")}</ul>` : empty("Nothing to pay right now", "No open due dates or high balances are recorded."));
 
   // B. One card, one place: balance and pay-by date in view, the rest on tap.
@@ -294,7 +294,7 @@ export function credit(ctx) {
     </article>`;
   }).join("");
   const cardsPanel = panel("My credit cards", cardList.length ? `<div class="card-grid">${cardPanels}</div>
-      <p class="hint">The balance shown is what was owed when it was last updated, not the amount due. The ring is how much of the limit is in use.</p>`
+      ${hintMore("The balance shown is what was owed when it was last updated, not the amount due.", "The ring is how much of the limit is in use.")}`
     : empty("No credit cards listed", "Add cards to the Accounts tab with type Credit."));
 
   // D. Credit improvement. What the bureau last reported and what the cards
@@ -302,8 +302,8 @@ export function credit(ctx) {
   const improve = panel("Credit improvement", `<div class="improve">
       <div>${creditReport(model, f)}
         <h3 class="guide-label">From today's card balances</h3>
-        <p class="hint">${agg.ratio === null ? "No card has both a balance and a limit recorded." : `Across ${agg.included.length} of ${cardList.length} cards, ${f.percent(agg.ratio)} of your limits is in use.`} This uses the balances in your sheet, so it can differ from the report above.</p></div>
-      <div>${generalTips.length ? `<ul class="insights">${generalTips.map((t) => insightItem(t)).join("")}</ul>` : '<p class="hint">Paying each statement in full and on time is what builds credit. Carrying a balance or paying interest does not.</p>'}
+        ${hintMore(agg.ratio === null ? "No card has both a balance and a limit recorded." : `Across ${agg.included.length} of ${cardList.length} cards, ${f.percent(agg.ratio)} of your limits is in use.`, "This uses the balances in your sheet, so it can differ from the report above.")}</div>
+      <div>${generalTips.length ? `<ul class="insights">${generalTips.map((t) => insightItem(t)).join("")}</ul>` : hintMore("Paying each statement in full and on time is what builds credit.", "Carrying a balance or paying interest does not.")}
         <details class="terms"><summary>What these words mean</summary><dl>
           <div><dt>Official due date</dt><dd>The last day to pay at least the minimum without a late mark.</dd></div>
           <div><dt>Statement closes</dt><dd>The day the billing cycle ends. The balance on this day is usually what gets reported.</dd></div>
@@ -312,9 +312,11 @@ export function credit(ctx) {
         </dl></details></div>
     </div>`);
 
-  const sections = [["guide", "Use a card"], ["payments", "Payments"], ["cards", "My cards"], ["health", "Credit health"]];
+  // Each link carries a long label and a short one. The short one shows on
+  // narrow screens only; the accessible name is always the long label.
+  const sections = [["guide", "Use a card", "Use"], ["payments", "Payments", "Pay"], ["cards", "My cards", "Cards"], ["health", "Credit health", "Health"]];
   const selected = sections.some(([key]) => key === ctx.ui.creditTab) ? ctx.ui.creditTab : "guide";
-  const tabs = `<nav class="tabs credit-tabs" aria-label="Card views">${sections.map(([key, label]) => `<a href="#/credit/${key}"${selected === key ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>`;
+  const tabs = `<nav class="tabs credit-tabs" aria-label="Card views">${sections.map(([key, label, short]) => `<a href="#/credit/${key}"${selected === key ? ' aria-current="page"' : ""} aria-label="${label}"><span class="long">${label}</span><span class="short" aria-hidden="true">${short}</span></a>`).join("")}</nav>`;
   const content = selected === "payments" ? payNext : selected === "cards" ? cardsPanel : selected === "health" ? improve : cardGuide(ctx) || empty("No reward rules recorded", "Add card benefits in your private spreadsheet.");
   return `<div class="stack">${tabs}${content}</div>`;
 }

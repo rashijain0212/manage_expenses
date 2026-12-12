@@ -9,7 +9,7 @@ import { analyze, isSpending, observations, periodOf, recurring, samePeriod, sig
 import { KINDS } from "../../ledger.mjs";
 import { displayLabel } from "../../labels.mjs";
 import { accountNamer } from "../../accountnames.mjs";
-import { plural, colorOf, share, housingSwitch, note } from "./shared.mjs";
+import { plural, colorOf, share, housingSwitch, note, hintMore } from "./shared.mjs";
 
 // The month control lives in the page header: earlier, the list, later.
 export function monthPicker(ctx) {
@@ -294,7 +294,9 @@ function transactionsView(ctx, { month, detail }) {
   </div></details>`;
 
   // What kind of money the chosen type is, in a sentence.
-  const about = SPEND_TYPES.has(type) ? "" : `<p class="hint">${{ income: "Pay, interest and other money in, as recorded. Not spending.", transfer: "Money moved to family, between your own accounts, abroad or into investments. Not spending.", repayment: "Paying a card settles spending that is already counted. When both sides are recorded, the bank withdrawal and the card credit are one payment, so these two figures are not added together.", review: "What these are for is not clear from the records, so they are not counted as spending until classified.", ignored: "Unidentified records under $1, set aside as minor adjustments. They are not spending and not waiting for review. The records are kept as written.", all: "Every kind of record together. Money out here includes repayments and transfers, so it is not a spending figure." }[type] ?? ""}</p>`;
+  // One line about the kind of record in view; a longer explanation sits behind "More detail".
+  const aboutKind = ([first, rest]) => (rest ? hintMore(first, rest) : `<p class="hint">${first}</p>`);
+  const about = SPEND_TYPES.has(type) ? "" : aboutKind({ income: ["Pay, interest and other money in, as recorded. Not spending."], transfer: ["Money moved to family, between your own accounts, abroad or into investments. Not spending."], repayment: ["Paying a card settles spending that is already counted.", "When both sides are recorded, the bank withdrawal and the card credit are one payment, so these two figures are not added together."], review: ["What these are for is not clear from the records, so they are not counted as spending until classified."], ignored: ["Unidentified records under $1, set aside as minor adjustments.", "They are not spending and not waiting for review. The records are kept as written."], all: ["Every kind of record together. Money out here includes repayments and transfers, so it is not a spending figure."] }[type] ?? [""]);
 
   const search = `<div class="tx-tools tx-search"><label class="field search"><span class="sr">Search transactions</span><input id="tx-search" type="search" placeholder="${f.masked ? "Search names and categories" : `Search ${esc(label)}`}" data-input="tx-search" autocomplete="off" value="${esc(tx.q ?? "")}"></label>
     <button type="button" class="btn quiet" data-action="tx-export"${f.masked ? " disabled" : ""}>${f.masked ? "Show amounts to export" : "Export CSV"}</button><span id="tx-exported" class="hint" role="status"></span></div>${f.masked ? '<p class="hint">Amounts are hidden, so a search does not look at amounts.</p>' : ""}`;
@@ -313,11 +315,11 @@ function recurringView(ctx) {
   const bills = running.filter((r) => BILL.test(r.category)), subs = running.filter((r) => r.kind === "confirmed" && !BILL.test(r.category)), maybe = running.filter((r) => r.kind === "possible" && !BILL.test(r.category)), past = all.filter((r) => r.ended);
   if (!all.length) return panel("Recurring", empty("No recurring charges found", "Nothing has been charged in enough months to show a pattern."));
   const row = (r, sure) => `<li><div class="tx-row plain"><span class="tx-main"><strong>${esc(r.name)}</strong>${r.ended ? '<span class="tag later">No recent charge</span>' : sure ? "" : '<span class="tag check">Pattern only</span>'}<span class="meta">${r.monthly ? "Monthly" : "Recurring"} · ${plural(r.months, "month")} · last charged ${esc(formatDate(r.last, { year: r.ended }))}${sure && r.next ? ` · expected around ${esc(formatDate(r.next))}` : ""}${r.several ? " · one of several charges" : ""}</span></span><span class="tx-amt"><span class="num">${f.money(r.typical)}</span></span></div></li>`;
-  const group = (title, rows, sure, hint, total = false) => (rows.length ? panel(title, `<ul class="tx-list">${rows.map((r) => row(r, sure)).join("")}</ul><p class="hint">${hint}</p>`, { aside: total ? `<span class="panel-figure"><strong class="num">${f.money(rows.reduce((t, r) => t + r.typical, 0))}</strong><span class="meta">a month</span></span>` : `<span class="meta">${rows.length}</span>` }) : "");
-  return `${group("Active subscriptions", subs, true, "Worked out from your records, not confirmed with the merchant: filed under subscriptions or memberships and charged in at least two months. The expected date is an estimate, the same day of the month after the last charge.", true)}
-    ${group("Recurring bills", bills, true, "Worked out from your records: housing, utilities and similar charges that returned in several months.", true)}
-    ${group("Possible subscriptions", maybe, false, "Charged once a month for three months or more at nearly the same amount. A pattern in the data, not a confirmed subscription, so no renewal date is given.")}
-    ${group("Possibly ended", past, true, "No charge in the last two months of records. That is not proof of a cancellation: the account may not have been refreshed, the charge may have moved to another card, or billing may be yearly. Check with the merchant before relying on it.")}`;
+  const group = (title, rows, sure, hint, rest = "", total = false) => (rows.length ? panel(title, `<ul class="tx-list">${rows.map((r) => row(r, sure)).join("")}</ul>${rest ? hintMore(hint, rest) : `<p class="hint">${hint}</p>`}`, { aside: total ? `<span class="panel-figure"><strong class="num">${f.money(rows.reduce((t, r) => t + r.typical, 0))}</strong><span class="meta">a month</span></span>` : `<span class="meta">${rows.length}</span>` }) : "");
+  return `${group("Active subscriptions", subs, true, "Worked out from your records, not confirmed with the merchant: filed under subscriptions or memberships and charged in at least two months.", "The expected date is an estimate, the same day of the month after the last charge.", true)}
+    ${group("Recurring bills", bills, true, "Worked out from your records: housing, utilities and similar charges that returned in several months.", "", true)}
+    ${group("Possible subscriptions", maybe, false, "Charged once a month for three months or more at nearly the same amount.", "A pattern in the data, not a confirmed subscription, so no renewal date is given.")}
+    ${group("Possibly ended", past, true, "No charge in the last two months of records.", "That is not proof of a cancellation: the account may not have been refreshed, the charge may have moved to another card, or billing may be yearly. Check with the merchant before relying on it.")}`;
 }
 
 // ---- Insights ----------------------------------------------------------------
