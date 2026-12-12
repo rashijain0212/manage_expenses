@@ -50,9 +50,25 @@ test("records are not paired on amount alone", () => {
   // A repayment and a transfer of the same amount are different things.
   m = moneyMoved([move("2026-12-03", 10000, "Checking", "transfer"), move("2026-12-03", -10000, "Red Card", "repayment")], "2026-12", who);
   assert.equal(m.pairs, 0);
-  // One withdrawal pairs with one credit, not with two.
-  m = moneyMoved([move("2026-12-03", 10000, "Checking"), move("2026-12-03", -10000, "Red Card"), move("2026-12-04", -10000, "Blue Card")], "2026-12", who);
-  assert.deepEqual([m.pairs, m.inOnly.count, m.total], [1, 1, 20000]);
+});
+
+test("when more than one record could be the other side, none is chosen", () => {
+  // One withdrawal of 100 and two arrivals of 100, on two cards, a day
+  // apart. Nothing in the records says which card the withdrawal paid, so
+  // no pair is made, not even with the closer date. Out 100, in 200.
+  let m = moneyMoved([move("2026-12-03", 10000, "Checking"), move("2026-12-03", -10000, "Red Card"), move("2026-12-04", -10000, "Blue Card")], "2026-12", who);
+  assert.deepEqual([m.pairs, m.settled, m.out, m.in, m.outOnly.count, m.inOnly.count], [0, false, 10000, 20000, 1, 2]);
+  // Two withdrawals of 100 and one arrival: the same, the other way round.
+  const SAVE = { name: "Savings", type: "bank" }, more = (r) => (r.account === "Savings" ? SAVE : who(r));
+  m = moneyMoved([move("2026-12-03", 10000, "Checking"), move("2026-12-04", 10000, "Savings"), move("2026-12-04", -10000, "Red Card")], "2026-12", more);
+  assert.deepEqual([m.pairs, m.settled, m.out, m.in], [0, false, 20000, 10000]);
+  // Transfers: one account sends 500, two accounts each receive 500.
+  const A = { name: "A", type: "bank" }, B = { name: "B", type: "bank" }, C = { name: "C", type: "bank" }, abc = (r) => ({ A, B, C })[r.account] ?? null;
+  m = moneyMoved([move("2026-12-03", 50000, "A", "transfer"), move("2026-12-03", -50000, "B", "transfer"), move("2026-12-05", -50000, "C", "transfer")], "2026-12", abc);
+  assert.deepEqual([m.pairs, m.settled, m.out, m.in], [0, false, 50000, 100000]);
+  // An unambiguous pair beside an ambiguous group is still made: 70 once.
+  m = moneyMoved([move("2026-12-03", 10000, "Checking"), move("2026-12-03", -10000, "Red Card"), move("2026-12-04", -10000, "Blue Card"), move("2026-12-10", 7000, "Checking"), move("2026-12-10", -7000, "Red Card")], "2026-12", who);
+  assert.deepEqual([m.pairs, m.matched, m.settled], [1, 7000, false]);
 });
 
 test("a reversed payment is counted on its own, and a pair across a month end is counted once", () => {
@@ -67,10 +83,17 @@ test("Home shows one figure only when the records support it", () => {
   const base = [row("S1", "2026-12-02", "Corner Shop", 20, "Groceries", "Purchase", "Red Card", "Included")];
   // Matched pair of 400 and a card-side-only 250: 650.00, in 2 payments.
   let html = views.home(ctx(ledgerModel([...base, pay("P1", "2026-12-05", 400, "Checking"), pay("P2", "2026-12-05", -400, "Red Card"), pay("P3", "2026-12-09", -250, "Blue Card")])));
-  assert.match(html, /Card repayments<\/strong><span class="meta">2 payments · 1 recorded on both sides, counted once<\/span><\/span><strong class="num">\$650\.00</);
+  assert.match(html, /Card repayments<\/strong><span class="meta">2 payments · 1 matched on both sides \(inferred\), counted once<\/span><\/span><strong class="num">\$650\.00</);
   // 100 out on the 3rd and 100 in on the 18th cannot be called one payment.
   html = views.home(ctx(ledgerModel([...base, pay("P1", "2026-12-03", 100, "Checking"), pay("P2", "2026-12-18", -100, "Red Card")])));
-  assert.match(html, /the two sides could not be matched, so they are not combined/);
+  assert.match(html, /money out and money in as recorded, not combined/);
+  assert.match(html, /inferred from the records, not confirmed by a payment reference/);
+  assert.match(html, /A transfer may go between your own accounts, to family, abroad or into investments/);
+  assert.doesNotMatch(html, /transfers pass between your own accounts/);
+  // One withdrawal, two possible arrivals: 400 out and 800 in, apart.
+  const unclear = views.home(ctx(ledgerModel([...base, pay("P1", "2026-12-05", 400, "Checking"), pay("P2", "2026-12-05", -400, "Red Card"), pay("P3", "2026-12-06", -400, "Blue Card")])));
+  assert.match(unclear, /\$400\.00 <span class="meta">out<\/span><\/span> <span class="flow-two">\$800\.00 <span class="meta">in<\/span>/);
+  assert.doesNotMatch(unclear, /counted once/);
   assert.match(html, /\$100\.00 <span class="meta">out<\/span><\/span> <span class="flow-two">\$100\.00 <span class="meta">in<\/span>/);
   assert.doesNotMatch(html, /\$200\.00/, "and the two sides are never added together");
   // Hidden amounts hide these figures too.
@@ -98,7 +121,10 @@ test("the comparison stops at the data's cutoff, not at today's date", () => {
   const same = samePeriod(ledgerModel(HISTORY), "2026-12", TODAY);
   assert.deepEqual([same.available, same.asOf, same.stale, same.through, same.current, same.prior, same.delta, same.accounts], [true, "2026-12-10", true, "2026-11-10", 180000, 160000, 20000, 2]);
   const html = views.spending(ctx(ledgerModel(HISTORY)));
-  assert.match(html, /\$200\.00 more than the same days of November \(\$1,600\.00 through Nov 10; data recorded to Dec 10\)/);
+  assert.match(html, /Recorded spending is \$200\.00 more than the same days of November \(\$1,600\.00 through Nov 10; data recorded to Dec 10\)/);
+  assert.match(html, /This sets recorded spending against recorded spending\./);
+  assert.match(html, /not a statement of everything spent/);
+  assert.match(views.spending(ctx(ledgerModel(HISTORY), { spendTab: "insights" })), /Recorded spending is up \$200\.00 on the same days of November/);
   // Data last refreshed in November says nothing about December so far.
   const old = samePeriod(ledgerModel(HISTORY, { settings: [["Key", "Value"], ["Data refreshed", "2026-11-28"]] }), "2026-12", TODAY);
   assert.deepEqual([old.available, old.reason], [false, "the data was last refreshed before this month began"]);
@@ -159,6 +185,19 @@ test("two accounts with the same product name are never guessed between", () => 
   const html = views.spending(ctx(m, { spendTab: "transactions" }));
   assert.match(html, /Corner Shop[\s\S]{0,300}Northgate Bank Checking/);
   assert.match(html, /Book Nook[\s\S]{0,300}Harbor Credit Union Checking/);
+  // An ID no listed account has is not given another account's identity.
+  assert.equal(named("Checking", "acc-elsewhere"), "Checking");
+  assert.equal(named("Savings", "acc-elsewhere"), "Savings", "even when only one account has that name, because it carries a different ID");
+  assert.equal(find("Savings", "acc-elsewhere"), null);
+  // An account listed with no ID contradicts nothing, so its name still serves.
+  assert.equal(accountNamer(decode(values()))("Checking", "any-id"), "Alpha Bank Checking");
+  // The filter offers each account by its ID, and filters by it.
+  assert.match(html, /<option value="acc-north">Northgate Bank Checking<\/option>/);
+  assert.match(html, /<option value="acc-harbor">Harbor Credit Union Checking<\/option>/);
+  const only = views.spending(ctx(m, { spendTab: "transactions", tx: { account: "acc-harbor" } }));
+  const listed = only.slice(only.indexOf('id="tx-list"'));
+  assert.match(listed, /Book Nook/); assert.doesNotMatch(listed, /Corner Shop|Tea House/);
+  assert.match(listed, /<dt>Net spending<\/dt><dd class="num ">\$30\.00<\/dd>/);
   // One ID recorded under a label is enough to name it.
   const one = ledgerModel(DUP_ROWS.filter((r) => r["Transaction ID"] !== "A2"), TWO_CHECKING);
   assert.equal(accountNamer(one)("Checking"), "Northgate Bank Checking");

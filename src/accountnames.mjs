@@ -30,10 +30,15 @@ export function accountKind(account) {
 }
 
 // The listed account a record, a bill or a filter label belongs to. The
-// stable account ID decides. Without one, the IDs the transactions record
-// under that label decide, when they agree. A name alone is used only when
-// exactly one listed account has it; two accounts with the same product name
-// are never told apart by guessing, and the answer is then null.
+// stable account ID decides. An ID that no listed account has stays
+// unresolved: it is never given to an account that carries a different ID
+// merely because the product name is the same. Only an account listed with
+// no ID of its own, and the only one of its name, can still be matched by
+// name, since nothing about it contradicts the record. Without an ID, the
+// IDs the transactions record under that label decide, when they agree. A
+// name alone is used only when exactly one listed account has it; two
+// accounts with the same product name are never told apart by guessing, and
+// the answer is then null.
 const finders = new WeakMap();
 export function accountFinder(model) {
   if (!finders.has(model)) {
@@ -51,7 +56,7 @@ export function accountFinder(model) {
     }
     finders.set(model, (label, id = "") => {
       const key = squash(label);
-      if (id) return byId.get(squash(id)) ?? byName.get(key) ?? null;
+      if (id) { const named = byName.get(key); return byId.get(squash(id)) ?? (named && !named.id ? named : null); }
       const ids = seen.get(key);
       if (ids?.size > 1) return null;
       if (ids?.size === 1 && byId.get([...ids][0])) return byId.get([...ids][0]);

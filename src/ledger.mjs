@@ -74,6 +74,13 @@ export function section(row) {
 // not known is never paired. A reversed payment is counted on its own and is
 // not taken off anything.
 //
+// The records carry no shared payment reference, so a pair is inferred, not
+// confirmed, and it is made only when it is the single possibility: the
+// record leaving has exactly one record that could be its arrival, and that
+// one has no other record it could belong to. Where two or more could fit,
+// none is chosen, by date or otherwise; the records stay apart and each
+// side is reported as recorded.
+//
 // `rows` is every record of the group, across months, so a movement that
 // leaves on the last day of a month still finds its other side. A pair is
 // counted in the month its money left. `accountOf(row)` gives the listed
@@ -84,19 +91,16 @@ export function moneyMoved(rows, month, accountOf = () => null) {
   const known = rows.filter((r) => r.date && r.amount !== null && r.amount !== 0);
   const reversed = known.filter((r) => r.kind === "reversal"), plain = known.filter((r) => r.kind !== "reversal");
   const outs = plain.filter((r) => r.amount > 0).sort((a, b) => a.date.localeCompare(b.date)), ins = plain.filter((r) => r.amount < 0);
-  const used = new Set(), pairs = [];
+  const fits = (o, i) => {
+    if (-i.amount !== o.amount || i.kind !== o.kind || Math.abs(day(i.date) - day(o.date)) > PAIR_DAYS) return false;
+    const from = accountOf(o), to = accountOf(i);
+    if (!from || !to || to === from) return false;
+    return o.kind !== "repayment" || (to.type === "credit" && from.type !== "credit");
+  };
+  const pairs = [];
   for (const o of outs) {
-    const from = accountOf(o);
-    if (!from) continue;
-    let best = null, gap = Infinity;
-    for (const i of ins) {
-      if (used.has(i) || -i.amount !== o.amount || i.kind !== o.kind) continue;
-      const to = accountOf(i), apart = Math.abs(day(i.date) - day(o.date));
-      if (!to || to === from || apart > PAIR_DAYS || apart >= gap) continue;
-      if (o.kind === "repayment" && !(to.type === "credit" && from.type !== "credit")) continue;
-      best = i; gap = apart;
-    }
-    if (best) { used.add(best); pairs.push([o, best]); }
+    const could = ins.filter((i) => fits(o, i));
+    if (could.length === 1 && outs.filter((x) => fits(x, could[0])).length === 1) pairs.push([o, could[0]]);
   }
   const paired = new Set(pairs.flat()), here = (r) => r.date.startsWith(month);
   const sum = (list) => list.reduce((t, r) => t + Math.abs(r.amount), 0);

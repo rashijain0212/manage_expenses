@@ -117,8 +117,8 @@ function cashFlow(ctx, month) {
       if (!m.records) return "";
       if (!m.inOnly.count && !m.pairs) return li(type, name, `${plural(m.records, "record")} · money out`, f.money(m.out));
       if (!m.outOnly.count && !m.pairs) return li(type, name, `${plural(m.records, "record")} · money in`, f.money(m.in));
-      if (m.settled) return li(type, name, `${plural(m.pairs + m.outOnly.count + m.inOnly.count, each)} · ${m.pairs} recorded on both sides, counted once`, f.money(m.total));
-      return li(type, name, `${plural(m.records, "record")} · the two sides could not be matched, so they are not combined`, `<span class="flow-two">${f.money(m.out)} <span class="meta">out</span></span> <span class="flow-two">${f.money(m.in)} <span class="meta">in</span></span>`);
+      if (m.settled) return li(type, name, `${plural(m.pairs + m.outOnly.count + m.inOnly.count, each)} · ${m.pairs} matched on both sides (inferred), counted once`, f.money(m.total));
+      return li(type, name, `${plural(m.records, "record")} · money out and money in as recorded, not combined`, `<span class="flow-two">${f.money(m.out)} <span class="meta">out</span></span> <span class="flow-two">${f.money(m.in)} <span class="meta">in</span></span>`);
     };
     const repaid = moneyMoved(group("repayments"), month, of), sent = moneyMoved(group("transfers"), month, of);
     const paidIn = s.income.filter((r) => (r.amount ?? 0) < 0).reduce((t, r) => t - r.amount, 0), paidOut = s.income.filter((r) => (r.amount ?? 0) > 0).reduce((t, r) => t + r.amount, 0);
@@ -137,7 +137,7 @@ function cashFlow(ctx, month) {
   const bank = bankActivity(ctx);
   if (!rows && !extra && !bank) return "";
   return `${rows || extra ? panel("Cash flow", `<p class="ov-title">${esc(formatMonth(month))}</p>${rows ? `<ul class="flow-rows">${rows}</ul>` : ""}${extra}
-    <p class="hint">Money moved, not money spent. Repayments and transfers pass between your own accounts, so these lines are not added together or to spending. A movement recorded in two accounts is counted once only when the amount, the accounts and the dates agree.</p>`, { cls: "area-flow" }) : ""}${bank}`;
+    <p class="hint">Money moved, not money spent. A card repayment settles spending that is already counted. A transfer may go between your own accounts, to family, abroad or into investments. These lines are not added together or to spending. Two records are treated as one movement only when they are the single possible match on amount, accounts and dates; that match is inferred from the records, not confirmed by a payment reference.</p>`, { cls: "area-flow" }) : ""}${bank}`;
 }
 
 export function home(ctx) {

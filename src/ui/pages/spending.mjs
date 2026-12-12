@@ -197,7 +197,9 @@ function overview(ctx, { month, full, noHousing }) {
   // and only when both months are dated transactions throughout.
   const same = partial ? samePeriod(model, month, today, { noHousing }) : { available: false };
   const cmp = monthComparison(model, month, today, { noHousing });
-  const versus = (delta, text) => `${delta === 0 ? "Same as" : `${f.money(Math.abs(delta))} ${delta > 0 ? "more" : "less"} than`} ${text}`;
+  // A comparison is of what is recorded. The records cannot show that no
+  // account or day is missing, so it is never worded as all spending.
+  const versus = (delta, text) => `Recorded spending is ${delta === 0 ? "the same as" : `${f.money(Math.abs(delta))} ${delta > 0 ? "more" : "less"} than`} ${text}`;
   const compareText = same.available ? versus(same.delta, `the same days of ${short(same.previous)} (${f.money(same.prior)} through ${esc(formatDate(same.through))}${same.stale ? `; data recorded to ${esc(formatDate(same.asOf))}` : ""})`)
     : cmp.available ? versus(cmp.delta, `${formatMonth(cmp.previous)} (${f.money(cmp.priorTotal)})`)
     : partial ? "Still in progress, so it is not set against a full month" : esc(cmp.reason);
@@ -255,7 +257,7 @@ function overview(ctx, { month, full, noHousing }) {
   const recRow = (name, r) => `<tr><th scope="row">${name}</th><td class="r num">${r.recorded === null ? '<span class="meta">No summary</span>' : f.money(r.recorded)}</td><td class="r num">${r.detailed === null ? '<span class="meta">No transactions</span>' : f.money(r.detailed)}</td><td class="r num ${r.difference ? "warn-text" : ""}">${r.difference === null ? "" : r.difference === 0 ? "Matches" : `${r.difference > 0 ? "+" : "−"}${f.money(Math.abs(r.difference))}`}</td></tr>`;
   const recon = cov && cov.recorded > 0 && cov.detailed < cov.recorded ? `<p class="hint">Merchant detail covers <span class="num">${f.money(cov.detailed)}</span> of <span class="num">${f.money(cov.recorded)}</span> recorded. The rest is known as monthly totals only.</p>
     <div class="table-wrap"><table class="recon"><thead><tr><th scope="col">Category</th><th scope="col" class="r">Monthly summary</th><th scope="col" class="r">Transactions</th><th scope="col" class="r">Difference</th></tr></thead><tbody>${cov.byCategory.map((r) => recRow(catName(r.key), r)).join("")}</tbody></table></div>` : "";
-  const about = basisText || recon || (partial && same.previous) ? `<details class="more-facts about" data-keep="about-figures"><summary>About these figures</summary><p class="hint">${basisText ? `${basisText} ` : ""}Card repayments, transfers, investments and income are never counted as spending.</p>${same.available ? `<p class="hint">Compared with the same days of ${esc(formatMonth(same.previous))} across the ${plural(same.accounts, "account")} recorded in both months${same.stale ? `, up to ${esc(formatDate(same.asOf))}, when the data was last refreshed` : ""}.</p>` : partial && same.reason ? `<p class="hint">Not compared with the same days of ${esc(formatMonth(same.previous))}: ${esc(same.reason)}.</p>` : ""}${recon}</details>` : "";
+  const about = basisText || recon || (partial && same.previous) ? `<details class="more-facts about" data-keep="about-figures"><summary>About these figures</summary><p class="hint">${basisText ? `${basisText} ` : ""}Card repayments, transfers, investments and income are never counted as spending.</p>${same.available ? `<p class="hint">Compared with the same days of ${esc(formatMonth(same.previous))} across the ${plural(same.accounts, "account")} recorded in both months${same.stale ? `, up to ${esc(formatDate(same.asOf))}, when the data was last refreshed` : ""}. This sets recorded spending against recorded spending. The records cannot show whether a purchase or an account is missing from either month, so it is not a statement of everything spent.</p>` : partial && same.reason ? `<p class="hint">Not compared with the same days of ${esc(formatMonth(same.previous))}: ${esc(same.reason)}.</p>` : ""}${recon}</details>` : "";
 
   return `${head}${review}${where}${trend}${latest}${about}`;
 }
@@ -270,6 +272,11 @@ function transactionsView(ctx, { month, detail }) {
   const fixed = (key, name, pairs, current) => `<label class="select"><span class="sr">${name}</span><select data-change="tx-${key}">${pairs.map(([k, text]) => `<option value="${k}"${(current ?? "") === k ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
   const monthPick = (key, name, value) => `<label class="select"><span class="sr">${name}</span><select data-change="tx-${key}">${every.map((m) => `<option value="${m}"${m === value ? " selected" : ""}>${esc(formatMonth(m))}</option>`).join("")}</select></label>`;
   const active = ["account", "category", "subcategory", "merchant"].filter((k) => tx[k]).length;
+  // Accounts are chosen by stable ID where the records carry one. Two that
+  // still read the same are told apart by the end of their ID.
+  const naming = accountNamer(ctx.model), choices = a.options.accountChoices.map((c) => ({ ...c, text: naming(c.account, c.accountId) }));
+  const twice = (text) => choices.filter((c) => c.text === text).length > 1;
+  const accountSelect = choices.length < 2 && !tx.account ? "" : `<label class="select"><span class="sr">Account or card</span><select data-change="tx-account"><option value="">All accounts</option>${choices.sort((x, y) => x.text.localeCompare(y.text)).map((c) => `<option value="${esc(c.value)}"${tx.account === c.value ? " selected" : ""}>${esc(c.text)}${twice(c.text) && c.accountId ? ` (ID ending ${esc(c.accountId.slice(-4))})` : ""}</option>`).join("")}</select></label>`;
   const advanced = more.some(([k]) => k === period);
   // Date and type are always in view; the rest sits behind one control.
   const filters = `<div class="tx-tools">
@@ -283,7 +290,7 @@ function transactionsView(ctx, { month, detail }) {
     ${select("category", "Category", "All categories", a.options.categories, tx.category, displayLabel)}
     ${select("subcategory", "Subcategory", "All subcategories", a.options.subcategories, tx.subcategory)}
     ${select("merchant", "Merchant", "All merchants", a.options.merchants, tx.merchant)}
-    ${select("account", "Account or card", "All accounts", a.options.accounts, tx.account, accountNamer(ctx.model))}
+    ${accountSelect}
   </div></details>`;
 
   // What kind of money the chosen type is, in a sentence.
@@ -327,8 +334,8 @@ function insightsView(ctx, { month, noHousing }) {
   const items = [];
   const add = (tone, title, text) => items.push(`<li class="insight ${tone}"><strong>${title}</strong><p>${text}</p></li>`);
   const change = (delta) => (delta > 0 ? "up" : "down");
-  if (same.available && same.delta !== 0) add(same.delta > 0 ? "warn" : "good", `Spending is ${change(same.delta)} ${f.money(Math.abs(same.delta))} on the same days of ${short(same.previous)}`, `${f.money(same.current)} so far, against ${f.money(same.prior)} through ${esc(formatDate(same.through))}.`);
-  else if (cmp.available && cmp.delta !== 0) add(cmp.delta > 0 ? "warn" : "good", `Spending is ${change(cmp.delta)} ${f.money(Math.abs(cmp.delta))} on ${short(cmp.previous)}`, `${f.money(cmp.priorTotal + cmp.delta)} this month, against ${f.money(cmp.priorTotal)}.`);
+  if (same.available && same.delta !== 0) add(same.delta > 0 ? "warn" : "good", `Recorded spending is ${change(same.delta)} ${f.money(Math.abs(same.delta))} on the same days of ${short(same.previous)}`, `${f.money(same.current)} so far, against ${f.money(same.prior)} through ${esc(formatDate(same.through))}.`);
+  else if (cmp.available && cmp.delta !== 0) add(cmp.delta > 0 ? "warn" : "good", `Recorded spending is ${change(cmp.delta)} ${f.money(Math.abs(cmp.delta))} on ${short(cmp.previous)}`, `${f.money(cmp.priorTotal + cmp.delta)} this month, against ${f.money(cmp.priorTotal)}.`);
   for (const c of o.movers.slice(0, 2)) add(c.delta > 0 ? "warn" : "good", `${catName(c.category)} is ${change(c.delta)} ${f.money(Math.abs(c.delta))}`, `${f.money(c.now)} this month, ${f.money(c.before)} in ${short(cmp.previous)}.`);
   if (o.topCategory) add("", `${catName(o.topCategory.category)} is the largest everyday category`, `${f.money(o.topCategory.total)}${pct(o.topCategory.share)}. ${open({ category: o.topCategory.category }, "View transactions")}`);
   if (o.topMerchant) add("", `${esc(o.topMerchant.name)} took the most`, `${f.money(o.topMerchant.total)}${pct(o.topMerchant.share)}.${o.topThree !== null && !f.masked ? ` The top three merchants make up ${Math.round(o.topThree * 100)}%.` : ""}`);

@@ -45,7 +45,7 @@ export function analyze(model, { months, account = "", category = "", subcategor
   const GROUPS = { income: "income", transfer: "transfers", repayment: "repayments", review: "review", ignored: "ignored" };
   const ofType = (r) => (!type || type === "all" ? true : GROUPS[type] ? r.where === GROUPS[type] : type === "moved" ? !isSpending(r) && r.where !== "review" && r.where !== "ignored"
     : isSpending(r) && (type === "refund" ? signed(r) < 0 : type === "fee" ? r.kind === "fee" : type === "purchase" ? signed(r) > 0 : true));
-  const rows = named.filter((r) => (!account || r.account === account) && (!category || r.category === category) && (!subcategory || r.sub === displayLabel(subcategory)) && (!term || r.name.toLowerCase() === term)
+  const rows = named.filter((r) => (!account || r.account === account || (r.accountId && r.accountId === account)) && (!category || r.category === category) && (!subcategory || r.sub === displayLabel(subcategory)) && (!term || r.name.toLowerCase() === term)
     && ofType(r) && !(noHousing && housing(r.category)))
     .sort((a, b) => b.date.localeCompare(a.date));
   const spend = rows.filter(isSpending);
@@ -93,7 +93,9 @@ export function analyze(model, { months, account = "", category = "", subcategor
     gross: spend.filter((r) => signed(r) > 0).reduce((sum, r) => sum + signed(r), 0), refundCount: spend.filter((r) => signed(r) < 0).length,
     // What each filter can be set to, from the whole period, so choosing
     // one filter never empties the others.
-    options: { accounts: uniq(named.map((r) => r.account)), categories: uniq(choices.map((r) => r.category)), subcategories: uniq(choices.map((r) => r.sub)), merchants: uniq(choices.map((r) => r.name)) },
+    // An account is chosen by its stable ID where the records carry one, so
+    // two accounts with the same product name are separate choices.
+    options: { accounts: uniq(named.map((r) => r.account)), accountChoices: [...new Map(named.filter((r) => r.account).map((r) => [r.accountId || r.account, { value: r.accountId || r.account, account: r.account, accountId: r.accountId || "" }])).values()], categories: uniq(choices.map((r) => r.category)), subcategories: uniq(choices.map((r) => r.sub)), merchants: uniq(choices.map((r) => r.name)) },
     average: purchases.length ? Math.round(purchases.reduce((s, r) => s + signed(r), 0) / purchases.length) : null,
     refunds: spend.filter((r) => signed(r) < 0).reduce((s, r) => s - signed(r), 0),
     merchants: [...merchants.values()].map((m) => ({ ...m, share: share(m.total), average: m.count ? Math.round(m.bought / m.count) : null, accounts: [...m.accounts], categories: new Map([...m.categories].sort((a, b) => b[1] - a[1])), category: [...m.categories].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "", mixed: m.categories.size > 1 })).sort(byTotal),

@@ -173,7 +173,8 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     ui.loading = true;
     queueMicrotask(async () => {
       try { await vault.load(); ui.error = null; }
-      catch (error) { fail("The stored vault could not be read", error); }
+      // Overtaken by a later step: that one reports for itself.
+      catch (error) { if (error?.code !== "stale") fail("The stored vault could not be read", error); }
       ui.loading = false; redraw();
     });
   }
@@ -186,13 +187,18 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   // has ended, the step stops there and says nothing.
   async function run(title, work) {
     const mine = epoch, wasOpen = vault.status === "open";
-    const still = () => { if (mine !== epoch) throw new Stale(); };
+    // The background limit is checked here too, by the clock: the timer
+    // that enforces it may not have fired yet on a device that slept.
+    const still = () => { if (mine === epoch && awayAt && now() - awayAt >= LOCK_HIDDEN) { lock("Locked while MoneySpace was in the background."); } if (mine !== epoch) throw new Stale(); };
     ui.error = null; ui.notice = ""; ui.working = true; redraw();
     try { await work(still); still(); return true; }
     catch (error) {
-      if (error instanceof Stale || mine !== epoch) {
+      if (error instanceof Stale || mine !== epoch || error?.code === "stale") {
         // The vault was opened by a step that no longer counts: close it.
-        if (!wasOpen && vault.status === "open") lock();
+        if (mine !== epoch && !wasOpen && vault.status === "open") lock();
+        // A save that had already been sent cannot be called off, and this
+        // is said: whether it was stored has to be checked.
+        if (error?.code === "unknown") { ui.error = { title: "A save may have gone through", text: error.message }; redraw(); }
         return false;
       }
       fail(title, error); return false;
@@ -356,9 +362,11 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
       // own window puts this page in the background while it is open.
       else if (awayAt && now() - awayAt >= LOCK_HIDDEN) {
         const waiting = ui.working;
+        awayAt = 0;
         invalidate();
-        if (waiting) { ui.error = { title: "Stopped while in the background", text: "MoneySpace was in the background for more than two minutes, so the step was stopped. Nothing was created or changed. Start again." }; redraw(); }
+        if (waiting) { ui.error = { title: "Stopped while in the background", text: "MoneySpace was in the background for more than two minutes, so the step was stopped. If a save was already being sent, it may have been stored: unlock the vault to see what is there, then start again." }; redraw(); }
       }
+      if (!document.hidden) awayAt = 0;
       if (vault.status !== "open") return;
       if (document.hidden) {
         // Revealed values do not wait in a hidden tab.
