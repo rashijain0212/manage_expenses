@@ -15,6 +15,7 @@ test("first use creates one private test file in its own folder; later sessions 
   assert.equal(first.created, true);
   assert.equal(first.revision, 1);
   assert.equal(first.private, true);
+  assert.deepEqual([first.account, first.owned, first.inFolder], ["owner@example.test", true, true], "the account the file belongs to is reported");
   assert.deepEqual([...drive.files.values()].map((f) => f.name).sort(), [TEST_FOLDER, TEST_FILE].sort());
   assert.equal(first.folderId, [...drive.files.values()].find((f) => f.name === TEST_FOLDER).id);
   // A new session: nothing remembered, same Drive.
@@ -23,7 +24,7 @@ test("first use creates one private test file in its own folder; later sessions 
   assert.equal(second.fileId, first.fileId);
   assert.equal(drive.files.size, 2, "nothing new was created");
   assert.ok(drive.calls.every((c) => !/permissions/.test(c.url)), "no sharing permission is added");
-  assert.ok(drive.calls.every((c) => /googleapis\.com\/(upload\/)?drive\/v3\/files/.test(c.url)));
+  assert.ok(drive.calls.every((c) => /googleapis\.com\/(upload\/)?drive\/v3\/(files|about)/.test(c.url)));
 });
 
 test("a write keeps the file ID, raises the revision by one and is read back", async () => {

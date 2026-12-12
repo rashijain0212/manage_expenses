@@ -4,7 +4,7 @@
 // replace a private Drive file, and that it sees changes made to that file
 // from elsewhere (the refresh).
 
-import { createFile, createFolder, fileInfo, findFiles, readText, writeText } from "./drive.mjs";
+import { createFile, createFolder, driveAccount, fileInfo, findFiles, readText, writeText } from "./drive.mjs";
 import { FORMAT, SCHEMA, StoreError, parseStore } from "./datastore.mjs";
 
 export const TEST_FOLDER = "MoneySpace-Test", TEST_FILE = "finance.test.json";
@@ -22,7 +22,7 @@ export const testDocument = (at) => ({
 const summary = (doc, info, extra = {}) => ({
   fileId: info.id, folderId: info.parents?.[0] ?? "", revision: doc.revision, updatedAt: doc.updatedAt, source: String(doc.source ?? ""),
   records: doc.tables.transactions?.length ?? 0, ids: (doc.tables.transactions ?? []).map((r) => String(r["Transaction ID"] ?? "")).slice(-6),
-  private: info.shared === false && info.ownedByMe !== false, ...extra,
+  private: info.shared === false && info.ownedByMe !== false, owned: info.ownedByMe === true, inFolder: Boolean(info.parents?.length), ...extra,
 });
 
 // Finds the test file, or creates it on first use, and reads it.
@@ -34,7 +34,7 @@ export async function openTest(token, { fetchImpl = fetch, now = () => new Date(
   let created = false, id = files[0]?.id;
   if (!id) { id = (await createFile(token, { name: TEST_FILE, parent: folder.id, text: JSON.stringify(testDocument(now()), null, 1) }, fetchImpl)).id; created = true; }
   const doc = parseStore(await readText(token, id, fetchImpl));
-  return summary(doc, await fileInfo(token, id, fetchImpl), { created });
+  return summary(doc, await fileInfo(token, id, fetchImpl), { created, account: await driveAccount(token, fetchImpl) });
 }
 
 // Reads the file, adds one invented record, writes it back under the same
@@ -47,5 +47,5 @@ export async function writeTest(token, id, { fetchImpl = fetch, now = () => new 
   await writeText(token, id, text, { fetchImpl });
   const stored = await readText(token, id, fetchImpl);
   if (stored !== text) throw new StoreError("mismatch", "The file read back from Drive is not what was written.");
-  return summary(parseStore(stored), await fileInfo(token, id, fetchImpl), { written: true, was: before.revision });
+  return summary(parseStore(stored), await fileInfo(token, id, fetchImpl), { written: true, was: before.revision, account: await driveAccount(token, fetchImpl) });
 }

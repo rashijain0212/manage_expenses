@@ -2,7 +2,7 @@
 
 // A stand-in for Google Drive: files by ID, the requests it received, and
 // the `drive.file` rule that an app sees only the files it created.
-export function fakeDrive({ foreign = [] } = {}) {
+export function fakeDrive({ foreign = [], account = "owner@example.test" } = {}) {
   const files = new Map(), calls = []; let n = 0;
   for (const f of foreign) files.set(f.id, { ...f, foreign: true });
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
@@ -10,6 +10,7 @@ export function fakeDrive({ foreign = [] } = {}) {
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(String(input)), method = init.method ?? "GET", body = typeof init.body === "string" ? init.body : "";
     calls.push({ method, url: String(input), auth: init.headers?.Authorization ?? "", body });
+    if (url.pathname === "/drive/v3/about") return json({ user: { emailAddress: account } });
     const id = url.pathname.split("/files/")[1];
     if (method === "GET" && !id) {
       const q = url.searchParams.get("q") ?? "", name = q.match(/name = '([^']*)'/)?.[1], folder = /mimeType = 'application\/vnd\.google-apps\.folder'/.test(q);

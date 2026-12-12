@@ -70,7 +70,9 @@ export function signInWithPopup({ lookup = false, prompt = "select_account" } = 
 
 // A short-lived token for the app's own Drive files, kept in memory only.
 // It carries the one permission above and none of those granted at sign-in.
-export function requestVaultWrite(now = Date.now()) {
+// `choose` makes Google show its account list, so Drive can be a different
+// account from the one that reads the spreadsheet.
+export function requestVaultWrite(now = Date.now(), { choose = false } = {}) {
   return new Promise((resolve, reject) => {
     const gis = globalThis.google?.accounts?.oauth2;
     if (!gis) return reject(authError("gis_missing"));
@@ -85,7 +87,7 @@ export function requestVaultWrite(now = Date.now()) {
       },
       error_callback: (error) => reject(authError(error?.type === "popup_failed_to_open" ? "popup_blocked" : error?.type === "popup_closed" ? "popup_closed" : "failed")),
     });
-    client.requestAccessToken({ prompt: "" });
+    client.requestAccessToken({ prompt: choose ? "select_account" : "" });
   });
 }
 

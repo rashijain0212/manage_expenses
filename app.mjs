@@ -347,12 +347,12 @@ const DRIVE_TEXT = {
   forbidden: "This Google account cannot open the test file.",
   api_disabled: "Google Drive is not switched on for MoneySpace yet. The Google Drive API has to be enabled once in the MoneySpace Cloud project.",
 };
-async function driveTest(work) {
+async function driveTest(work, choose = false) {
   if (state.mode !== "live" || state.ui.driveTest?.busy) return;
   const kept = state.ui.driveTest?.result ?? null;
   state.ui.driveTest = { busy: true, result: kept }; render();
   try {
-    if (!driveAccess || Date.now() >= driveAccess.expiresAt - 30_000) driveAccess = await requestVaultWrite();
+    if (choose || !driveAccess || Date.now() >= driveAccess.expiresAt - 30_000) driveAccess = await requestVaultWrite(Date.now(), { choose });
     state.ui.driveTest = { result: await work(driveAccess.token, kept) };
   } catch (error) {
     state.ui.driveTest = { result: kept, error: error instanceof StoreError ? error.message : DRIVE_TEXT[error?.code] ?? (explain(error).text || "Try again in a moment.") };
@@ -365,6 +365,7 @@ async function driveTest(work) {
 const actions = {
   ...vaultApp.actions,
   "drive-test-open": () => driveTest((token) => openTest(token)),
+  "drive-test-account": () => { state.ui.driveTest = null; driveTest((token) => openTest(token), true); },
   "drive-test-write": () => driveTest(async (token, kept) => writeTest(token, kept?.fileId ?? (await openTest(token)).fileId)),
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },

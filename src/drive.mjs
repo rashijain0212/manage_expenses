@@ -13,6 +13,7 @@ const API = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER_TYPE = "application/vnd.google-apps.folder";
 const FIELDS = "id,name,mimeType,version,modifiedTime,size,md5Checksum,trashed,shared,ownedByMe,parents";
+const ABOUT = "https://www.googleapis.com/drive/v3/about";
 const ID = /^[\w-]{10,}$/;
 
 export const FOLDER_NAME = "MoneySpace";
@@ -31,6 +32,14 @@ export async function findFiles(token, name, { folder = false, parent = "", fetc
   url.searchParams.set("spaces", "drive");
   const data = await request(url, token, fetchImpl);
   return (data?.files ?? []).filter((f) => ID.test(f.id ?? "") && f.name === name && !f.trashed);
+}
+
+// The Google account this Drive access belongs to. Another program sees the
+// app's files only if it is connected to this same account.
+export async function driveAccount(token, fetchImpl = fetch) {
+  const url = new URL(ABOUT);
+  url.searchParams.set("fields", "user(emailAddress)");
+  return String((await request(url, token, fetchImpl))?.user?.emailAddress ?? "");
 }
 
 export async function createFolder(token, name = FOLDER_NAME, fetchImpl = fetch) {
