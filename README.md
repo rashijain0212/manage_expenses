@@ -4,6 +4,8 @@ A personal finance dashboard for one person. It reads a private Google Sheet and
 
 Four screens: Home, Spending, Accounts, Credit & Bills. Settings sits behind the gear icon.
 
+Spending is shown for this month by default, or for the last 3 or last 6 completed months. The month in progress is left out of those two ranges. Full history, single years and custom dates are under Filters on the Spending page. Balances, payment dates and refund follow-ups do not depend on the range chosen.
+
 ## How data flows
 
 1. Bank and card data reaches the private Google Sheet through a separate process (ChatGPT Finances, plus rows typed in by hand).
@@ -86,6 +88,16 @@ This drives headless Chrome across every page at seven widths, saves screenshots
 Two optional tabs add card and account benefits: `Card Benefits` (Card, Benefit / category, Rate, Unit, Start, End / duration, Cap, Conditions / notes, Status, Source URL, Checked) and `Account Offers` (Account, Offer / benefit, Reward, Requirement, Deadline / renewal, Progress, Status, Notes, Source, Recorded). No reward rate or offer is written in the code; a sheet without these tabs still loads.
 
 When a file under `src/` is added or renamed, update the list in `sw.js`. For every release, bump the cache name in `sw.js` and the `?v=` number in `index.html`. The service worker always asks the server first, so a new release appears on the next open and the cache is only an offline fallback.
+
+## Releases
+
+- `v1.0.0` is the first stable release, in personal use.
+- `rollback-pre-v1.0.0` marks the production commit before it.
+- `main` is what GitHub Pages serves. Changes are made on a review branch and `main` is fast-forwarded only after approval.
+
+To roll back, point `main` at the last good tag, bump the cache name in `sw.js` and the `?v=` number in `index.html` in a new commit so installed copies update, and push. No data is affected: the app only reads the sheet.
+
+Checked for `v1.0.0`: unit tests, scripted browser checks in headless Chrome from 320 to 1440 pixels wide, totals against the private sheet's own records, the served files against the tagged commit, and the service worker updating from the previous version. Not checked by script: a physical iPhone, the installed app on a phone, and screen readers.
 
 ## Design
 
