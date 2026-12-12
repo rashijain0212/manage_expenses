@@ -1050,3 +1050,5 @@ html[data-cover] #view, html[data-cover] #banner, html[data-cover] #freshness, h
   .vault-form, .vault-edit { max-width: none; }
   .vault-item .alert { flex-direction: column; align-items: flex-start; }
 }
+
+.wrap-any { overflow-wrap: anywhere; }

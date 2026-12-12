@@ -44,13 +44,32 @@ export function settings(ctx) {
     <label class="field block"><span>Sign out by itself after no use for</span><select data-change="auto-signout">${[[0, "Never"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"]].map(([v, t]) => `<option value="${v}"${(ctx.autoSignOut ?? 0) === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>
     <p class="hint">Signing out clears every figure from this tab; Google sign-in brings it back. Whatever you choose, the screen is covered whenever MoneySpace is in the background, and Hide amounts hides figures, notes and data checks while you look.</p>`);
 
+  // Shows that this app can keep a private file in Drive. Invented data only.
+  const t = ui.driveTest ?? {};
+  const when = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Not recorded" : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" }); };
+  const drive = mode !== "live" ? "" : panel("Drive storage test", `
+    <p class="hint">Creates and reads one test file of invented data, finance.test.json, in a MoneySpace-Test folder in your Google Drive. Your finance data and your vault are not involved. Google asks for access to files MoneySpace creates, and to nothing else in your Drive.</p>
+    <div class="actions"><button type="button" class="btn" data-action="drive-test-open"${t.busy ? " disabled" : ""}>${t.result ? "Read the test file again" : "Check Drive"}</button>${t.result ? `<button type="button" class="btn quiet" data-action="drive-test-write"${t.busy ? " disabled" : ""}>Write a test change</button>` : ""}</div>
+    <div role="status" aria-live="polite">
+    ${t.busy ? '<p class="hint">Working with Google Drive.</p>' : ""}
+    ${t.error ? `<p class="hint bad-text">${esc(t.error)}</p>` : ""}
+    ${t.result ? `<p class="hint">${t.result.written ? `Written and read back. Revision ${t.result.was} is now ${t.result.revision}.` : t.result.created ? "Test file created and read back." : "Test file found and read."}</p>
+    <dl class="facts wide">
+      <div><dt>File ID</dt><dd class="wrap-any">${esc(t.result.fileId)}</dd></div>
+      <div><dt>Revision</dt><dd>${esc(String(t.result.revision))}</dd></div>
+      <div><dt>Last written</dt><dd>${esc(when(t.result.updatedAt))}</dd></div>
+      <div><dt>Written by</dt><dd>${esc(t.result.source || "Not recorded")}</dd></div>
+      <div><dt>Test records</dt><dd>${esc(String(t.result.records))}${t.result.ids.length ? `, latest ${esc(t.result.ids.at(-1))}` : ""}</dd></div>
+      <div><dt>Sharing</dt><dd class="${t.result.private ? "" : "warn-text"}">${t.result.private ? "Private to you" : "Shared with someone. Check it in Google Drive"}</dd></div>
+    </dl>` : ""}</div>`);
+
   const session = panel("This device", `
     <div class="actions">
       ${mode === "sample" ? '<button type="button" class="btn" data-action="signout">Leave sample data</button>' : '<button type="button" class="btn" data-action="signout">Sign out</button><button type="button" class="btn quiet" data-action="forget">Sign out and forget this sheet</button>'}
     </div>
     <p class="hint">Signing out clears all financial data from this tab. The access token is kept in memory only and is never stored. Only your privacy setting and the sheet's ID are remembered on this device.</p>`);
 
-  return `${VAULT_LINK}<div class="two-col"><div class="stack">${data}${problems}</div><div class="stack">${importer}${privacy}${install}${session}</div></div>`;
+  return `${VAULT_LINK}<div class="two-col"><div class="stack">${data}${problems}</div><div class="stack">${importer}${privacy}${install}${drive}${session}</div></div>`;
 }
 
 export function importResult(result, f) {

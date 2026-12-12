@@ -1,7 +1,7 @@
 // MoneySpace entry point: state, routing, events and the refresh loop.
 // Financial data and the Google token live in this module's memory only.
 
-import { consumeRedirect, isExpired, isStandalone, revoke, signInWithPopup, signInWithRedirect } from "./src/auth.mjs";
+import { consumeRedirect, isExpired, isStandalone, requestVaultWrite, revoke, signInWithPopup, signInWithRedirect } from "./src/auth.mjs";
 import { REGIONS, decode, SchemaError } from "./src/schema.mjs";
 import { discoverSheets, parseSheetId, readSheet, SheetsError } from "./src/sheets.mjs";
 import { createRefresher } from "./src/refresh.mjs";
@@ -14,6 +14,8 @@ import { HOLDINGS_HEADER, LEDGER_HEADER, flagDuplicates, holdingsToSheetRows, le
 import { esc, formatters, icon } from "./src/ui/html.mjs";
 import * as views from "./src/ui/views.mjs";
 import { wireVault } from "./src/vaultapp.mjs";
+import { openTest, writeTest } from "./src/drivetest.mjs";
+import { StoreError } from "./src/datastore.mjs";
 
 const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit"];
@@ -105,6 +107,7 @@ function endSession() {
   refresher.reset();
   // The vault locks and forgets its storage with the session.
   vaultApp.end();
+  driveAccess = null; state.ui.driveTest = null;
   // What was typed or filtered belongs to the session that is ending.
   Object.assign(state.ui, { tx: {}, importDraft: null, cardQuery: "", cardAmount: "" });
   Object.assign(state, { mode: "out", session: null, model: null, checkedAt: null, busy: false, expired: false, loadProblem: null, candidates: null, needLink: false, importRows: null });
@@ -335,10 +338,34 @@ function route() {
   if (changed) { window.scrollTo(0, 0); $("view").focus({ preventScroll: true }); }
 }
 
+// ---- Drive storage test ------------------------------------------------------
+// Access to the app's own Drive files, in memory only, asked for when a
+// button needs it. The request must be the first thing the button does.
+let driveAccess = null;
+const DRIVE_TEXT = {
+  not_found: "The test file was not found in your Drive. It may have been deleted or moved to the Trash.",
+  forbidden: "This Google account cannot open the test file.",
+  api_disabled: "Google Drive is not switched on for MoneySpace yet. The Google Drive API has to be enabled once in the MoneySpace Cloud project.",
+};
+async function driveTest(work) {
+  if (state.mode !== "live" || state.ui.driveTest?.busy) return;
+  const kept = state.ui.driveTest?.result ?? null;
+  state.ui.driveTest = { busy: true, result: kept }; render();
+  try {
+    if (!driveAccess || Date.now() >= driveAccess.expiresAt - 30_000) driveAccess = await requestVaultWrite();
+    state.ui.driveTest = { result: await work(driveAccess.token, kept) };
+  } catch (error) {
+    state.ui.driveTest = { result: kept, error: error instanceof StoreError ? error.message : DRIVE_TEXT[error?.code] ?? (explain(error).text || "Try again in a moment.") };
+  }
+  render();
+}
+
 // ---- Events ----------------------------------------------------------------
 
 const actions = {
   ...vaultApp.actions,
+  "drive-test-open": () => driveTest((token) => openTest(token)),
+  "drive-test-write": () => driveTest(async (token, kept) => writeTest(token, kept?.fileId ?? (await openTest(token)).fileId)),
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
