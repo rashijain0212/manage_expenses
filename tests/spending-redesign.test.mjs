@@ -112,13 +112,17 @@ test("labels are shown clean and the source names are kept", () => {
 });
 
 test("a month in progress is set against the same days of the month before, or not at all", () => {
-  const m = ledgerModel(ROWS);
-  // Through the 11th: December 1,840.50; November 1,500 + 100 = 1,600.
+  // Every account needs records from before November began, or its
+  // November is not known to be whole: without them there is no comparison.
+  assert.equal(samePeriod(ledgerModel(ROWS), "2026-12", TODAY).available, false);
+  const m = ledgerModel([...ROWS, row("O1", "2026-10-15", "Gadget Barn", 10, "Shopping", "Purchase", "Red Card", "Included"), row("O2", "2026-10-16", "Noodle Cart", 10, "Dining", "Purchase", "Blue Card", "Included")]);
+  // The data was refreshed on the 10th, so both months run through the
+  // 10th: December 1,840.50; November 1,500 + 100 = 1,600.
   const same = samePeriod(m, "2026-12", TODAY);
-  assert.deepEqual([same.available, same.current, same.prior, same.delta, same.through], [true, 184050, 160000, 24050, "2026-11-11"]);
+  assert.deepEqual([same.available, same.current, same.prior, same.delta, same.through], [true, 184050, 160000, 24050, "2026-11-10"]);
   assert.deepEqual([samePeriod(m, "2026-12", TODAY, { noHousing: true }).current, samePeriod(m, "2026-12", TODAY, { noHousing: true }).prior], [34050, 10000]);
   const html = views.spending(ctx(m));
-  assert.match(html, /\$240\.50 more than the same days of November \(\$1,600\.00 through Nov 11\)/);
+  assert.match(html, /\$240\.50 more than the same days of November \(\$1,600\.00 through Nov 10; data recorded to Dec 10\)/);
   assert.doesNotMatch(html, /\$1,660\.00\)/, "the full earlier month is not the comparison");
   assert.equal(samePeriod(m, "2026-11", TODAY).available, false, "a finished month uses the full-month comparison");
   // A month known only as totals has no dates to cut at.

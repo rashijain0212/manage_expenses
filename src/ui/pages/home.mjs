@@ -5,7 +5,8 @@ import { formatDate, formatMonth } from "../../dates.mjs";
 import { deadlines as buildDeadlines, isCardPayment, isRemittance, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
 import { insights, paymentPlan } from "../../planner.mjs";
 import { benefitActions } from "../../benefits.mjs";
-import { accountNamer, accountTitle } from "../../accountnames.mjs";
+import { accountFinder, accountNamer, accountTitle } from "../../accountnames.mjs";
+import { moneyMoved, section } from "../../ledger.mjs";
 import { analyze } from "../../analytics.mjs";
 import { sumCents } from "../../money.mjs";
 import { bankActivity, billRow, colorOf, groupMoney, housingSwitch, note, plural, share, spendingChart } from "./shared.mjs";
@@ -106,11 +107,24 @@ function cashFlow(ctx, month) {
   let rows = "", extra = "";
   if (dated) {
     const s = analyze(model, { months: [month] }).sections;
-    const out = (list) => list.filter((r) => (r.amount ?? 0) > 0).reduce((t, r) => t + r.amount, 0), into = (list) => list.filter((r) => (r.amount ?? 0) < 0).reduce((t, r) => t - r.amount, 0);
-    // A repayment recorded on both sides is one payment: the side that left
-    // the bank is the figure, never both.
-    const item = (type, name, list, value) => (list.length ? `<li>${go(type, line(name, plural(list.length, "record"), f.money(value)))}</li>` : "");
-    rows = `${item("income", "Income", s.income, into(s.income) || out(s.income))}${item("repayment", "Card repayments", s.repayments, out(s.repayments) || into(s.repayments))}${item("transfer", "Transfers", s.transfers, out(s.transfers) || into(s.transfers))}`;
+    const who = accountFinder(model), of = (r) => who(r.account, r.accountId);
+    const group = (name) => model.transactions.filter((r) => r.date && section(r) === name);
+    const li = (type, name, sub, value) => `<li>${go(type, line(name, sub, value))}</li>`;
+    // Both sides of one movement are counted once only when the records
+    // show they belong together. When records are left over on both sides,
+    // nothing proves they are the same money, so each side is shown apart.
+    const moved = (type, name, each, m) => {
+      if (!m.records) return "";
+      if (!m.inOnly.count && !m.pairs) return li(type, name, `${plural(m.records, "record")} · money out`, f.money(m.out));
+      if (!m.outOnly.count && !m.pairs) return li(type, name, `${plural(m.records, "record")} · money in`, f.money(m.in));
+      if (m.settled) return li(type, name, `${plural(m.pairs + m.outOnly.count + m.inOnly.count, each)} · ${m.pairs} recorded on both sides, counted once`, f.money(m.total));
+      return li(type, name, `${plural(m.records, "record")} · the two sides could not be matched, so they are not combined`, `<span class="flow-two">${f.money(m.out)} <span class="meta">out</span></span> <span class="flow-two">${f.money(m.in)} <span class="meta">in</span></span>`);
+    };
+    const repaid = moneyMoved(group("repayments"), month, of), sent = moneyMoved(group("transfers"), month, of);
+    const paidIn = s.income.filter((r) => (r.amount ?? 0) < 0).reduce((t, r) => t - r.amount, 0), paidOut = s.income.filter((r) => (r.amount ?? 0) > 0).reduce((t, r) => t + r.amount, 0);
+    const income = !s.income.length ? "" : li("income", "Income", plural(s.income.length, "record"), paidIn && paidOut ? `<span class="flow-two">${f.money(paidIn)} <span class="meta">in</span></span> <span class="flow-two">${f.money(paidOut)} <span class="meta">out</span></span>` : f.money(paidIn || paidOut));
+    const undone = repaid.reversed.count ? li("repayment", "Reversed payments", `${plural(repaid.reversed.count, "record")} · not taken off the repayments above`, f.money(repaid.reversed.total)) : "";
+    rows = `${income}${moved("repayment", "Card repayments", "payment", repaid)}${undone}${moved("transfer", "Transfers", "transfer", sent)}`;
     if (s.review.length) extra = `<p class="callout coral review-flag"><strong>${plural(s.review.length, "record")} ${s.review.length === 1 ? "needs" : "need"} review</strong> Not counted until classified. <button type="button" class="link" data-action="tx-open" data-type="review" data-month="${month}">Review</button></p>`;
   } else {
     const moved = model.transfers.filter((r) => r.date && r.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
@@ -123,7 +137,7 @@ function cashFlow(ctx, month) {
   const bank = bankActivity(ctx);
   if (!rows && !extra && !bank) return "";
   return `${rows || extra ? panel("Cash flow", `<p class="ov-title">${esc(formatMonth(month))}</p>${rows ? `<ul class="flow-rows">${rows}</ul>` : ""}${extra}
-    <p class="hint">Money moved, not money spent. Repayments and transfers pass between your own accounts, so these lines are not added together or to spending.</p>`, { cls: "area-flow" }) : ""}${bank}`;
+    <p class="hint">Money moved, not money spent. Repayments and transfers pass between your own accounts, so these lines are not added together or to spending. A movement recorded in two accounts is counted once only when the amount, the accounts and the dates agree.</p>`, { cls: "area-flow" }) : ""}${bank}`;
 }
 
 export function home(ctx) {

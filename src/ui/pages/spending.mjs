@@ -69,12 +69,30 @@ function detailOf(ctx, month, noHousing) {
 
 // The rows for the filters and the search box, newest first. The search
 // looks through every row, not only the ones on screen.
-function found(detail, q) {
+// The account is searched by its full name, institution included, so the
+// institution finds its transactions even when the source wrote only the
+// product. While amounts are hidden, amounts are not searched: a search
+// that matched on a figure would give the figure away.
+function found(ctx, detail, q) {
   const rows = detail.a.rows;
   const term = flatText(q).trim();
   if (!term) return rows;
-  const words = term.split(/\s+/);
-  return rows.filter((r) => { const hay = flatText(`${r.name} ${r.merchant} ${r.description} ${r.category} ${displayLabel(r.category)} ${r.sub} ${r.account} ${r.amount === null ? "" : (Math.abs(r.amount) / 100).toFixed(2)}`); return words.every((w) => hay.includes(w)); });
+  const words = term.split(/\s+/), named = accountNamer(ctx.model), masked = ctx.f.masked;
+  return rows.filter((r) => { const hay = flatText(`${r.name} ${r.merchant} ${r.description} ${r.category} ${displayLabel(r.category)} ${r.sub} ${r.account} ${named(r.account, r.accountId)} ${masked || r.amount === null ? "" : (Math.abs(r.amount) / 100).toFixed(2)}`); return words.every((w) => hay.includes(w)); });
+}
+
+// What a set of rows adds up to: spending as gross, refunds and net;
+// anything else as money in and money out, never called spending.
+function sumsOf(ctx, detail, rows, searched) {
+  const { f } = ctx, { type } = detail;
+  const box = (name, value, tone = "") => `<div><dt>${name}</dt><dd class="num ${tone}">${value}</dd></div>`;
+  const spend = rows.filter(isSpending), bought = spend.filter((r) => signed(r) > 0), back = spend.filter((r) => signed(r) < 0);
+  const add = (list) => list.reduce((t, r) => t + signed(r), 0);
+  const out = rows.filter((r) => (r.amount ?? 0) > 0).reduce((t, r) => t + r.amount, 0), into = rows.filter((r) => (r.amount ?? 0) < 0).reduce((t, r) => t - r.amount, 0);
+  const head = searched ? `<p class="hint tx-scope">Totals for the ${plural(rows.length, "search result")} below, not for the whole period.</p>` : "";
+  return SPEND_TYPES.has(type)
+    ? `${head}<dl class="net-line">${box(plural(bought.length, "purchase"), f.money(add(bought)))}${box(plural(back.length, "refund"), back.length ? `−${f.money(-add(back))}` : f.money(0), back.length ? "good-text" : "")}${box("Net spending", f.money(add(spend)))}</dl>`
+    : `${head}<dl class="net-line">${box(plural(rows.length, "record"), "")}${box("Money out", f.money(out))}${box("Money in", f.money(into))}</dl>`;
 }
 
 const catName = (name) => esc(displayLabel(name) || "No category");
@@ -99,19 +117,22 @@ function txRow(r, ctx, wide) {
   const fact = (name, value) => (value ? `<div><dt>${name}</dt><dd>${value}</dd></div>` : "");
   const cat = r.category ? `${catName(r.category)}${r.sub ? ` · ${esc(r.sub)}` : ""}` : "";
   return `<li><details class="tx-row"><summary>
-      <span class="tx-main"><strong>${esc(r.name || r.merchant || "No description")}</strong>${tagOf(r)}<span class="meta">${esc(formatDate(r.date, { year: wide }))}${r.category && isSpending(r) ? ` · ${catName(r.category)}` : ""}${r.account ? ` · ${esc(named(r.account))}` : ""}</span></span>
+      <span class="tx-main"><strong>${esc(r.name || r.merchant || "No description")}</strong>${tagOf(r)}<span class="meta">${esc(formatDate(r.date, { year: wide }))}${r.category && isSpending(r) ? ` · ${catName(r.category)}` : ""}${r.account ? ` · ${esc(named(r.account, r.accountId))}` : ""}</span></span>
       <span class="tx-amt">${amountOf(r, f)}</span></summary>
-    <dl class="facts">${fact("Paid with", r.account ? esc(named(r.account)) : "Not recorded")}${fact("Category", cat || "Not classified")}${fact("Type", esc(KINDS[r.kind] ?? r.typeLabel ?? ""))}${fact("As recorded", (r.description || r.merchant) && (r.description || r.merchant) !== r.name ? esc(r.description || r.merchant) : "")}${fact("Note", r.where === "ignored" ? "Under $1 and unidentified, so it is set aside as a minor adjustment. The record is kept as written." : r.note && !f.masked ? esc(r.note) : "")}</dl></details></li>`;
+    <dl class="facts">${fact("Paid with", r.account ? esc(named(r.account, r.accountId)) : "Not recorded")}${fact("Category", cat || "Not classified")}${fact("Type", esc(KINDS[r.kind] ?? r.typeLabel ?? ""))}${fact("As recorded", (r.description || r.merchant) && (r.description || r.merchant) !== r.name ? esc(r.description || r.merchant) : "")}${fact("Note", r.where === "ignored" ? "Under $1 and unidentified, so it is set aside as a minor adjustment. The record is kept as written." : r.note && !f.masked ? esc(r.note) : "")}</dl></details></li>`;
 }
 
 // The list under the filters: found rows, a page at a time.
 function listHtml(ctx, detail) {
   const tx = ctx.ui.tx ?? {};
-  const rows = found(detail, tx.q);
+  const rows = found(ctx, detail, tx.q);
   const wide = detail.list.length > 1;
   const shown = Math.max(PAGE, Number(tx.shown) || PAGE);
-  if (!rows.length) return empty(tx.q ? "No transactions match that search" : "No transactions match", tx.q ? "Every transaction in this range was searched." : "Change the date range or a filter above to see more.");
-  return `<p class="hint tx-count">${tx.q ? `${plural(rows.length, "match")} in ${esc(detail.label)}` : `${plural(rows.length, "transaction")} in ${esc(detail.label)}`}${rows.length > shown ? `, showing the latest ${shown}` : ""}</p>
+  // The totals are worked out from the very rows listed under them, so a
+  // search changes both together.
+  const sums = sumsOf(ctx, detail, rows, Boolean(flatText(tx.q).trim()));
+  if (!rows.length) return sums + empty(tx.q ? "No transactions match that search" : "No transactions match", tx.q ? "Every transaction in this range was searched." : "Change the date range or a filter above to see more.");
+  return `${sums}<p class="hint tx-count">${tx.q ? `${rows.length} ${rows.length === 1 ? "match" : "matches"} in ${esc(detail.label)}` : `${plural(rows.length, "transaction")} in ${esc(detail.label)}`}${rows.length > shown ? `, showing the latest ${shown}` : ""}</p>
     <ul class="tx-list">${rows.slice(0, shown).map((r) => txRow(r, ctx, wide)).join("")}</ul>
     ${rows.length > shown ? `<div class="actions"><button type="button" class="btn" data-action="tx-more">Show ${Math.min(PAGE, rows.length - shown)} more</button><span class="hint">${rows.length - shown} not shown yet</span></div>` : ""}`;
 }
@@ -127,7 +148,7 @@ export function transactionList(ctx) {
 export function transactionExport(ctx) {
   const view = pageState(ctx);
   if (!view.detail) return null;
-  const rows = found(view.detail, ctx.ui.tx?.q);
+  const rows = found(ctx, view.detail, ctx.ui.tx?.q);
   return {
     header: ["Date", "Description", "Merchant", "Category", "Subcategory", "Account", "Type", "Amount USD", "Transaction ID"],
     rows: rows.map((r) => [r.date, r.description || r.merchant, r.name, r.category, r.subcategory || r.sub, r.account, KINDS[r.kind] ?? r.typeLabel, (signed(r) / 100).toFixed(2), r.id]),
@@ -140,8 +161,11 @@ function pageState(ctx) {
   const month = all.includes(ui.month) ? ui.month : all[0] ?? null;
   if (!month) return { month, detail: null };
   const full = monthSpending(model, month);
-  const noHousing = Boolean(ui.noHousing) && full.housing !== 0;
-  return { month, full, noHousing, detail: detailOf(ctx, month, noHousing) };
+  // The choice holds for every month and range. A month with no housing
+  // of its own does not switch it off: a longer range may still hold some.
+  const noHousing = Boolean(ui.noHousing);
+  const anyHousing = cached(model, "any-housing", () => all.some((m) => monthSpending(model, m).housing !== 0));
+  return { month, full, noHousing, anyHousing, detail: detailOf(ctx, month, noHousing) };
 }
 
 const open = (attrs, body, cls = "link") => `<button type="button" class="${cls}" data-action="tx-open"${Object.entries(attrs).map(([k, v]) => ` data-${k}="${esc(v)}"`).join("")}>${body}</button>`;
@@ -151,7 +175,7 @@ export function spending(ctx) {
   if (!months(model).length) return panel("Spending", empty("No spending recorded", "No spending is recorded yet."));
   const state = pageState(ctx);
   const tab = TABS.some(([k]) => k === ui.spendTab) ? ui.spendTab : "overview";
-  const bar = `<div class="spend-bar"><div class="tabs" role="group" aria-label="Spending views">${TABS.map(([k, name]) => `<button type="button" data-action="spend-tab" data-value="${k}" aria-pressed="${k === tab}">${name}</button>`).join("")}</div>${state.full.housing && tab !== "recurring" ? housingSwitch(state.noHousing) : ""}</div>`;
+  const bar = `<div class="spend-bar"><div class="tabs" role="group" aria-label="Spending views">${TABS.map(([k, name]) => `<button type="button" data-action="spend-tab" data-value="${k}" aria-pressed="${k === tab}">${name}</button>`).join("")}</div>${(state.anyHousing || state.noHousing) && tab !== "recurring" ? housingSwitch(state.noHousing) : ""}</div>`;
   const body = tab === "transactions" ? transactionsView(ctx, state) : tab === "recurring" ? recurringView(ctx) : tab === "insights" ? insightsView(ctx, state) : overview(ctx, state);
   return `${bar}<div class="stack spend-${tab}">${body}</div>`;
 }
@@ -174,7 +198,7 @@ function overview(ctx, { month, full, noHousing }) {
   const same = partial ? samePeriod(model, month, today, { noHousing }) : { available: false };
   const cmp = monthComparison(model, month, today, { noHousing });
   const versus = (delta, text) => `${delta === 0 ? "Same as" : `${f.money(Math.abs(delta))} ${delta > 0 ? "more" : "less"} than`} ${text}`;
-  const compareText = same.available ? versus(same.delta, `the same days of ${short(same.previous)} (${f.money(same.prior)} through ${esc(formatDate(same.through))})`)
+  const compareText = same.available ? versus(same.delta, `the same days of ${short(same.previous)} (${f.money(same.prior)} through ${esc(formatDate(same.through))}${same.stale ? `; data recorded to ${esc(formatDate(same.asOf))}` : ""})`)
     : cmp.available ? versus(cmp.delta, `${formatMonth(cmp.previous)} (${f.money(cmp.priorTotal)})`)
     : partial ? "Still in progress, so it is not set against a full month" : esc(cmp.reason);
   // Purchases, refunds and the net figure, when the transactions account
@@ -231,7 +255,7 @@ function overview(ctx, { month, full, noHousing }) {
   const recRow = (name, r) => `<tr><th scope="row">${name}</th><td class="r num">${r.recorded === null ? '<span class="meta">No summary</span>' : f.money(r.recorded)}</td><td class="r num">${r.detailed === null ? '<span class="meta">No transactions</span>' : f.money(r.detailed)}</td><td class="r num ${r.difference ? "warn-text" : ""}">${r.difference === null ? "" : r.difference === 0 ? "Matches" : `${r.difference > 0 ? "+" : "−"}${f.money(Math.abs(r.difference))}`}</td></tr>`;
   const recon = cov && cov.recorded > 0 && cov.detailed < cov.recorded ? `<p class="hint">Merchant detail covers <span class="num">${f.money(cov.detailed)}</span> of <span class="num">${f.money(cov.recorded)}</span> recorded. The rest is known as monthly totals only.</p>
     <div class="table-wrap"><table class="recon"><thead><tr><th scope="col">Category</th><th scope="col" class="r">Monthly summary</th><th scope="col" class="r">Transactions</th><th scope="col" class="r">Difference</th></tr></thead><tbody>${cov.byCategory.map((r) => recRow(catName(r.key), r)).join("")}</tbody></table></div>` : "";
-  const about = basisText || recon ? `<details class="more-facts about" data-keep="about-figures"><summary>About these figures</summary><p class="hint">${basisText ? `${basisText} ` : ""}Card repayments, transfers, investments and income are never counted as spending.</p>${recon}</details>` : "";
+  const about = basisText || recon || (partial && same.previous) ? `<details class="more-facts about" data-keep="about-figures"><summary>About these figures</summary><p class="hint">${basisText ? `${basisText} ` : ""}Card repayments, transfers, investments and income are never counted as spending.</p>${same.available ? `<p class="hint">Compared with the same days of ${esc(formatMonth(same.previous))} across the ${plural(same.accounts, "account")} recorded in both months${same.stale ? `, up to ${esc(formatDate(same.asOf))}, when the data was last refreshed` : ""}.</p>` : partial && same.reason ? `<p class="hint">Not compared with the same days of ${esc(formatMonth(same.previous))}: ${esc(same.reason)}.</p>` : ""}${recon}</details>` : "";
 
   return `${head}${review}${where}${trend}${latest}${about}`;
 }
@@ -262,17 +286,12 @@ function transactionsView(ctx, { month, detail }) {
     ${select("account", "Account or card", "All accounts", a.options.accounts, tx.account, accountNamer(ctx.model))}
   </div></details>`;
 
-  // What the list adds up to. Spending is gross, refunds and net; anything
-  // else is money in and money out, and is never called spending.
-  const box = (name, value, tone = "") => `<div><dt>${name}</dt><dd class="num ${tone}">${value}</dd></div>`;
-  const out = a.rows.filter((r) => (r.amount ?? 0) > 0).reduce((t, r) => t + r.amount, 0), into = a.rows.filter((r) => (r.amount ?? 0) < 0).reduce((t, r) => t - r.amount, 0);
-  const sums = SPEND_TYPES.has(type)
-    ? `<dl class="net-line">${box(plural(a.count, "purchase"), f.money(a.gross))}${box(plural(a.refundCount, "refund"), a.refundCount ? `−${f.money(a.refunds)}` : f.money(0), a.refundCount ? "good-text" : "")}${box("Net spending", f.money(a.total))}</dl>`
-    : `<dl class="net-line">${box(plural(a.rows.length, "record"), "")}${box("Money out", f.money(out))}${box("Money in", f.money(into))}</dl><p class="hint">${{ income: "Pay, interest and other money in, as recorded. Not spending.", transfer: "Money moved to family, between your own accounts, abroad or into investments. Not spending.", repayment: "Paying a card settles spending that is already counted. When both sides are recorded, the bank withdrawal and the card credit are one payment, so these two figures are not added together.", review: "What these are for is not clear from the records, so they are not counted as spending until classified.", ignored: "Unidentified records under $1, set aside as minor adjustments. They are not spending and not waiting for review. The records are kept as written.", all: "Every kind of record together. Money out here includes repayments and transfers, so it is not a spending figure." }[type] ?? ""}</p>`;
+  // What kind of money the chosen type is, in a sentence.
+  const about = SPEND_TYPES.has(type) ? "" : `<p class="hint">${{ income: "Pay, interest and other money in, as recorded. Not spending.", transfer: "Money moved to family, between your own accounts, abroad or into investments. Not spending.", repayment: "Paying a card settles spending that is already counted. When both sides are recorded, the bank withdrawal and the card credit are one payment, so these two figures are not added together.", review: "What these are for is not clear from the records, so they are not counted as spending until classified.", ignored: "Unidentified records under $1, set aside as minor adjustments. They are not spending and not waiting for review. The records are kept as written.", all: "Every kind of record together. Money out here includes repayments and transfers, so it is not a spending figure." }[type] ?? ""}</p>`;
 
-  const search = `<div class="tx-tools tx-search"><label class="field search"><span class="sr">Search transactions</span><input id="tx-search" type="search" placeholder="Search ${esc(label)}" data-input="tx-search" autocomplete="off" value="${esc(tx.q ?? "")}"></label>
-    <button type="button" class="btn quiet" data-action="tx-export"${f.masked ? " disabled" : ""}>${f.masked ? "Show amounts to export" : "Export CSV"}</button><span id="tx-exported" class="hint" role="status"></span></div>`;
-  return `<section class="panel tx-panel" aria-label="Transactions">${filters}${sums}${search}<div id="tx-list">${listHtml(ctx, detail)}</div></section>`;
+  const search = `<div class="tx-tools tx-search"><label class="field search"><span class="sr">Search transactions</span><input id="tx-search" type="search" placeholder="${f.masked ? "Search names and categories" : `Search ${esc(label)}`}" data-input="tx-search" autocomplete="off" value="${esc(tx.q ?? "")}"></label>
+    <button type="button" class="btn quiet" data-action="tx-export"${f.masked ? " disabled" : ""}>${f.masked ? "Show amounts to export" : "Export CSV"}</button><span id="tx-exported" class="hint" role="status"></span></div>${f.masked ? '<p class="hint">Amounts are hidden, so a search does not look at amounts.</p>' : ""}`;
+  return `<section class="panel tx-panel" aria-label="Transactions">${filters}${search}${about}<div id="tx-list">${listHtml(ctx, detail)}</div></section>`;
 }
 
 // ---- Recurring ---------------------------------------------------------------
@@ -286,12 +305,12 @@ function recurringView(ctx) {
   const running = all.filter((r) => !r.ended);
   const bills = running.filter((r) => BILL.test(r.category)), subs = running.filter((r) => r.kind === "confirmed" && !BILL.test(r.category)), maybe = running.filter((r) => r.kind === "possible" && !BILL.test(r.category)), past = all.filter((r) => r.ended);
   if (!all.length) return panel("Recurring", empty("No recurring charges found", "Nothing has been charged in enough months to show a pattern."));
-  const row = (r, sure) => `<li><div class="tx-row plain"><span class="tx-main"><strong>${esc(r.name)}</strong>${sure ? "" : '<span class="tag check">Pattern only</span>'}<span class="meta">${r.monthly ? "Monthly" : "Recurring"} · ${plural(r.months, "month")} · last charged ${esc(formatDate(r.last, { year: r.ended }))}${sure && r.next ? ` · expected around ${esc(formatDate(r.next))}` : ""}${r.several ? " · one of several charges" : ""}</span></span><span class="tx-amt"><span class="num">${f.money(r.typical)}</span></span></div></li>`;
+  const row = (r, sure) => `<li><div class="tx-row plain"><span class="tx-main"><strong>${esc(r.name)}</strong>${r.ended ? '<span class="tag later">No recent charge</span>' : sure ? "" : '<span class="tag check">Pattern only</span>'}<span class="meta">${r.monthly ? "Monthly" : "Recurring"} · ${plural(r.months, "month")} · last charged ${esc(formatDate(r.last, { year: r.ended }))}${sure && r.next ? ` · expected around ${esc(formatDate(r.next))}` : ""}${r.several ? " · one of several charges" : ""}</span></span><span class="tx-amt"><span class="num">${f.money(r.typical)}</span></span></div></li>`;
   const group = (title, rows, sure, hint, total = false) => (rows.length ? panel(title, `<ul class="tx-list">${rows.map((r) => row(r, sure)).join("")}</ul><p class="hint">${hint}</p>`, { aside: total ? `<span class="panel-figure"><strong class="num">${f.money(rows.reduce((t, r) => t + r.typical, 0))}</strong><span class="meta">a month</span></span>` : `<span class="meta">${rows.length}</span>` }) : "");
-  return `${group("Active subscriptions", subs, true, "Filed under subscriptions or memberships and charged in at least two months. The expected date is the same day of the month after the last charge.", true)}
-    ${group("Recurring bills", bills, true, "Housing, utilities and similar charges that returned in several months.", true)}
+  return `${group("Active subscriptions", subs, true, "Worked out from your records, not confirmed with the merchant: filed under subscriptions or memberships and charged in at least two months. The expected date is an estimate, the same day of the month after the last charge.", true)}
+    ${group("Recurring bills", bills, true, "Worked out from your records: housing, utilities and similar charges that returned in several months.", true)}
     ${group("Possible subscriptions", maybe, false, "Charged once a month for three months or more at nearly the same amount. A pattern in the data, not a confirmed subscription, so no renewal date is given.")}
-    ${group("Ended", past, true, "Not charged in the last two months of records.")}`;
+    ${group("Possibly ended", past, true, "No charge in the last two months of records. That is not proof of a cancellation: the account may not have been refreshed, the charge may have moved to another card, or billing may be yearly. Check with the merchant before relying on it.")}`;
 }
 
 // ---- Insights ----------------------------------------------------------------

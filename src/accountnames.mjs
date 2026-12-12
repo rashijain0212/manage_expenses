@@ -29,14 +29,41 @@ export function accountKind(account) {
   }
 }
 
-// A label from a transaction, a bill or a filter, shown with its institution
-// when it is exactly one of the listed accounts. Anything else is shown as
-// written.
-const namers = new WeakMap();
-export function accountNamer(model) {
-  if (!namers.has(model)) {
-    const byName = new Map((model?.accounts ?? []).map((a) => [squash(a.name), accountTitle(a)]));
-    namers.set(model, (label) => byName.get(squash(label)) ?? String(label ?? ""));
+// The listed account a record, a bill or a filter label belongs to. The
+// stable account ID decides. Without one, the IDs the transactions record
+// under that label decide, when they agree. A name alone is used only when
+// exactly one listed account has it; two accounts with the same product name
+// are never told apart by guessing, and the answer is then null.
+const finders = new WeakMap();
+export function accountFinder(model) {
+  if (!finders.has(model)) {
+    const byId = new Map(), byName = new Map(), seen = new Map();
+    for (const a of model?.accounts ?? []) {
+      if (a.id) byId.set(squash(a.id), byId.has(squash(a.id)) ? null : a);
+      const key = squash(a.name);
+      if (key) byName.set(key, byName.has(key) ? null : a);
+    }
+    for (const r of model?.transactions ?? []) {
+      if (!r.account || !r.accountId) continue;
+      const key = squash(r.account);
+      if (!seen.has(key)) seen.set(key, new Set());
+      seen.get(key).add(squash(r.accountId));
+    }
+    finders.set(model, (label, id = "") => {
+      const key = squash(label);
+      if (id) return byId.get(squash(id)) ?? byName.get(key) ?? null;
+      const ids = seen.get(key);
+      if (ids?.size > 1) return null;
+      if (ids?.size === 1 && byId.get([...ids][0])) return byId.get([...ids][0]);
+      return byName.get(key) ?? null;
+    });
   }
-  return namers.get(model);
+  return finders.get(model);
+}
+
+// A label shown with its institution when the account is known for certain.
+// Anything else is shown as written.
+export function accountNamer(model) {
+  const find = accountFinder(model);
+  return (label, id = "") => { const a = find(label, id); return a ? accountTitle(a) : String(label ?? ""); };
 }

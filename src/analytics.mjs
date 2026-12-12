@@ -4,7 +4,8 @@
 // holds only monthly totals.
 
 import { storeName } from "./benefits.mjs";
-import { housingTest, monthSpending } from "./calc.mjs";
+import { freshness, housingTest, monthSpending } from "./calc.mjs";
+import { accountFinder } from "./accountnames.mjs";
 import { isSpending, signed, section } from "./ledger.mjs";
 import { displayLabel } from "./labels.mjs";
 import { previousMonth } from "./dates.mjs";
@@ -184,18 +185,47 @@ function nextCharge(last) {
 }
 
 // A month still in progress against the same days of the month before.
-// Offered only when both months come wholly from dated transactions, so the
-// two figures cover the same accounts and the same stretch of days. A month
-// known as totals, or part-known, has no dates to cut at and is not compared.
+// Offered only when the records show the two stretches are comparable:
+// - both months come wholly from dated transactions;
+// - the days compared end at the data's own cutoff (its refresh date, or
+//   failing that its latest record), not at today's date, so a stale copy
+//   is never read as a quiet month;
+// - every record in both stretches says which account it belongs to;
+// - each of those accounts has records starting on or before the first day
+//   of the earlier month, so an account added since does not pose as new
+//   spending;
+// - an account with nothing recorded this month has a refresh date at or
+//   after the cutoff, so its silence is known and not a gap.
+// When any of these fails there is no comparison, and `reason` says why.
 export function samePeriod(model, month, today, { noHousing = false } = {}) {
   if (!today || month !== today.slice(0, 7)) return { available: false };
-  const previous = previousMonth(month);
+  const previous = previousMonth(month), no = (reason) => ({ available: false, previous, reason });
   const whole = (m) => { const b = model.spendingBasis?.get(m); return Boolean(b && b.basis === "ledger" && !b.kept && b.count > 0); };
-  if (!whole(month) || !whole(previous)) return { available: false, previous };
-  const housing = housingTest(model), day = today.slice(8, 10);
-  const sum = (m) => (model.transactions ?? []).filter((r) => r.date && r.date.startsWith(m) && r.date.slice(8, 10) <= day && isSpending(r) && !(noHousing && housing(r.category))).reduce((t, r) => t + signed(r), 0);
-  const current = sum(month), prior = sum(previous);
-  return { available: true, previous, through: `${previous}-${day}`, current, prior, delta: current - prior };
+  if (!whole(month) || !whole(previous)) return no("one of the two months is not recorded as dated transactions throughout");
+  const dated = (model.transactions ?? []).filter((r) => r.date && r.date <= today);
+  const latest = dated.reduce((d, r) => (r.date > d ? r.date : d), "");
+  const refreshed = freshness(model, today).snapshot;
+  const asOf = [today, refreshed && refreshed <= today ? refreshed : latest || today].sort()[0];
+  if (asOf.slice(0, 7) !== month) return no("the data was last refreshed before this month began");
+  const day = asOf.slice(8, 10), start = `${previous}-01`;
+  const inWindow = (r, m) => r.date.startsWith(m) && r.date.slice(8, 10) <= day;
+  const key = (r) => String(r.accountId || r.account || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const now = dated.filter((r) => inWindow(r, month)), before = dated.filter((r) => inWindow(r, previous));
+  if ([...now, ...before].some((r) => isSpending(r) && !key(r))) return no("some records do not say which account they belong to");
+  const first = new Map();
+  for (const r of dated) { const k = key(r); if (k && (!first.has(k) || r.date < first.get(k))) first.set(k, r.date); }
+  const current = new Set(now.map(key).filter(Boolean)), earlier = new Set(before.map(key).filter(Boolean));
+  for (const k of new Set([...current, ...earlier])) if (first.get(k) > start) return no("an account's records begin after the earlier month started");
+  const find = accountFinder(model);
+  for (const k of earlier) {
+    if (current.has(k)) continue;
+    const sample = before.find((r) => key(r) === k), account = find(sample.account, sample.accountId);
+    if (!account?.snapshot || account.snapshot < asOf) return no("an account recorded in the earlier month has no records or refresh date this month");
+  }
+  const housing = housingTest(model);
+  const sum = (list) => list.filter((r) => isSpending(r) && !(noHousing && housing(r.category))).reduce((t, r) => t + signed(r), 0);
+  const total = sum(now), prior = sum(before);
+  return { available: true, previous, asOf, stale: asOf < today, through: `${previous}-${day}`, accounts: new Set([...current, ...earlier]).size, current: total, prior, delta: total - prior };
 }
 
 // What stands out in one month of spending, as plain facts for the Insights

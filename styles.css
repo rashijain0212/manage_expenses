@@ -1159,3 +1159,8 @@ button.flow-row:hover { background: var(--raised); }
 .trend .bar-fill { fill: var(--line-strong); }
 .trend .current .bar-fill { fill: var(--accent); }
 .rank.flat:not(.trend) .bar-fill { fill: var(--accent); }
+
+/* Two figures that are not combined: each on its own line, never wrapped. */
+.flow-two { display: block; white-space: nowrap; text-align: right; }
+.tx-scope { margin: 0 0 4px; }
+#tx-list > .net-line { margin-bottom: 12px; }

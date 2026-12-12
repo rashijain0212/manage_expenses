@@ -18,7 +18,7 @@ export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export function billRow(d, f, name = (x) => x) {
   const when = d.due ? `Official due date ${formatDate(d.due)}${d.state === "paid" ? "" : `, ${relativeDays(d.daysToDue)}`}` : "Due date not recorded";
   return `<li class="bill ${STATE_TONE[d.state]}">${stub(d.payBy)}
-    <div class="bill-main"><strong>${esc(name(d.account))}</strong><span>${esc(when)}</span></div>
+    <div class="bill-main"><strong>${esc(name(d.account, d.accountId))}</strong><span>${esc(when)}</span></div>
     <div class="bill-side"><strong class="num">${d.amountDue === null ? "Check statement" : f.money(d.amountDue)}</strong><span class="state ${STATE_TONE[d.state]}">${STATE_LABEL[d.state]}</span></div>
   </li>`;
 }

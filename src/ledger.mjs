@@ -64,6 +64,57 @@ export function section(row) {
   return "transfers";
 }
 
+// A card repayment or a move between the user's own accounts is often
+// recorded twice: once leaving one account, once arriving in the other.
+// Two records are one movement only when the evidence says so: the same
+// kind of record, the same amount in opposite directions, two different
+// listed accounts, and dates no more than PAIR_DAYS apart. A repayment must
+// also leave an account that is not a card and arrive on one that is. An
+// equal amount alone never pairs two records, and a record whose account is
+// not known is never paired. A reversed payment is counted on its own and is
+// not taken off anything.
+//
+// `rows` is every record of the group, across months, so a movement that
+// leaves on the last day of a month still finds its other side. A pair is
+// counted in the month its money left. `accountOf(row)` gives the listed
+// account, or null when it cannot be told.
+export const PAIR_DAYS = 5;
+export function moneyMoved(rows, month, accountOf = () => null) {
+  const day = (d) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
+  const known = rows.filter((r) => r.date && r.amount !== null && r.amount !== 0);
+  const reversed = known.filter((r) => r.kind === "reversal"), plain = known.filter((r) => r.kind !== "reversal");
+  const outs = plain.filter((r) => r.amount > 0).sort((a, b) => a.date.localeCompare(b.date)), ins = plain.filter((r) => r.amount < 0);
+  const used = new Set(), pairs = [];
+  for (const o of outs) {
+    const from = accountOf(o);
+    if (!from) continue;
+    let best = null, gap = Infinity;
+    for (const i of ins) {
+      if (used.has(i) || -i.amount !== o.amount || i.kind !== o.kind) continue;
+      const to = accountOf(i), apart = Math.abs(day(i.date) - day(o.date));
+      if (!to || to === from || apart > PAIR_DAYS || apart >= gap) continue;
+      if (o.kind === "repayment" && !(to.type === "credit" && from.type !== "credit")) continue;
+      best = i; gap = apart;
+    }
+    if (best) { used.add(best); pairs.push([o, best]); }
+  }
+  const paired = new Set(pairs.flat()), here = (r) => r.date.startsWith(month);
+  const sum = (list) => list.reduce((t, r) => t + Math.abs(r.amount), 0);
+  const both = pairs.filter(([o]) => here(o)).map(([o]) => o);
+  const outOnly = outs.filter((r) => here(r) && !paired.has(r)), inOnly = ins.filter((r) => here(r) && !paired.has(r));
+  const back = reversed.filter(here);
+  return {
+    pairs: both.length, matched: sum(both), outOnly: { count: outOnly.length, total: sum(outOnly) }, inOnly: { count: inOnly.length, total: sum(inOnly) },
+    reversed: { count: back.length, total: sum(back) },
+    // Each side as recorded, for when the two cannot be told apart.
+    out: sum(both) + sum(outOnly), in: sum(both) + sum(inOnly),
+    records: both.length * 2 + outOnly.length + inOnly.length,
+    // One figure is sound only when no record is left over on both sides at once.
+    settled: !outOnly.length || !inOnly.length,
+    total: sum(both) + sum(outOnly) + sum(inOnly),
+  };
+}
+
 // One set of monthly spending rows from two sources, chosen by what is
 // recorded and never by which figure is larger: a refund or a correction
 // can rightly make the ledger smaller than an older summary.

@@ -147,11 +147,13 @@ function unlocked(v, model) {
     ${restoreBlock(false)}
     <details class="vault-more" data-keep="vault-change"><summary>Change passphrase</summary>
       <form data-submit="vault-change" class="vault-form">
-        ${secret("vault-old", "Current passphrase", { auto: "off" })}
-        ${secret("vault-next", "New passphrase", { hint: `At least ${MIN_PASSPHRASE} characters.`, auto: "off" })}
-        ${secret("vault-next2", "New passphrase again", { auto: "off" })}
+        ${peekField("vault-old", "Current passphrase")}
+        ${peekField("vault-next", "New passphrase", `<div class="pass-meter"><progress id="vault-next-meter" max="${MIN_PASSPHRASE}" value="0" aria-hidden="true"></progress><span id="vault-next-count" class="num meta">0/${MIN_PASSPHRASE}</span></div>
+          <p id="vault-next-len" class="pass-msg" role="status">${MIN_PASSPHRASE} more characters needed.</p>
+          <p class="hint">Four or five unrelated words work well. Reaching the minimum length does not by itself make a passphrase strong.</p>`)}
+        ${peekField("vault-next2", "Confirm new passphrase", '<p id="vault-next-match" class="pass-msg" role="status"></p>')}
         <p class="hint">Backups made before the change still need the old passphrase.</p>
-        <div class="actions"><button type="submit" class="btn">Change passphrase</button></div>
+        <div class="actions"><button id="vault-change-btn" type="submit" class="btn" disabled>Change passphrase</button></div>
       </form></details>
   </section>${panel("What to keep in mind", RISK)}`;
 }

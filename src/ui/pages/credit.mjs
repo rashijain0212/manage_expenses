@@ -210,7 +210,7 @@ export function credit(ctx) {
     const tone = d ? STATE_TONE[d.state] : "";
     return `<article class="ccard">
       <div class="ccard-face ${CARD_TONES[i % CARD_TONES.length]}">
-        <div><span class="ccard-name">${esc(accountNamer(model)(c.name))}</span><strong class="num ${c.balance === null ? "small" : ""}">${f.money(c.balance, "Balance not recorded")}</strong><span class="ccard-sub">${c.limit === null ? "Limit not recorded" : `of ${f.money(c.limit)} limit`} · ${esc(ageText(c.snapshot, today))}</span></div>
+        <div><span class="ccard-name">${esc(accountNamer(model)(c.name, c.id))}</span><strong class="num ${c.balance === null ? "small" : ""}">${f.money(c.balance, "Balance not recorded")}</strong><span class="ccard-sub">${c.limit === null ? "Limit not recorded" : `of ${f.money(c.limit)} limit`} · ${esc(ageText(c.snapshot, today))}</span></div>
         ${ring(c.utilization, f.masked)}
       </div>
       <div class="ccard-due ${tone}">
