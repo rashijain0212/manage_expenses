@@ -488,6 +488,9 @@ const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
+  "card-scope": (el) => { state.ui.cardScope = el.dataset.value; render(); },
+  // The kind of purchase chosen for the store in the box, kept for that store only.
+  "card-service": (el) => { state.ui.cardService = { query: (state.ui.cardQuery ?? "").trim().toLowerCase(), key: el.dataset.value }; render(); },
   "tx-clear": () => { const { period, from, to, q } = state.ui.tx ?? {}; state.ui.tx = { period, from, to, q }; render(); },
   // The four views inside Spending, and the month stepper beside the title.
   "spend-tab": (el) => { state.ui.spendTab = el.dataset.value; render(); window.scrollTo(0, 0); },

@@ -91,7 +91,7 @@ export async function readSheet(token, sheetId, fetchImpl = fetch, timeout = REQ
         throw error;
       }
       // Optional tabs that are not there are not asked for again this session.
-      if (gone.inr || gone.key === "transactions") absent.add(`${sheetId}|${gone.key}`);
+      if (gone.inr || gone.key === "transactions" || gone.key === "merchants" || gone.key === "household") absent.add(`${sheetId}|${gone.key}`);
       tabs = tabs.filter((t) => t !== gone);
     }
   }
@@ -101,12 +101,13 @@ export async function readSheet(token, sheetId, fetchImpl = fetch, timeout = REQ
   // Reward rates are also read as the sheet displays them, because only
   // that tells a cell formatted as a percentage (5% stored as 0.05) from a
   // plain number. A failure here fails the read: a guessed rate is worse.
-  const benefits = tabs.find((t) => t.key === "benefits");
-  if (benefits && byKey.benefits.length) {
+  for (const key of ["benefits", "household"]) {
+    const benefits = tabs.find((t) => t.key === key);
+    if (!benefits || !byKey[key].length) continue;
     const url = batchUrl(sheetId, [benefits]);
     url.searchParams.set("valueRenderOption", "FORMATTED_VALUE");
     const shown = await get(url, token, fetchImpl, timeout);
-    byKey.benefitsFormatted = shown?.valueRanges?.[0]?.values ?? [];
+    byKey[`${key}Formatted`] = shown?.valueRanges?.[0]?.values ?? [];
   }
   return { byKey, fingerprint: JSON.stringify(byKey) };
 }

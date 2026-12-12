@@ -1164,3 +1164,14 @@ button.flow-row:hover { background: var(--raised); }
 .flow-two { display: block; white-space: nowrap; text-align: right; }
 .tx-scope { margin: 0 0 4px; }
 #tx-list > .net-line { margin-bottom: 12px; }
+
+/* Card guide: the kind of purchase, and the two orders of reward. */
+.pick-kind { margin-bottom: 12px; }
+.pick-kind .chips { margin-top: 8px; }
+.pick-orders { display: grid; gap: 4px; margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: var(--surface-2, rgba(0, 0, 0, 0.04)); }
+.pick-orders > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.pick-orders dt { color: var(--muted, inherit); }
+.pick-orders dd { margin: 0; text-align: right; }
+.pick.backup { margin-top: 12px; }
+.pick-net { margin-top: 12px; }
+.pick.backup { border: 1px solid var(--line); }

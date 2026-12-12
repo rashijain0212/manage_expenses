@@ -36,6 +36,12 @@ export const TABS = [
   { key: "inCashFlow", name: "India Cash Flow", range: "'India Cash Flow'!A:AZ", required: [], optional: true, inr: true },
   // Every account's individual transactions, in one tab.
   { key: "transactions", name: "US Transactions", range: "'US Transactions'!A:AZ", required: ["date", "amount usd"], optional: true },
+  // What each merchant sells, how it can be paid and what paying by card
+  // costs or forgoes there. Maintained in the sheet; the app only reads it.
+  // Cards of other people in the household, for payment recommendations
+  // only. Same columns as Card Benefits, plus who owns the card.
+  { key: "household", name: "Household Card Benefits", range: "'Household Card Benefits'!A:AZ", required: ["card", "rate"], optional: true },
+  { key: "merchants", name: "Merchant Directory", range: "'Merchant Directory'!A:AZ", required: ["merchant"], optional: true },
 ];
 const tab = (key) => TABS.find((t) => t.key === key);
 
@@ -348,8 +354,27 @@ function ruleFields(row) {
     merchants: list(/^merchants?( aliases| list)?$/),
     types: list(/^purchase types?$/),
     appliesTo: /every|all|other|general/.test(applies) ? "everyday" : /merchant|store/.test(applies) ? "merchants" : /type|categor/.test(applies) ? "types" : "",
-    method: /wallet|apple pay|google pay|contactless phone/.test(pay) ? "wallet" : /card|number|physical|titanium/.test(pay) ? "card" : /any|either|all/.test(pay) ? "any" : "",
-    activation: !act ? "" : /not (needed|required)|none|n\/a|automatic/.test(act) ? "none" : /^(activated|active|yes|on|done|enrolled)/.test(act) ? "done" : "required",
+    owner: text(row.find(/^owner$/)),
+    connection: text(row.find(/^connection$/)),
+    // Whether this account qualifies: yes, no, or not established.
+    eligibility: ((v) => (!v ? "" : /not eligible|ineligible|^no\b|declined|closed/.test(v) ? "no" : /^(eligible|confirmed|verified|yes|enrolled|active)\b/.test(v) ? "yes" : "unknown"))(norm(row.find(/^eligibility( state| status)?$/))),
+    eligibilityText: text(row.find(/^eligibility( state| status)?$/)),
+    walletName: (pay.match(/apple pay|samsung (pay|wallet)|google pay|paypal/) ?? [""])[0].replace("samsung wallet", "samsung pay"),
+    currency: ((v) => (!v ? "" : /point|mile/.test(v) ? "points" : /statement credit|credit/.test(v) ? "credit" : /cash ?back|^cash$|daily cash/.test(v) ? "cash" : "restricted"))(norm(row.find(/^reward (currency|kind|type)$/))),
+    currencyText: text(row.find(/^reward (currency|kind|type)$/)),
+    // Days the rule runs on: days of the month ("1") or weekday names.
+    days: list(/^(active days?|recurs( on)?|recurring( days?)?)$/).map((d) => d.toLowerCase()),
+    method: /wallet|apple pay|google pay|samsung pay|contactless phone/.test(pay) ? "wallet" : /card|number|physical|titanium/.test(pay) ? "card" : /any|either|all/.test(pay) ? "any" : "",
+    activation: !act ? "" : /not (needed|required)|none|n\/a|automatic/.test(act) ? "none" : /unknown|unverif|unconfirm|not (confirmed|verified|known|recorded)|\?/.test(act) ? "unknown" : /^(activated|active|yes|on|done|enrolled)/.test(act) ? "done" : "required",
+    // How the rule combines with the card's other rates: on its own (the
+    // default), added on top of them, or multiplying what the card earned.
+    stacking: ((v) => (/add|plus|on top|stack/.test(v) ? "adds" : /multipl|match/.test(v) ? "multiplies" : ""))(norm(row.find(/^stack/))),
+    // Paid with the purchase, or later (a year-end match, a statement credit).
+    timing: ((v) => (/defer|later|year|anniversary|end of/.test(v) ? "deferred" : /immediate|purchase|statement|daily/.test(v) ? "immediate" : ""))(norm(row.find(/^(reward )?timing$|^paid$/))),
+    membership: text(row.find(/^membership( required| needed)?$/)),
+    membershipHeld: ((v) => (!v ? null : /^(yes|y|true|held|active|member)/.test(v) ? true : /^(no|n|false|none|not)/.test(v) ? false : null))(norm(row.find(/^membership (held|status)$/))),
+    channel: ((v) => (/portal|booking/.test(v) ? "portal" : /online|web|app|direct/.test(v) ? "online" : /store|person|physical/.test(v) ? "store" : ""))(norm(row.find(/^(purchase )?channel$/))),
+    nextReview: text(row.find(/^next review/)) ? parseDate(row.find(/^next review/)) : null,
     capGroup: text(row.find(/cap group/)),
     // "Extra cashback" caps the bonus itself; "Spending" caps the purchases.
     capUnit: ((v) => (/reward|cash|bonus|earn/.test(v) ? "reward" : /spend|purchase/.test(v) ? "spend" : ""))(norm(row.find(/cap (type|unit|basis|applies)/))),
@@ -363,7 +388,7 @@ function ruleFields(row) {
 // `byKey` maps a TABS key to its raw values array (header row first).
 export function decode(byKey) {
   const warnings = [];
-  const model = { accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, transactions: [], cashFlow: [], zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "USD", holdings: [], india: null };
+  const model = { merchants: [], householdBenefits: [], accounts: [], spending: [], deadlines: [], transfers: [], settings: {}, transactions: [], cashFlow: [], zolve: [], hasZolveTab: false, benefits: [], hasBenefitsTab: false, offers: [], warnings, currency: "USD", holdings: [], india: null };
 
   Object.assign(model, readCore([tab("accounts"), tab("spending"), tab("deadlines"), tab("transfers")], [byKey.accounts, byKey.spending, byKey.deadlines, byKey.transfers], warnings));
 
@@ -405,21 +430,27 @@ export function decode(byKey) {
     if (b.basis === "ledger" && b.unallocated && b.summary !== null && b.ledger + b.kept !== b.summary) warnings.push(`Spending tab, ${month}: a combined figure with no Account ID cannot be matched to the transactions, so it is not added to them. The month's total comes from the transactions${b.kept ? " and the summaries that name an account" : ""}.`);
   }
 
-  t = table(TABS[6], byKey.benefits, warnings);
+  // The user's own cards, then cards of other people in the household. The
+  // second list is kept apart: it is used only to compare rewards, and never
+  // reaches balances, limits, spending or deadlines.
+  const sources = [{ def: TABS[6], values: byKey.benefits, shown: byKey.benefitsFormatted, into: model.benefits, name: "Card Benefits" },
+    { def: tab("household"), values: byKey.household, shown: byKey.householdFormatted, into: model.householdBenefits, name: "Household Card Benefits", household: true }];
+  for (const src of sources) {
+  try { t = table(src.def, src.values, warnings); } catch (error) { if (!src.household) throw error; warnings.push(`${error.message} That tab is skipped.`); t = null; }
   if (t) {
     // The same tab as the sheet displays it, when the reader fetched it.
-    const formatted = Array.isArray(byKey.benefitsFormatted) ? byKey.benefitsFormatted : null;
+    const formatted = Array.isArray(src.shown) ? src.shown : null;
     const rateColumn = formatted ? (formatted[0] ?? []).findIndex((h) => norm(h) === "rate") : -1;
     const formattedRate = (line) => (rateColumn < 0 ? null : String(formatted[line - 1]?.[rateColumn] ?? "").trim());
-    model.hasBenefitsTab = true;
+    if (!src.household) model.hasBenefitsTab = true;
     for (const row of t.rows) {
       const card = text(row.get("card"));
       if (!card) continue;
       const unit = text(row.get("unit"));
       const rawRate = row.get("rate");
       let rate = text(rawRate) === "" ? null : Number(String(rawRate).replace(/[^0-9.]/g, ""));
-      if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`Card Benefits row ${row.line}: rate is not a number, shown as not recorded.`); }
-      if (rate !== null && /^\s*[-−(]/.test(String(rawRate))) { rate = null; warnings.push(`Card Benefits row ${row.line}: a reward rate cannot be negative, so this rule is not used.`); }
+      if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`${src.name} row ${row.line}: rate is not a number, shown as not recorded.`); }
+      if (rate !== null && /^\s*[-−(]/.test(String(rawRate))) { rate = null; warnings.push(`${src.name} row ${row.line}: a reward rate cannot be negative, so this rule is not used.`); }
       // A cell formatted as a percentage arrives as a fraction (0.05 for 5%).
       // Only the cell's own formatting says so: the size of the number never
       // does. With the formatted text to hand, a cell shown as "5%" is 5%;
@@ -430,24 +461,24 @@ export function decode(byKey) {
         // is a number with a percent sign in its format: 3 as written.
         const asShown = shown === null ? NaN : Number(shown.replace(/[%,\s]/g, ""));
         if (shown !== null && /%\s*$/.test(shown) && Math.abs(asShown - rate * 100) < 1e-6) rate = Math.round(rate * 10000) / 100;
-        else if (shown === null && rate > 0 && rate < 1) warnings.push(`Card Benefits row ${row.line}: the rate ${rate} is read as ${rate}%. If the cell is formatted as a percentage, type the number instead (5 for 5%).`);
+        else if (shown === null && rate > 0 && rate < 1) warnings.push(`${src.name} row ${row.line}: the rate ${rate} is read as ${rate}%. If the cell is formatted as a percentage, type the number instead (5 for 5%).`);
       }
-      if (rate !== null && !/point|mile|x|×/i.test(unit) && rate > 100) { rate = null; warnings.push(`Card Benefits row ${row.line}: a cash-back rate above 100% is not possible, so this rule is not used.`); }
+      if (rate !== null && !/point|mile|x|×/i.test(unit) && rate > 100) { rate = null; warnings.push(`${src.name} row ${row.line}: a cash-back rate above 100% is not possible, so this rule is not used.`); }
       const endRaw = text(row.find(/^end|duration|expir/));
       const end = endRaw ? parseDate(row.find(/^end|duration|expir/)) : null;
       // A date that cannot be read is not "no end date": the rule may be over.
       const endUnreadable = !end && /\b(19|20)\d{2}\b|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2}|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d/i.test(endRaw);
-      if (endUnreadable) warnings.push(`Card Benefits row ${row.line}: the end date "${endRaw}" could not be read, so this rate is shown as unconfirmed. Use a date such as 2026-12-31.`);
+      if (endUnreadable) warnings.push(`${src.name} row ${row.line}: the end date "${endRaw}" could not be read, so this rate is shown as unconfirmed. Use a date such as 2026-12-31.`);
       const fields = ruleFields(row);
       const begins = text(row.get("start")) ? parseDate(row.get("start")) : null;
       let invalid = false;
-      if (text(row.get("start")) && !begins) { invalid = true; warnings.push(`Card Benefits row ${row.line}: the start date is not readable, so this rule is not used.`); }
-      if (begins && end && end < begins) { invalid = true; warnings.push(`Card Benefits row ${row.line}: the rule ends before it starts, so it is not used.`); }
-      if (fields.capRemaining !== null && fields.capRemaining < 0) { fields.capRemaining = null; warnings.push(`Card Benefits row ${row.line}: the cap remaining is negative, so it is treated as not recorded.`); }
-      if (fields.capUnitText && !fields.capUnit) warnings.push(`Card Benefits row ${row.line}: cap type "${fields.capUnitText}" is not Extra cashback or Spending, so the cap is read from the rule's wording.`);
-      if (/^-|\(\$?\d/.test(text(row.get("cap")))) warnings.push(`Card Benefits row ${row.line}: the cap is negative and is ignored.`);
-      model.benefits.push({
-        invalid,
+      if (text(row.get("start")) && !begins) { invalid = true; warnings.push(`${src.name} row ${row.line}: the start date is not readable, so this rule is not used.`); }
+      if (begins && end && end < begins) { invalid = true; warnings.push(`${src.name} row ${row.line}: the rule ends before it starts, so it is not used.`); }
+      if (fields.capRemaining !== null && fields.capRemaining < 0) { fields.capRemaining = null; warnings.push(`${src.name} row ${row.line}: the cap remaining is negative, so it is treated as not recorded.`); }
+      if (fields.capUnitText && !fields.capUnit) warnings.push(`${src.name} row ${row.line}: cap type "${fields.capUnitText}" is not Extra cashback or Spending, so the cap is read from the rule's wording.`);
+      if (/^-|\(\$?\d/.test(text(row.get("cap")))) warnings.push(`${src.name} row ${row.line}: the cap is negative and is ignored.`);
+      src.into.push({
+        invalid, household: Boolean(src.household),
         card,
         category: text(row.find(/benefit|category/)),
         rate, unit,
@@ -461,6 +492,7 @@ export function decode(byKey) {
         ...fields,
       });
     }
+  }
   }
   t = table(TABS[7], byKey.offers, warnings);
   if (t) {
@@ -479,6 +511,32 @@ export function decode(byKey) {
         status: text(row.get("status")),
         notes: text(row.find(/note/)),
         source: text(row.find(/^source/)),
+      });
+    }
+  }
+
+  t = table(tab("merchants"), byKey.merchants, warnings);
+  if (t) {
+    const list = (v) => text(v).split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
+    const yesNo = (v) => { const s = norm(v); return !s ? null : /^(yes|y|true|accepted|taken)/.test(s) ? true : /^(no|n|false|not)/.test(s) ? false : null; };
+    for (const row of t.rows) {
+      const name = text(row.get("merchant"));
+      if (!name) continue;
+      const feeRaw = text(row.find(/card (fee|surcharge)/));
+      let cardFee = feeRaw === "" ? null : Number(feeRaw.replace(/[^0-9.]/g, ""));
+      if (cardFee !== null && (!Number.isFinite(cardFee) || /^\s*[-−(]/.test(feeRaw) || cardFee > 100)) { cardFee = null; warnings.push(`Merchant Directory row ${row.line}: the card fee is not a percentage between 0 and 100, so it is not used.`); }
+      const offRaw = text(row.find(/(non.?card|autopay|bank) discount/));
+      let discount = offRaw === "" ? null : toCents(offRaw);
+      if (discount !== null && discount < 0) { discount = null; warnings.push(`Merchant Directory row ${row.line}: the discount is negative, so it is not used.`); }
+      model.merchants.push({
+        name, aliases: list(row.find(/^alias/)),
+        services: list(row.find(/^(services?|purchase (types?|categor\w+)|categor\w+)$/)),
+        subcategory: text(row.find(/^subcategor/)),
+        wallet: yesNo(row.find(/wallet/)),
+        networks: list(row.find(/^(card )?networks?/)).map((n) => n.toLowerCase()),
+        cardFee, discount, discountNeeds: text(row.find(/discount (requires|needs|condition)/)),
+        notes: text(row.find(/note/)), source: text(row.find(/^source/)), checked: text(row.get("checked")),
+        nextReview: text(row.find(/^next review/)) ? parseDate(row.find(/^next review/)) : null,
       });
     }
   }
