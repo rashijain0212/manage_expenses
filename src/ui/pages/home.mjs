@@ -180,19 +180,19 @@ export function home(ctx) {
   const attention = panel("Upcoming payments", `
     ${dl.length ? `<ul class="bills">${dl.slice(0, 3).map((d) => billRow(d, f, accountNamer(model))).join("")}</ul>` : empty("No open payments recorded", "Add due dates to the Deadlines tab to see them here.")}
     <p class="hint">The date on the left is your pay-by date, two days before the official due date.</p>`,
-    { cls: "area-attention", aside: '<a class="more" href="#/credit">Credit & Bills</a>' });
+    { cls: "area-attention", aside: '<a class="more" href="#/credit/payments">All payments</a>' });
 
-  const spending = panel("Spending overview", overview(ctx), { cls: "area-spending", aside: '<a class="more" href="#/spending">All spending</a>' });
+  const spending = `<details class="panel fold area-spending" data-keep="home-spending"><summary><h2>Spending overview</h2><span class="meta">Optional detail</span></summary><div class="fold-body">${overview(ctx)}<p><a class="more" href="#/spending">All spending and transactions</a></p></div></details>`;
 
   // At most three things to do: the next payment first, then what the data flags.
   const next = plan[0];
   const todo = [
-    ...(next ? [{ tone: next.tone, title: next.title, action: next.why, page: "credit" }] : []),
+    ...(next ? [{ tone: next.tone, title: next.title, action: next.why, page: "credit/payments" }] : []),
     // Not the same advice twice: skip a tip about the card the payment step covers.
     ...tips.filter((t) => !(next && t.account === next.account && /utilization/i.test(`${t.title} ${next.title} ${next.why}`))).map((t) => ({ tone: t.tone, title: t.title, action: t.action, page: t.page })),
   ].slice(0, 3);
-  const todoPanel = panel("What to do next", todo.length
-    ? `<ul class="insights todo">${todo.map((t) => `<li class="insight ${t.tone}"><a href="#/${esc(t.page || "credit")}"><strong>${esc(t.title)}</strong><p>${esc(t.action)}</p></a></li>`).join("")}</ul>`
+  const todoPanel = panel("Actions and reminders", todo.length
+    ? `<ul class="insights todo">${todo.map((t) => `<li class="insight ${t.tone}"><a href="#/${esc(t.page === "credit" ? "credit/health" : t.page || "credit/payments")}"><strong>${esc(t.title)}</strong><p>${esc(t.action)}</p></a></li>`).join("")}</ul>`
     : empty("Nothing needs attention", "No rule flagged anything in the current data."), { cls: "area-insights" });
 
   const perks = benefitActions(model, today);
@@ -204,5 +204,5 @@ export function home(ctx) {
   const refundPanel = waiting.length ? panel("Refunds to follow up", `<ul class="followups">${waiting.map(([key, value]) => `<li><strong>${esc(key.replace(/^(refund (follow.?up|due|pending|expected|to chase)|(outstanding|pending|expected|open) refund)s?\s*[-–—:·]*\s*/i, "") || "Refund")}</strong><span>${note(value, f)}</span></li>`).join("")}</ul>
     <p class="hint">Tracked by hand in your sheet. Not counted as received until the refund appears in your transactions.</p>`, { cls: "area-refunds" }) : "";
 
-  return `${summary}<div class="home-grid"><div class="stack">${spending}${cashFlow(ctx, month)}${todoPanel}</div><div class="stack home-side">${attention}${refundPanel}${perkPanel}</div></div>`;
+  return `${summary}<div class="home-grid"><div class="stack">${cashFlow(ctx, month)}${todoPanel}${spending}</div><div class="stack home-side">${attention}${refundPanel}${perkPanel}</div></div>`;
 }
