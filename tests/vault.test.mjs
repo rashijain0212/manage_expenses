@@ -34,7 +34,7 @@ test("settings: AES-256-GCM, PBKDF2-SHA-256 at 600,000 rounds, a random salt eac
 test("stored settings are refused when weakened, unknown or malformed", () => {
   const ok = newSettings();
   assert.doesNotThrow(() => checkSettings(ok));
-  for (const bad of [{ ...ok, iterations: 1000 }, { ...ok, iterations: 599_999 }, { ...ok, iterations: 1e12 }, { ...ok, iterations: "600000" }, { ...ok, v: 2 }, { ...ok, kdf: "MD5" }, { ...ok, cipher: "AES-128-CBC" }, { ...ok, salt: "AAAA" }, { ...ok, salt: "not base64!" }, { ...ok, format: "other" }, null, "x"]) {
+  for (const bad of [{ ...ok, iterations: 1000 }, { ...ok, iterations: 599_999 }, { ...ok, iterations: 1e12 }, { ...ok, iterations: "600000" }, { ...ok, v: 3 }, { ...ok, v: 0 }, { ...ok, kdf: "MD5" }, { ...ok, cipher: "AES-128-CBC" }, { ...ok, salt: "AAAA" }, { ...ok, salt: "not base64!" }, { ...ok, format: "other" }, null, "x"]) {
     assert.throws(() => checkSettings(bad), (e) => e instanceof VaultError && e.code === "format");
   }
 });
@@ -159,9 +159,10 @@ test("items keep only the known fields: no security code, PIN or password field 
   assert.deepEqual(FIELDS.map((f) => f[0]), ["bankAccount", "routing", "card", "virtualCard", "expiry", "notes"]);
   const clean = cleanItem({ id: "a:1", account: "1", fields: { card: " 4111 ", cvv: "123", cvc: "123", pin: "0000", password: "hunter2", otp: "111111" } });
   assert.deepEqual(clean.fields, { card: "4111" });
+  // A secret is refused outright, not dropped from a record that is then saved.
   const { v } = await opened();
-  await v.put({ id: "a:1", account: "1", fields: { card: CARD, cvv: "123", pin: "0000" } });
-  assert.deepEqual(Object.keys(v.items[0].fields), ["card"]);
+  await assert.rejects(v.put({ id: "a:1", account: "1", fields: { card: CARD, cvv: "123", pin: "0000" } }), (e) => e.code === "refused" && /sign-in secret/.test(e.message));
+  assert.equal(v.items.length, 0);
 });
 
 test("creating never overwrites a vault that already exists", async () => {

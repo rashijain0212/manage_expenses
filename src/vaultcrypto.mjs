@@ -13,6 +13,10 @@
 
 export const FORMAT = "moneyspace-vault";
 export const VERSION = 1;
+// Version 2 holds records an earlier release could not read whole. A vault
+// stays at version 1 until such a record is saved, and an earlier release
+// refuses a version 2 vault rather than opening it and losing details.
+export const VERSIONS = [1, 2];
 export const KDF = "PBKDF2-HMAC-SHA256";
 export const CIPHER = "AES-256-GCM";
 export const ITERATIONS = 600_000;
@@ -73,7 +77,7 @@ export function newSettings() {
 
 // Checks stored settings before any key work is done with them.
 export function checkSettings(h) {
-  if (!h || typeof h !== "object" || h.format !== FORMAT || h.v !== VERSION || h.kdf !== KDF || h.cipher !== CIPHER) throw vaultError("format");
+  if (!h || typeof h !== "object" || h.format !== FORMAT || !VERSIONS.includes(h.v) || h.kdf !== KDF || h.cipher !== CIPHER) throw vaultError("format");
   if (!Number.isInteger(h.iterations) || h.iterations < MIN_ITERATIONS || h.iterations > MAX_ITERATIONS) throw vaultError("format");
   if (fromBase64(h.salt).length !== 16) throw vaultError("format");
   return h;

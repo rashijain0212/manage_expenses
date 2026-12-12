@@ -3,9 +3,11 @@
 // the decrypted items live in this object only, and lock() drops both.
 
 import { VaultError, checkSettings, deriveKey, fromBackup, fromRows, newSettings, open, passphraseProblem, seal, toBackup, toRows, vaultError } from "./vaultcrypto.mjs";
+import { MAX_ITEMS, checkItem, fitsEarlierRelease, readItem } from "./vaultrecords.mjs";
 
-// What an item may hold. There is deliberately no field for a card's
-// security code, a PIN, a password or a recovery code.
+// The details a record held before kinds of record existed. The full list
+// is in vaultrecords.mjs. There is deliberately no detail for a card's
+// security code, a PIN, a password or a recovery code: those are refused.
 export const FIELDS = [
   ["bankAccount", "Bank account number", 40],
   ["routing", "Routing number", 20],
@@ -14,12 +16,13 @@ export const FIELDS = [
   ["expiry", "Expiry (MM/YY)", 10],
   ["notes", "Notes", 600],
 ];
-const MAX_ITEMS = 200;
 
 const conflict = () => new VaultError("conflict", "The stored vault changed since it was opened, probably on another device. Lock and unlock to load the newer copy, then make the change again.");
 const notOpen = () => new VaultError("locked", "The vault is locked.");
 
-// Keeps only known fields, as trimmed strings within their limits.
+// A record as an earlier release kept it: only the six original details,
+// trimmed, within their limits. Kept to tell which records such a release
+// could still read; nothing is saved through it any more.
 export function cleanItem(item) {
   const fields = {};
   for (const [key, , max] of FIELDS) { const v = String(item?.fields?.[key] ?? "").trim().slice(0, max); if (v) fields[key] = v; }
@@ -67,7 +70,7 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
     // call at any time.
     lock() {
       stretch += 1;
-      if (data) for (const item of data.items) for (const k of Object.keys(item.fields ?? {})) item.fields[k] = "";
+      if (data) for (const item of data.items) { for (const k of Object.keys(item.fields ?? {})) item.fields[k] = ""; for (const c of item.custom ?? []) c.value = ""; }
       key = null; data = null; settings = null;
       if (v.status === "open") v.status = "locked";
       onChange();
@@ -115,18 +118,27 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
       check(t);
       if (!plain || !Array.isArray(plain.items)) throw vaultError("format");
       envelope = stored; key = k; settings = pick(stored.header);
-      data = { items: plain.items.slice(0, MAX_ITEMS).map((i) => ({ ...cleanItem(i), updated: String(i.updated ?? "") })) };
+      // Every stored record is kept as it is, whatever this version knows of it.
+      data = { items: plain.items.map(readItem) };
       v.status = "open"; onChange();
     },
 
     async put(item) {
       if (v.status !== "open") throw notOpen();
-      const clean = { ...cleanItem(item), updated: now() };
-      if (!clean.id) throw new VaultError("format", "The item has no ID.");
-      if (!clean.account && !clean.label) throw new VaultError("format", "Give the item a name.");
-      const items = data.items.filter((i) => i.id !== clean.id);
-      if (items.length >= MAX_ITEMS) throw vaultError("size");
-      await change((t) => commit(t, { items: [...items, clean] }));
+      await v.putAll([item]);
+    },
+
+    // Saves several records in one step: all of them, or none. A record
+    // with the ID of a stored one replaces it; the caller decides that.
+    async putAll(list) {
+      if (v.status !== "open") throw notOpen();
+      const stamp = now();
+      const clean = list.map((item) => ({ ...checkItem(item), updated: stamp }));
+      const ids = new Set(clean.map((i) => i.id));
+      if (ids.size !== clean.length) throw new VaultError("refused", "Two of the records have the same ID. Nothing was saved.");
+      const items = [...data.items.filter((i) => !ids.has(i.id)), ...clean];
+      if (items.length > MAX_ITEMS) throw vaultError("size");
+      await change((t) => commit(t, { items }));
     },
 
     async remove(id) {
@@ -174,7 +186,7 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
         let stored = null;
         try { stored = fromRows(await t.storage.read()); } catch (error) { if (error.code !== "format") throw error; }
         check(t);
-        const items = plain.items.slice(0, MAX_ITEMS).map((i) => ({ ...cleanItem(i), updated: String(i.updated ?? "") }));
+        const items = plain.items.map(readItem);
         // Numbered after whichever copy is newer, so other devices notice.
         // A restore that did not reach storage leaves this device as it was.
         await write(t, Math.max(stored?.header.rev ?? 0, incoming.header.rev) + 1, k, pick(incoming.header), { items });
@@ -213,6 +225,9 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
   // last wait, and only when the step's stretch of use is still current.
   async function write(t, rev, k, s, next) {
     check(t);
+    // The first record an earlier release could not read whole moves the
+    // vault to version 2, which that release refuses to open or replace.
+    if (s.v < 2 && next.items.some((i) => !fitsEarlierRelease(readItem(i)))) s = { ...s, v: 2 };
     writing += 1; v.busy = true; onChange();
     try {
       const sealed = await seal(k, s, next, rev);
