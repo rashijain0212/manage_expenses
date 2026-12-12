@@ -806,7 +806,7 @@ table.recon th[scope="row"] { font-weight: 500; text-align: left; }
   .main { padding: calc(12px + var(--safe-t)) calc(16px + env(safe-area-inset-right, 0px)) calc(88px + var(--safe-b)) calc(16px + env(safe-area-inset-left, 0px)); }
   .top { margin-bottom: 12px; align-items: flex-start; }
   .top h1 { font-size: 22px; line-height: 28px; }
-  .top .top-settings { display: none; }
+  .top .top-settings { display: inline-flex; }
   .tabbar { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; padding: 4px 4px calc(4px + var(--safe-b)); }
   .tabbar a { min-height: 48px; padding: 6px 0 4px; font-size: 10px; line-height: 12px; border-radius: 10px; align-content: center; }
   .tabbar a[aria-current="page"] { background: none; color: var(--accent); }
@@ -1178,3 +1178,10 @@ button.flow-row:hover { background: var(--raised); }
 .pick-pay { font-weight: 500; }
 .pick-fine { margin: 8px 0; padding-left: 18px; font-size: 13px; line-height: 20px; }
 .pick-fine li + li { margin-top: 6px; }
+
+/* Cards views are real links, so direct links and browser Back work. */
+.credit-tabs { align-self: start; }
+.credit-tabs a { display: grid; place-items: center; min-height: 36px; padding: 0 12px; border-radius: 8px; text-decoration: none; color: var(--ink-2); font-size: 14px; font-weight: 500; text-align: center; }
+.credit-tabs a[aria-current="page"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(23, 21, 28, 0.08); }
+.credit-tabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 860px) { .credit-tabs a { min-height: 44px; padding: 0 3px; font-size: 12px; overflow-wrap: anywhere; } }
