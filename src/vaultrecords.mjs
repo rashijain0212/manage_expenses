@@ -62,7 +62,7 @@ const TAIL = ["Support and notes", ["support", "notes"]];
 const SIGN_IN = ["Sign-in reference", ["loginUrl", "username", "loginEmail"]];
 // Sections of the form for each kind. A third entry limits a section to one country.
 const SECTIONS = {
-  bank: [["Account", ["holder", "bankAccount", "accountType", "customerId"]], ["US routing", ["routing", "achRouting", "wireRouting"], "US"], ["India codes", ["ifsc", "micr", "upiId"], "IN"], ["International", ["swift", "iban"]], ["Branch", ["branch", "branchAddress"]], ["Contact on file", ["regEmail", "regPhone"]], TAIL],
+  bank: [["Account", ["holder", "bankAccount", "accountType", "customerId"]], ["US routing", ["routing", "achRouting", "wireRouting"], "US"], ["India codes", ["ifsc", "micr", "upiId"], "IN"], ["International", ["swift", "iban"]], ["Debit card", ["card", "expiry", "virtualCard"]], ["Branch", ["branch", "branchAddress"]], ["Contact on file", ["regEmail", "regPhone"]], TAIL],
   card: [["Card", ["cardholder", "network", "card", "expiry"]], ["Virtual card", ["virtualCard", "virtualExpiry"]], ["Billing and contact", ["billingAddress", "regEmail", "regPhone"]], TAIL],
   login: [["Sign-in reference", ["loginUrl", "username", "loginEmail", "customerId"]], ["Recovery contacts", ["recoveryEmail", "recoveryPhone", "regPhone"]], TAIL],
   investment: [["Account", ["holder", "bankAccount", "accountType", "customerId"]], ["India", ["dematId"], "IN"], SIGN_IN, TAIL],

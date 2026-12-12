@@ -1,6 +1,6 @@
 # Vault expansion: threat model, options and proposal
 
-Status: proposal for review. Nothing in this document is built. No credential field exists in the application today, and none will be added until the decisions in the last section are made by the owner.
+Status: the owner's decisions are recorded in section 5. The reference Vault (section 6) is being built on branch `feature/vault-expansion`. The credential vault (section 8) and the importer (section 9) are designed here and not built yet. Nothing here is deployed, and the credential vault is not to be deployed before an independent security review.
 
 ## 1. What the Vault is today
 
@@ -56,33 +56,110 @@ Bank terms are a separate, non-technical risk: several banks state that customer
 | 4. Separate isolated Vault application | A second, tiny static site on its own origin with no sign-in, no network access at all after load, and a frozen, reviewed release that is rarely changed | Yes, if local-only | Much better: a small audited codebase that almost never deploys, and a content policy that forbids every network request | A second thing to maintain. Still a browser application without code signing |
 | 5. Dedicated password manager for B and C | The phone's built-in password manager, or another established one, holds passwords and PINs. MoneySpace holds tier A and, per record, a note of where the secret is kept | Yes | Yes: MoneySpace's code never sees the secret | No building. One more place to look, but it autofills on the bank's real site and refuses to on a fake one, which MoneySpace cannot do |
 
-## 5. Recommendation
+## 5. Decisions made by the owner (2026-12-12)
 
-1. **Build tier A fully in the existing Vault.** Institutions, several accounts, cards and login profiles under each, country and owner, templates by record type (US fields and India fields shown according to type), custom fields, search over names only, favourites, reveal and copy per field, login-site shortcuts. This is the bulk of the requested experience and adds no new class of risk. A record added by hand never touches balances, net worth, spending or utilisation: the Vault and the finance data stay separate files with separate code paths.
-2. **Tier B (passwords, IPIN, transaction password, security code): option 5 first, option 3 if the owner wants them inside MoneySpace.** If built, it is a separately unlocked, device-local section with its own passphrase, a shorter timer, no clipboard copy by default, an encrypted backup file, and the bank-terms warning shown at the point of entry. It is not synced to Drive.
-3. **Tier C (ATM PIN, MPIN, UPI PIN, security answers, recovery codes): do not store in MoneySpace.** These authorise money movement or account takeover on their own, and a browser application served from a public repository is the wrong place for them whatever the cipher. If the owner decides otherwise, they go only into the device-local section of item 2, never to Drive.
-4. **Before any real tier B/C value is entered:** protect `main` on GitHub, and have the expanded design and code reviewed independently, as already required for the existing Vault.
+1. US and Indian institutions are both in scope for the Vault. (The finance pages stay US-only.)
+2. Records carry an owner, so the owner's and the household's records are told apart.
+3. The complete reference-details Vault is built, encrypted, synced through Google Drive.
+4. Passwords, IPINs, card security codes, card PINs, MPINs, security answers and recovery codes are supported in a **separately protected, device-local** credential vault. They are never sent to Google Sheets or Drive.
+5. One-time codes are never stored.
+6. The Vault expansion is an approved exception to the feature freeze.
+7. `main` is to be protected on GitHub (steps in section 10).
+8. The credential vault is not deployed until its security implementation has been independently reviewed.
 
-No claim of PCI compliance, certification or guaranteed protection is made or will be.
+These replace the earlier rules "Do not store PINs, OTPs, bank passwords or recovery codes" and "Avoid storing CVVs alongside card numbers" for the credential vault only. The Drive-synced Vault still refuses them.
 
-## 6. Engineering rules for the expansion (all tiers)
+## 6. The reference Vault (Drive-synced) as built
 
-- Existing records are kept: the record format gains a version number, and old records are read as they are and upgraded only when edited. A test proves a Vault written by the current release opens in the new one, and that a backup made before the upgrade restores.
-- Secret values are stored exactly as typed: no trimming, no truncation, no number parsing, leading zeros and spaces kept. A value over the limit is refused with a message, never cut.
-- Search covers institution, nickname, record type, owner and country. It never reads a secret field.
-- Nothing decrypted goes to `localStorage`, `sessionStorage`, a service-worker cache, a URL, a log, or an error report. Drafts live in memory and are dropped on lock; secret-bearing elements are removed from the page on lock.
-- No third-party script, remote image, font or request on the Vault page.
+- A record has a kind (bank account, payment card, online banking sign-in reference, investment account, loan, insurance, other), an institution, a country (US or India), an owner, a name, a set of details from a fixed catalogue, and any number of added fields (text, number, date, web address, notes).
+- The form shows the details that fit the kind and the country (US routing numbers, or IFSC, MICR and UPI ID), in sections that open one at a time. A detail already stored is always shown, whatever the form offers.
+- Reading is lossless: every stored record and detail is kept, including ones this version does not know.
+- Saving is strict: values are stored exactly as typed (leading zeros and spaces kept); a value that does not fit is refused by name, never shortened; a detail or added field whose name means a sign-in secret (password, PIN, CVV, one-time code, recovery code, security answer) is refused and pointed to the credential vault.
+- Search covers institution, name, kind, owner and country. It never reads a stored value.
+- Confidential values are dots until revealed, in the list and in the form. A sign-in website is only made into a link when it is a plain `https://` address.
+- Version: a vault stays at format version 1 while every record fits what the previous release could read. The first record that does not moves it to version 2, which the previous release refuses to open or replace, so a rollback or a stale cached copy cannot silently drop details. A backup made before that still restores.
+- A record added by hand is stored only in the Vault file. It is not read by any finance page.
+
+## 7. Engineering rules for the expansion (all parts)
+
+- Nothing decrypted goes to `localStorage`, `sessionStorage`, a service-worker cache, a URL, a log, or an error report. Drafts live in memory, are blanked on lock, and their fields are emptied in the page.
+- No third-party script, remote image, font or request on any vault page.
 - Export is the encrypted backup only. No plain CSV, JSON or spreadsheet export.
-- The Vault's own passphrase can never be saved as a stored login.
-- Tests use invented credentials only: migration, encryption round trip, wrong passphrase, tampered ciphertext, lock on every trigger, secret absent from the page after lock, clipboard behaviour, backup and restore, two devices editing, and phone widths.
+- Tests use invented values only.
+- No claim of PCI compliance, certification or guaranteed protection is made.
 
-## 7. Decisions needed from the owner
+## 8. The credential vault: evaluation and design (not built)
 
-These reverse or extend rules the owner set earlier for the Vault, so they are not assumed from a pasted brief:
+### Where it can live
 
-1. Earlier rule: "Do not store PINs, OTPs, bank passwords or recovery codes." Keep it (recommendation: keep it for tier C, and use a password manager for tier B), or lift it, and for which tiers?
-2. Earlier rule: "Avoid storing CVVs alongside card numbers." Keep, or allow a security code in the device-local section only?
-3. If tier B is wanted inside MoneySpace: device-local only (recommended), or synced through Drive?
-4. Earlier rule: India is outside the active scope. Indian institutions in the Vault are records only and would not change that for the finance pages. Confirm Indian records are wanted in the Vault now.
-5. Feature development was frozen after the last release. Confirm the Vault expansion is an approved exception.
-6. Protect the `main` branch on GitHub (the owner's setting to change): yes or no.
+| Option | Isolation from MoneySpace's regularly updated code | Works on iPhone | Verdict |
+| --- | --- | --- | --- |
+| A. A section of the MoneySpace page | None: same page, same code | Yes | Rejected |
+| B. A separate page in the same repository | Weak: same repository and deploy, and MoneySpace's service worker controls it | Yes | Rejected |
+| C. A separate small repository on the same GitHub Pages host | Its code changes only when that repository changes; automations that push to MoneySpace have no reason to hold access to it; outside MoneySpace's service worker. **But every project site of one GitHub user shares one browser origin**, so MoneySpace's code could still read the stored ciphertext (not the secrets), delete it, or imitate the unlock screen | Yes | Recommended now |
+| D. The same application on its own origin (own domain, or a host under a second account) | Real origin isolation: MoneySpace's code cannot touch its storage at all | Yes | Best; needs a domain or another account, so it needs the owner's approval |
+| E. One self-contained file kept on the device and opened from disk | Strongest against remote change: the file never updates itself | Desktop only. iOS does not run a local HTML file with scripts | Offered later as an offline copy for the Mac |
+
+Limits that no option removes: a web application has no code signing; whoever can change the credential vault's own repository can change its code; malware or a hostile extension on the device sees an unlocked vault. Option C narrows who can change the code and how often it changes. It does not make it impossible.
+
+### Design
+
+- **Self-contained.** Its own page, script and stylesheet; no import from MoneySpace; no Google sign-in; no network request at all after its own files load. Content policy: `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`.
+- **Storage.** Ciphertext only, in the browser's own database (IndexedDB) on that device. Never Drive, never Sheets, never `localStorage`. The page asks the browser to keep the storage (`navigator.storage.persist()`), and says plainly that clearing website data, or Safari's clean-up of sites not used for weeks, deletes it.
+- **Encryption.** Its own passphrase, separate from the Vault's and from the Google account. AES-256-GCM; PBKDF2-SHA-256 at 1,000,000 rounds; 16-character minimum; the same padding, header binding and tamper checks as the Vault. The passphrase is never stored. A stored secret equal to the passphrase is refused.
+- **Locking.** Locks after 2 minutes without use, at once when the page is hidden, on unload, and by button. A revealed value hides after 20 seconds. Copy is offered per value with a standing notice that the clipboard, clipboard history and cross-device clipboard keep copies the page cannot clear.
+- **Records.** Linked to a reference record by institution and name (not by a shared file). Secret kinds: password, IPIN, transaction password, telephone-banking credential, card security code, card PIN, MPIN, UPI PIN, security question and answer pairs, recovery codes, and added secret fields. Values are stored exactly as typed. One-time codes have no field.
+- **Warnings.** At the point of entry for each kind: the bank's terms may forbid recording it and may affect liability; a PIN or recovery code can authorise money movement or account takeover on its own.
+- **Backup.** An encrypted file the owner saves and keeps outside the browser; restore opens it with its passphrase, shows what it holds by name and count, and replaces nothing without a confirmation. Because this vault is not synced, the backup is the only way back from a lost or reset device.
+- **No search over secrets, no plain export, no analytics, no logging.**
+
+### What is needed before it is built and used
+
+- Owner: approve creating a second public repository for it (option C), or choose option D.
+- Independent security review of the design and the code before any real secret is entered.
+
+## 9. Import archive (not built)
+
+The importer runs on the device: it decrypts in memory, shows a preview, and writes nothing until the owner confirms.
+
+**Format MoneySpace will read** (so an archive can be prepared for it; only the format and invented test data are needed for development, never the real archive or its passphrase):
+
+```json
+{ "archive": "moneyspace-archive", "v": 1, "kdf": "PBKDF2-HMAC-SHA256", "iterations": 600000,
+  "salt": "<base64, 16 bytes>", "cipher": "AES-256-GCM", "nonce": "<base64, 12 bytes>", "body": "<base64 ciphertext with tag>" }
+```
+
+The key is PBKDF2-SHA-256 over the passphrase (UTF-8, NFC) with the salt and iteration count given, 256 bits. The plaintext is UTF-8 JSON:
+
+```json
+{ "records": [ {
+    "institution": "Meridian Bank", "country": "IN", "owner": "Me", "kind": "bank", "label": "Everyday savings",
+    "reference": { "holder": "Sample User", "bankAccount": "000012345678", "ifsc": "MERI0000123" },
+    "custom": [ { "label": "Locker number", "type": "text", "value": "B-012" } ],
+    "secrets": [ { "kind": "password", "label": "Net banking password", "value": "invented-Value 1" } ]
+} ] }
+```
+
+`kind` and the `reference` keys are those of the Vault's catalogue (`src/vaultrecords.mjs`). All values are strings. Anything in another shape (a password-protected zip, a document, a different cipher) cannot be opened in the browser without extra software and would have to be re-saved in this format.
+
+**Workflow.**
+1. Choose the file and type its passphrase. Decryption happens in memory; a wrong passphrase or an altered file is refused.
+2. Preview: each record by institution, kind, name, owner and country, with the number of reference details and the number of secrets. Values stay hidden unless revealed one at a time.
+3. Reference details and secrets are separated: reference details are offered to the Drive-synced Vault; secrets are offered only to the credential vault on this device. Without a credential vault, secrets are listed as not imported and nothing of them is kept.
+4. Duplicates: a record matching a stored one (same institution, kind and account or card number, or same institution, kind and name) is marked. For each, the choice is skip, keep both, or replace, and replace shows what changes. Nothing is overwritten without that choice.
+5. Every record is checked with the same rules as a hand-made one. A record that would be refused is shown with the reason and left out; unknown fields are listed, not dropped silently.
+6. Save in one step (all chosen records or none), read back and compare with what was previewed, then report counts.
+
+**Bulk text and card scanning.** Pasted text ("label: value" lines) is parsed on the device into the same preview. No text is sent to any service. The browser offers no built-in text recognition on iPhone, and bundling a recognition engine would add megabytes of third-party code to a vault page; instead the phone's own Live Text (camera or photo, then Copy) puts the card's text on the clipboard, and the paste importer takes it from there.
+
+## 10. Protecting `main` on GitHub (owner's steps)
+
+Only the repository owner can change these settings.
+
+1. Repository → Settings → Rules → Rulesets → New branch ruleset. Name it `protect main`, Enforcement status Active, Target branches: Include default branch.
+2. Tick: Restrict deletions; Block force pushes; Require a pull request before merging (required approvals 0, since there is one owner); Require linear history.
+3. Leave the Bypass list empty, so the rule applies to the owner and to every app and token.
+4. Save. From then on a release is a pull request into `main` that the owner merges; nothing can push to `main` directly. GitHub Pages keeps deploying from `main` as before.
+5. Account: GitHub → Settings → Password and authentication: two-factor sign-in on, preferably with a passkey or security key.
+6. GitHub → Settings → Applications: review Authorized OAuth Apps and Installed GitHub Apps. Remove what is not used. For each assistant or automation that needs this repository, limit it to this repository and, where the app allows, to pull requests rather than direct pushes.
+7. GitHub → Settings → Developer settings → Personal access tokens: delete tokens that are not needed; prefer fine-grained tokens with an expiry.

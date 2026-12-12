@@ -91,10 +91,10 @@ test("several records are saved together or not at all, and the limit is enforce
 
 test("the form follows the kind and the country, and a link is only ever plain https", () => {
   const keys = (item) => sectionsFor(readItem(item)).map(([title]) => title);
-  assert.deepEqual(keys(bank()), ["Account", "India codes", "International", "Branch", "Contact on file", "Support and notes"]);
+  assert.deepEqual(keys(bank()), ["Account", "India codes", "International", "Debit card", "Branch", "Contact on file", "Support and notes"]);
   // Switching the country changes the form, and a detail already held (the IFSC) is still shown.
-  assert.deepEqual(keys(bank({ country: "US" })), ["Account", "US routing", "International", "Branch", "Contact on file", "Support and notes", "Other stored details"]);
-  assert.deepEqual(keys(bank({ country: "US", fields: { bankAccount: "0001" } })), ["Account", "US routing", "International", "Branch", "Contact on file", "Support and notes"]);
+  assert.deepEqual(keys(bank({ country: "US" })), ["Account", "US routing", "International", "Debit card", "Branch", "Contact on file", "Support and notes", "Other stored details"]);
+  assert.deepEqual(keys(bank({ country: "US", fields: { bankAccount: "0001" } })), ["Account", "US routing", "International", "Debit card", "Branch", "Contact on file", "Support and notes"]);
   assert.ok(keys(bank({ country: "" })).includes("US routing") && keys(bank({ country: "" })).includes("India codes"));
   assert.deepEqual(keys(old()), ["Details"]);
   assert.deepEqual(KINDS.map(([k]) => k), ["bank", "card", "login", "investment", "loan", "insurance", "other"]);

@@ -16,7 +16,7 @@ export const KEY_VAULT_REV = "moneyspace.vault.rev";
 export const LOCK_AFTER = 5 * 60_000, LOCK_HIDDEN = 2 * 60_000, REVEAL_FOR = 30_000, CLIPBOARD_FOR = 60_000;
 
 export function wireVault({ state, render, store, $, download, explain, now = () => Date.now() }) {
-  const fresh = () => ({ error: null, notice: "", editing: null, draft: null, confirm: null, reveal: new Map(), saving: false, loading: false, working: false, flow: "create" });
+  const fresh = () => ({ error: null, notice: "", editing: null, draft: null, confirm: null, reveal: new Map(), saving: false, loading: false, working: false, flow: "create", filter: {} });
   // A passphrase whose step stopped at Google's window. Held in this
   // variable only, for two minutes at most, so the step can be carried on.
   // It is dropped on lock, on leaving the page, when the tab is hidden, on
@@ -114,7 +114,11 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
 
   function clearSecrets() {
     for (const r of ui.reveal.values()) clearTimeout(r.timer);
+    // A draft's values are blanked before it is let go.
+    if (ui.draft) { for (const c of ui.draft.custom ?? []) c.value = ""; for (const k of Object.keys(ui.draft)) if (typeof ui.draft[k] === "string") ui.draft[k] = ""; }
     ui.reveal = new Map(); ui.editing = null; ui.draft = null; ui.confirm = null; ui.saving = false;
+    // Nothing typed into the record form waits in the page either.
+    if (typeof document !== "undefined") for (const el of document.querySelectorAll('[data-input="vault-draft"]')) if ("value" in el && el.tagName !== "SELECT") el.value = "";
     drop(); if (ui.error?.retry) ui.error = null;
     // A passphrase typed but not sent does not wait in its field.
     if (typeof document !== "undefined") for (const el of document.querySelectorAll("input[data-hold]")) el.value = "";
@@ -268,13 +272,17 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
       await run("The change was not saved", async (still) => {
         await needWrite(); still();
         const existing = vault.items.find((i) => i.id === id);
-        const fields = Object.fromEntries(Object.entries(draft).filter(([k]) => k !== "label"));
+        const fields = Object.fromEntries(Object.entries(draft).filter(([k]) => k !== "label" && k !== "custom" && !k.startsWith("@")));
+        const linked = id.startsWith("a:");
+        // An account's own record takes its kind and institution from the
+        // account; a record added by hand carries them itself.
+        const about = { kind: linked ? existing?.kind ?? "" : draft["@kind"] || "bank", institution: linked ? existing?.institution ?? "" : draft["@institution"] ?? "", country: draft["@country"] ?? "", owner: draft["@owner"] ?? "", favorite: existing?.favorite ?? false, custom: (draft.custom ?? []).map((c) => ({ ...c })) };
         const item = id === "new"
-          ? { id: `x:${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`, account: "", label: draft.label ?? "", fields }
+          ? { id: `x:${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`, account: "", label: draft.label ?? "", fields, ...about }
           // An account's item also records the account's name as it is now,
           // inside the encrypted vault, so a later mix-up of accounts shows.
-          : { id, account: id.startsWith("a:") ? id.slice(2) : "", label: id.startsWith("a:") ? (state.model?.accounts ?? []).find((a) => `a:${a.id || a.name}` === id)?.name ?? existing?.label ?? "" : draft.label ?? existing?.label ?? "", fields };
-        const empty = !Object.values(fields).some((x) => String(x ?? "").trim());
+          : { id, account: linked ? id.slice(2) : "", label: linked ? (state.model?.accounts ?? []).find((a) => `a:${a.id || a.name}` === id)?.name ?? existing?.label ?? "" : draft.label ?? existing?.label ?? "", fields, ...about };
+        const empty = !Object.values(fields).some((x) => String(x ?? "").trim()) && !about.custom.some((c) => String(c.value ?? "").trim());
         if (empty && id.startsWith("a:")) { if (existing) await vault.remove(id); }
         else await vault.put(item);
         still();
@@ -302,14 +310,26 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     },
   };
 
-  const find = (ref) => { const [id, key] = String(ref ?? "").split("|"); return vault.items.find((i) => i.id === id)?.fields[key] ?? ""; };
+  // A value by its reference: a record's ID, then a detail's key or "c:" and an added field's ID.
+  const find = (ref) => {
+    const text = String(ref ?? ""), cut = text.lastIndexOf("|"), item = vault.items.find((i) => i.id === text.slice(0, cut)), key = text.slice(cut + 1);
+    if (!item || cut < 0) return "";
+    return key.startsWith("c:") ? item.custom?.find((c) => c.id === key.slice(2))?.value ?? "" : Object.hasOwn(item.fields, key) ? item.fields[key] : "";
+  };
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
   const actions = {
     "vault-lock": () => { lock("Locked."); redraw(); },
     // One way in at a time: create, find or restore.
     "vault-flow": (el) => { invalidate(); clearSecrets(); ui.flow = el.dataset.value; ui.error = null; ui.notice = ""; redraw(); },
     // Show or hide what is typed in one passphrase field.
-    "vault-peek": (el) => { const field = $(el.dataset.for); if (!field) return; const show = field.type === "password"; field.type = show ? "text" : "password"; el.setAttribute("aria-pressed", String(show)); el.textContent = show ? "Hide" : "Show"; },
+    "vault-peek": (el) => {
+      const field = $(el.dataset.for); if (!field) return;
+      // A multi-line value is hidden by its style, a single line by its type.
+      const area = field.tagName === "TEXTAREA", show = area ? field.classList.contains("masked") : field.type === "password";
+      if (area) field.classList.toggle("masked", !show); else field.type = show ? "text" : "password";
+      el.setAttribute("aria-pressed", String(show)); el.textContent = show ? "Hide" : "Show";
+    },
     // Carries on a step that stopped at Google's window. This click is what
     // lets the browser open that window again.
     "vault-retry": () => {
@@ -319,8 +339,17 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
       else { ui.error = { title: "Start again", text: p ? EXPIRED : "The passphrase is no longer held. Type it again." }; redraw(); }
     },
     "vault-forget": () => { lock(); era += 1; store.remove(KEY_VAULT); vault.detach(); attachedTo = ""; write = null; account = ""; ui = fresh(); ui.flow = "find"; ensure(); redraw(); },
-    "vault-edit": (el) => { const item = vault.items.find((i) => i.id === el.dataset.id); clearSecrets(); ui.editing = el.dataset.id; ui.draft = { ...(item?.fields ?? {}), label: item?.label ?? "" }; ui.error = null; armIdle(); redraw(); },
-    "vault-add": () => { clearSecrets(); ui.editing = "new"; ui.draft = {}; ui.error = null; armIdle(); redraw(); $("vault-f-label")?.focus(); },
+    "vault-edit": (el) => { const item = vault.items.find((i) => i.id === el.dataset.id); clearSecrets(); ui.editing = el.dataset.id; ui.draft = { ...(item?.fields ?? {}), label: item?.label ?? "", "@kind": item?.kind ?? "", "@institution": item?.institution ?? "", "@country": item?.country ?? "", "@owner": item?.owner ?? "", custom: (item?.custom ?? []).map((c) => ({ ...c })) }; ui.error = null; armIdle(); redraw(); },
+    "vault-add": () => { clearSecrets(); ui.editing = "new"; ui.draft = { "@kind": "bank", custom: [] }; ui.error = null; armIdle(); redraw(); $("vault-f-institution")?.focus(); },
+    "vault-custom-add": () => { if (!ui.draft) return; const id = newId(); ui.draft.custom = [...(ui.draft.custom ?? []), { id, label: "", type: "text", value: "" }]; armIdle(); redraw(); $(`vault-c-${id}-label`)?.focus(); },
+    "vault-custom-remove": (el) => { if (!ui.draft) return; const gone = (ui.draft.custom ?? []).find((c) => c.id === el.dataset.cid); if (gone) gone.value = ""; ui.draft.custom = (ui.draft.custom ?? []).filter((c) => c.id !== el.dataset.cid); armIdle(); redraw(); },
+    // Which records are listed. Nothing stored is read or changed by it.
+    "vault-filter": (el) => { ui.filter = { ...ui.filter, [el.dataset.key]: el.dataset.value }; armIdle(); redraw(); },
+    "vault-fav": async (el) => {
+      const item = vault.items.find((i) => i.id === el.dataset.id);
+      if (!item) return;
+      await run("The change was not saved", async (still) => { await needWrite(); still(); await vault.put({ ...item, fields: { ...item.fields }, custom: (item.custom ?? []).map((c) => ({ ...c })), favorite: !item.favorite }); still(); ui.notice = item.favorite ? "Unpinned." : "Pinned to the top of its institution."; });
+    },
     "vault-cancel": () => { invalidate(); clearSecrets(); armIdle(); redraw(); },
     "vault-ask-delete": (el) => { ui.confirm = el.dataset.id; armIdle(); redraw(); },
     "vault-delete": async (el) => { const id = el.dataset.id; await run("Nothing was deleted", async (still) => { await needWrite(); still(); await vault.remove(id); still(); clearSecrets(); ui.notice = "Deleted."; }); },
@@ -399,7 +428,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   }
   let lastHidden = 0;
 
-  const live = { ...actions, ...guarded(Object.fromEntries(["vault-edit", "vault-add", "vault-ask-delete", "vault-delete", "vault-reveal", "vault-copy"].map((n) => [n, actions[n]]))) };
+  const live = { ...actions, ...guarded(Object.fromEntries(["vault-edit", "vault-add", "vault-ask-delete", "vault-delete", "vault-reveal", "vault-copy", "vault-fav", "vault-custom-add", "vault-custom-remove"].map((n) => [n, actions[n]]))) };
   const liveSubmits = { ...submits, ...guarded({ "vault-save": submits["vault-save"], "vault-change": submits["vault-change"] }) };
 
   return {
@@ -437,7 +466,17 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     input(el) {
       if (el.dataset.input === "vault-setup") { this.sync(); return; }
       if (el.dataset.input !== "vault-draft" || !ui.draft) return;
-      ui.draft[el.dataset.field] = el.value;
+      const field = String(el.dataset.field ?? "");
+      // An added field: "c:", its ID, then which part of it.
+      if (field.startsWith("c:")) {
+        const [, id, part] = field.split(":"), c = (ui.draft.custom ?? []).find((x) => x.id === id);
+        if (c && ["label", "type", "value"].includes(part)) c[part] = el.value;
+        if (part === "type") redraw();
+        return;
+      }
+      ui.draft[field] = el.value;
+      // The kind and the country decide which details the form offers.
+      if (field === "@kind" || field === "@country") redraw();
     },
     // Leaving the Vault page locks it.
     route(page) { if (page !== "vault") { if (lock()) ui.notice = ""; ui.error = null; } },
