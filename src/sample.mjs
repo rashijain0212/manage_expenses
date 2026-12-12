@@ -124,6 +124,18 @@ export function sampleValues(today) {
       ["Birch Card", "Hotels", 7, "x points", "", "", "", "Points, not cash back", "Assumed, confirm card variant", "", snapshot],
       ["Birch Card", "Other purchases", 1, "%", "", "", "", "", "Tentative", "", snapshot],
     ],
+    // Invented cards of someone else in the household: compared for rewards only.
+    household: [
+      ["Card", "Benefit / category", "Rate", "Unit", "Status", "Applies to", "Purchase types", "Payment method", "Owner", "Connection", "Reward timing", "Eligibility state", "Reward currency"],
+      ["Juniper Card", "Gas stations", 4, "%", "Verified", "Purchase types", "Gas", "", "Partner", "Not connected", "Immediate", "Eligible", "Cashback"],
+      ["Juniper Card", "Internet and phone bills", 3, "%", "Verified", "Purchase types", "Internet and cable, Phone bill", "", "Partner", "Not connected", "Immediate", "Eligible", "Cashback"],
+      ["Juniper Card", "Other purchases", 1.5, "%", "Verified", "Everyday", "", "", "Partner", "Not connected", "Immediate", "Eligible", "Cashback"],
+    ],
+    merchants: [
+      ["Merchant", "Aliases", "Services", "Wallet accepted", "Card networks", "Card fee %", "Non-card discount USD", "Discount requires", "Notes", "Source", "Checked", "Next review"],
+      ["Northwind Fiber", "NWF*INTERNET", "Internet and cable, Phone bill", "", "", "", 5, "Autopay from a checking account", "", "", snapshot, ""],
+      ["Lakeside Power", "", "Utilities", "No", "", 2.5, "", "", "", "", snapshot, ""],
+    ],
     inAccounts: [
       ["Account", "Institution", "Type", "Balance INR", "Credit limit INR", "Snapshot", "Source", "Account last 4", "IFSC", "Vault item"],
       ["Lotus Savings", "Lotus Bank", "Bank", 184250.4, "", snapshot, "Statement", "4471", "LOTS0001234", "Lotus Bank savings"],

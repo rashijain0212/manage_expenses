@@ -370,7 +370,7 @@ function ruleFields(row) {
     // default), added on top of them, or multiplying what the card earned.
     stacking: ((v) => (/add|plus|on top|stack/.test(v) ? "adds" : /multipl|match/.test(v) ? "multiplies" : ""))(norm(row.find(/^stack/))),
     // Paid with the purchase, or later (a year-end match, a statement credit).
-    timing: ((v) => (/defer|later|year|anniversary|end of/.test(v) ? "deferred" : /immediate|purchase|statement|daily/.test(v) ? "immediate" : ""))(norm(row.find(/^(reward )?timing$|^paid$/))),
+    timing: ((v) => (/defer|later|year|annual|anniversary|certificate|end of/.test(v) ? "deferred" : /immediate|purchase|statement|daily/.test(v) ? "immediate" : ""))(norm(row.find(/^(reward )?timing$|^paid$/))),
     membership: text(row.find(/^membership( required| needed)?$/)),
     membershipHeld: ((v) => (!v ? null : /^(yes|y|true|held|active|member)/.test(v) ? true : /^(no|n|false|none|not)/.test(v) ? false : null))(norm(row.find(/^membership (held|status)$/))),
     channel: ((v) => (/portal|booking/.test(v) ? "portal" : /online|web|app|direct/.test(v) ? "online" : /store|person|physical/.test(v) ? "store" : ""))(norm(row.find(/^(purchase )?channel$/))),
@@ -449,6 +449,9 @@ export function decode(byKey) {
       const unit = text(row.get("unit"));
       const rawRate = row.get("rate");
       let rate = text(rawRate) === "" ? null : Number(String(rawRate).replace(/[^0-9.]/g, ""));
+      // A fixed amount of money ("$7 statement credit") is not a rate: it is
+      // never read as a percentage and never ranked against one.
+      const fixed = /\$|\busd\b|dollar|fixed|flat/i.test(unit) || /^\s*\$/.test(String(rawRate));
       if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`${src.name} row ${row.line}: rate is not a number, shown as not recorded.`); }
       if (rate !== null && /^\s*[-−(]/.test(String(rawRate))) { rate = null; warnings.push(`${src.name} row ${row.line}: a reward rate cannot be negative, so this rule is not used.`); }
       // A cell formatted as a percentage arrives as a fraction (0.05 for 5%).
@@ -456,14 +459,14 @@ export function decode(byKey) {
       // does. With the formatted text to hand, a cell shown as "5%" is 5%;
       // any other number is the rate as written, so 0.5 is 0.5%.
       const shown = formattedRate(row.line);
-      if (rate !== null && typeof rawRate === "number" && !/point|mile|x|×/i.test(unit)) {
+      if (rate !== null && typeof rawRate === "number" && !fixed && !/point|mile|x|×/i.test(unit)) {
         // "5%" over a stored 0.05 is a percentage cell. "3%" over a stored 3
         // is a number with a percent sign in its format: 3 as written.
         const asShown = shown === null ? NaN : Number(shown.replace(/[%,\s]/g, ""));
         if (shown !== null && /%\s*$/.test(shown) && Math.abs(asShown - rate * 100) < 1e-6) rate = Math.round(rate * 10000) / 100;
         else if (shown === null && rate > 0 && rate < 1) warnings.push(`${src.name} row ${row.line}: the rate ${rate} is read as ${rate}%. If the cell is formatted as a percentage, type the number instead (5 for 5%).`);
       }
-      if (rate !== null && !/point|mile|x|×/i.test(unit) && rate > 100) { rate = null; warnings.push(`${src.name} row ${row.line}: a cash-back rate above 100% is not possible, so this rule is not used.`); }
+      if (rate !== null && !fixed && !/point|mile|x|×/i.test(unit) && rate > 100) { rate = null; warnings.push(`${src.name} row ${row.line}: a cash-back rate above 100% is not possible, so this rule is not used.`); }
       const endRaw = text(row.find(/^end|duration|expir/));
       const end = endRaw ? parseDate(row.find(/^end|duration|expir/)) : null;
       // A date that cannot be read is not "no end date": the rule may be over.
@@ -478,7 +481,7 @@ export function decode(byKey) {
       if (fields.capUnitText && !fields.capUnit) warnings.push(`${src.name} row ${row.line}: cap type "${fields.capUnitText}" is not Extra cashback or Spending, so the cap is read from the rule's wording.`);
       if (/^-|\(\$?\d/.test(text(row.get("cap")))) warnings.push(`${src.name} row ${row.line}: the cap is negative and is ignored.`);
       src.into.push({
-        invalid, household: Boolean(src.household),
+        invalid, fixed, household: Boolean(src.household),
         card,
         category: text(row.find(/benefit|category/)),
         rate, unit,
@@ -518,6 +521,7 @@ export function decode(byKey) {
   t = table(tab("merchants"), byKey.merchants, warnings);
   if (t) {
     const list = (v) => text(v).split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
+    const walletsIn = (v) => [...new Set((norm(v).match(/apple pay|samsung (pay|wallet)|google pay|paypal/g) ?? []).map((w) => w.replace("samsung wallet", "samsung pay")))];
     const yesNo = (v) => { const s = norm(v); return !s ? null : /^(yes|y|true|accepted|taken)/.test(s) ? true : /^(no|n|false|not)/.test(s) ? false : null; };
     for (const row of t.rows) {
       const name = text(row.get("merchant"));
@@ -532,7 +536,10 @@ export function decode(byKey) {
         name, aliases: list(row.find(/^alias/)),
         services: list(row.find(/^(services?|purchase (types?|categor\w+)|categor\w+)$/)),
         subcategory: text(row.find(/^subcategor/)),
-        wallet: yesNo(row.find(/wallet/)),
+        // "Yes", "No", or the wallets it takes by name. Anything else (a
+        // rollout in progress, a blank) is not known either way.
+        wallet: yesNo(row.find(/wallet/)) ?? (walletsIn(row.find(/wallet/)).length && !/\b(no|not|except)\b/.test(norm(row.find(/wallet/))) ? true : null),
+        wallets: walletsIn(row.find(/wallet/)),
         networks: list(row.find(/^(card )?networks?/)).map((n) => n.toLowerCase()),
         cardFee, discount, discountNeeds: text(row.find(/discount (requires|needs|condition)/)),
         notes: text(row.find(/note/)), source: text(row.find(/^source/)), checked: text(row.get("checked")),

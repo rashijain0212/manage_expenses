@@ -1175,3 +1175,6 @@ button.flow-row:hover { background: var(--raised); }
 .pick.backup { margin-top: 12px; }
 .pick-net { margin-top: 12px; }
 .pick.backup { border: 1px solid var(--line); }
+.pick-pay { font-weight: 500; }
+.pick-fine { margin: 8px 0; padding-left: 18px; font-size: 13px; line-height: 20px; }
+.pick-fine li + li { margin-top: 6px; }

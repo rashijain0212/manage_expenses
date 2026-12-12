@@ -507,3 +507,156 @@ test("separate caps stay separate, and a household card's cap never touches the 
   const r = pick(twin, "Shell");
   assert.deepEqual(r.options.map((o) => [o.household, o.rate]).sort(), [[false, 3], [true, 1.5]]);
 });
+
+// ---- Shapes matching the real sheet's structured columns (invented data) ---
+const HX = [...HH, "Merchants", "Channel"];
+const hx = (o) => HX.map((h) => o[h] ?? "");
+const X = (card, category, rate, o = {}) => hx({ Card: card, "Benefit / category": category, Rate: rate, Unit: "%", Status: "Verified", ...o });
+const P = (card, category, rate, o = {}) => X(card, category, rate, { Owner: "Partner", Connection: "Not connected", ...o });
+const DIR2 = [...DIR, "Notes"];
+const world = (mine, theirs = [], merchants = []) => decode(values({ benefits: [HX, ...mine], household: [HX, ...theirs], merchants: [DIR2, ...merchants] }));
+const X_EVERY = X("Red Card", "Other purchases", 1, { "Applies to": "Everyday" });
+const X_BLUE = X("Blue Card", "Other purchases", 2, { "Applies to": "Everyday" });
+const P_BASE = P("Amber Card", "Other purchases", 1.5, { "Applies to": "Everyday" });
+const mainOf = (page) => page.split('<details class="more-facts" id="guide-more"')[0];
+
+test("a quarterly rate with an uncapped, deferred match: now and later are told apart", () => {
+  const q = X("Red Card", "Utilities (Q4)", 5, { Start: "2026-10-01", "End / duration": "2026-12-31", "Applies to": "Purchase types", "Purchase types": "Utilities, Internet and cable", Activation: "Unknown", Cap: "$1,500 per quarter" });
+  const match = hx({ Card: "Red Card", "Benefit / category": "First-year match", Rate: 2, Unit: "x", Status: "Verified", Stacking: "Multiplies", "Reward timing": "Deferred", "End / duration": "2027-06-01" });
+  const r = pick(world([q, X_EVERY, match, X_BLUE]), "Spectrum", { amount: 8000, scope: "mine" });
+  assert.deepEqual([r.best.card, r.best.blended, r.best.reward, r.best.match.rate, r.best.match.reward, r.best.match.sure], ["Red Card", 5, "$4.00", 10, "$8.00", true]);
+  assert.equal(r.best.conditional, true, "activation and the cap are still open");
+  assert.equal(r.now[0].blended, 5);
+  assert.deepEqual([r.backup.card, r.backup.conditional], ["Blue Card", false]);
+});
+
+test("a yearly certificate is a deferred reward and is not money back now", () => {
+  const gas = P("Amber Card", "Gas stations", 5, { "Applies to": "Purchase types", "Purchase types": "Gas", "Reward timing": "Annual certificate" });
+  const m = world([X_EVERY, X_BLUE], [gas]);
+  assert.equal(m.householdBenefits[0].timing, "deferred");
+  const r = pick(m, "Shell");
+  assert.deepEqual([r.best.card, r.best.deferred, r.best.timing], ["Amber Card", true, "Paid later"]);
+  assert.deepEqual(r.now.map((o) => o.card), ["Blue Card", "Red Card"], "the certificate card is left out of what is earned now");
+});
+
+test("a fixed-dollar credit is never read as a percentage or ranked as a rate", () => {
+  const credit = P("Amber Card", "Streaming credit", 7, { Unit: "$", "Reward currency": "Statement credit", "Applies to": "Purchase types", "Purchase types": "Streaming", Activation: "Required" });
+  const big = P("Amber Card", "Travel credit", 150, { Unit: "$", "Reward currency": "Statement credit", "Applies to": "Purchase types", "Purchase types": "Travel" });
+  const m = world([X_EVERY, X_BLUE], [credit, big, P_BASE]);
+  assert.deepEqual(m.householdBenefits.map((b) => [b.rate, b.fixed]), [[7, true], [150, true], [1.5, false]]);
+  assert.equal(m.warnings.filter((w) => /above 100%/.test(w)).length, 0);
+  const r = pick(m, "Netflix", { amount: 2000 });
+  assert.deepEqual([r.best.card, r.best.rate], ["Blue Card", 2], "$7 is not 7%");
+  const amber = r.options.find((o) => o.card === "Amber Card");
+  assert.deepEqual([amber.rate, amber.reward], [1.5, "$0.30"]);
+  assert.equal(amber.credits.length, 1);
+  assert.match(amber.credits[0], /^\$7\.00 Statement credit for “Streaming credit” \(Activation required\): a fixed amount, not a rate$/);
+  assert.equal(pick(m, "Kroger").options.find((o) => o.card === "Amber Card").credits.length, 0);
+});
+
+test("a restricted currency is its own thing: not points, not cash, not added to either", () => {
+  const club = P("Amber Card", "Rent day", 2, { Unit: "% Club Cash", "Reward currency": "Club Cash", "Applies to": "Everyday", "Active days": "1" });
+  const m = world([X_EVERY, X_BLUE], [club]);
+  assert.equal(m.householdBenefits[0].currency, "restricted");
+  assert.equal(pick(m, "Quiet Corner Books", { day: "2026-12-11" }).options.some((o) => o.card === "Amber Card"), false, "not the first of the month");
+  const r = pick(m, "Quiet Corner Books", { day: "2027-01-01", amount: 10000 });
+  const amber = r.options.find((o) => o.card === "Amber Card");
+  assert.deepEqual([amber.restricted, amber.reward, amber.rateText], [true, "$2.00 in Club Cash", "2% Club Cash"]);
+  assert.equal(r.points, null, "it is not listed as points");
+  assert.equal(r.best.card, "Blue Card");
+  assert.equal(amber.match, null);
+});
+
+test("every added reward is checked on its own before it is added", () => {
+  const add = (o) => X("Blue Card", "Bonus", 1, { "Applies to": "Everyday", Stacking: "Adds", ...o });
+  const blended = (rule) => pick(world([X_EVERY, X_BLUE, rule]), "Quiet Corner Books", { scope: "mine", method: "wallet:apple pay" }).options.find((o) => o.card === "Blue Card");
+  assert.equal(blended(add({})).blended, 3);
+  assert.equal(blended(add({ "Cap remaining": "0", Cap: "$50" })).blended, 2, "used up");
+  assert.equal(blended(add({ "Payment method": "Samsung Pay" })).blended, 2, "needs another wallet");
+  assert.equal(blended(add({ "Eligibility state": "Not eligible" })).blended, 2);
+  assert.equal(blended(add({ Channel: "Portal" })).blended, 3, "channel not chosen: kept, as a condition");
+  const other = blended(add({ Unit: "% Club Cash", "Reward currency": "Club Cash" }));
+  assert.equal(other.blended, 2, "a different currency is not added");
+  assert.match(other.conditions.join(" "), /A separate reward, not added in: 1% Club Cash from “Bonus”/);
+  const late = blended(add({ "Reward timing": "Deferred" }));
+  assert.equal(late.blended, 2);
+  assert.match(late.conditions.join(" "), /A separate reward, not added in: 1% from “Bonus”, paid later/);
+});
+
+test("a warehouse, its fuel station and its website are three merchants", () => {
+  const dir = [["Bulk Barn", "BULK BARN WHSE", "Wholesale clubs", "", "Visa", "", "", "", "", ""], ["Bulk Barn Gas", "", "Gas", "", "Visa", "", "", "", "", ""], ["Bulk Barn.com", "", "Online wholesale", "", "Visa, Mastercard", "", "", "", "", ""]];
+  const store2 = P("Amber Card", "Bulk Barn purchases", 2, { "Applies to": "Merchants", Merchants: "Bulk Barn" });
+  const fuel = P("Amber Card", "Bulk Barn fuel", 5, { "Applies to": "Merchants", Merchants: "Bulk Barn Gas" });
+  const web = X("Blue Card", "Online retail", 3, { "Applies to": "Purchase types", "Purchase types": "Online wholesale", Channel: "Online" });
+  const m = world([X_EVERY, X_BLUE, web], [store2, fuel, P_BASE], dir);
+  const amber = (q, o = {}) => pick(m, q, o).options.find((x) => x.card === "Amber Card");
+  assert.deepEqual([amber("Bulk Barn").rate, amber("BULK BARN WHSE").rate, amber("Bulk Barn Gas").rate, amber("Bulk Barn.com").rate], [2, 2, 5, 1.5]);
+  assert.deepEqual([purchaseKind(m, "Bulk Barn").key, purchaseKind(m, "Bulk Barn Gas").key, purchaseKind(m, "Bulk Barn.com").label], ["wholesale", "gas", "Online wholesale"]);
+  assert.match(pick(m, "Bulk Barn").notes.join(" "), /takes Visa cards only/);
+  assert.match(pick(m, "Bulk Barn.com").notes.join(" "), /takes Visa or Mastercard cards only/);
+  // The online rate applies on the website with no channel condition, and not in the warehouse.
+  const online = pick(m, "Bulk Barn.com").options.find((x) => x.card === "Blue Card");
+  assert.equal(online.rate, 3);
+  assert.equal(pick(m, "Bulk Barn").options.find((x) => x.card === "Blue Card").rate, 2);
+});
+
+test("where the purchase is made rules channel-limited rates in or out", () => {
+  const web = X("Blue Card", "Online shopping", 3, { "Applies to": "Purchase types", "Purchase types": "Department stores", Channel: "Online" });
+  const portal = X("Blue Card", "Hotels via portal", 6, { "Applies to": "Purchase types", "Purchase types": "Hotels", Channel: "Portal" });
+  const m = world([X_EVERY, X_BLUE, web, portal]);
+  const at = (q, channel) => { const kind = purchaseKind(m, q); return recommend(m, TODAY, q, null, { service: kind.key, channel }).options.find((o) => o.card === "Blue Card"); };
+  assert.deepEqual([at("Macy's", "store").rate, at("Macy's", "online").rate, at("Macy's", "online").conditional], [2, 3, true]);
+  assert.match(at("Macy's", "any").conditions.join(" "), /Direct online purchases only/);
+  assert.deepEqual([at("Marriott", "online").rate, at("Marriott", "portal").rate], [2, 6]);
+  assert.match(views.credit(ctx(m)), /data-action="card-channel" data-value="portal"/);
+  assert.doesNotMatch(views.credit(ctx(world([X_EVERY, X_BLUE]))), /card-channel/);
+});
+
+test("the sheet's word on phone wallets replaces what the app assumed, and a blank stays unknown", () => {
+  const pay = X("Blue Card", "Apple Pay purchases", 4, { "Applies to": "Everyday", "Payment method": "Apple Pay" });
+  const sam = P("Amber Card", "Samsung Pay purchases", 3, { "Applies to": "Everyday", "Payment method": "Samsung Pay" });
+  const blue = (dir, q = "Walmart", method = "wallet:apple pay") => { const r = pick(world([X_EVERY, X_BLUE, pay], [sam, P_BASE], dir), q, { method }); return { o: r.options.find((x) => x.card === "Blue Card"), a: r.options.find((x) => x.card === "Amber Card"), notes: r.notes.join(" ") }; };
+  // No row: the app's old assumption stands.
+  assert.equal(blue([]).o.rate, 2);
+  // A row with the wallet cell blank or describing a rollout: not known either way.
+  for (const cell of ["", "Rollout in progress, varies by location"]) {
+    const got = blue([["Walmart", "", "Shopping", cell, "", "", "", "", "", "Wallets are being rolled out"]]);
+    assert.deepEqual([got.o.rate, got.o.conditional], [4, true], cell);
+    assert.match(got.o.conditions.join(" "), /Only if this store takes the phone wallet/);
+    assert.doesNotMatch(got.notes, /does not take/);
+    assert.match(got.notes, /Wallets are being rolled out/);
+  }
+  // Yes: no wallet condition. No: left out.
+  assert.deepEqual([blue([["Walmart", "", "Shopping", "Yes", "", "", "", "", "", ""]]).o.conditional, blue([["Walmart", "", "Shopping", "No", "", "", "", "", "", ""]]).o.rate], [false, 2]);
+  // Wallets taken by name: the one not named stays unconfirmed, and each wallet is its own.
+  const grocer = [["Corner Grocer", "", "Groceries", "Apple Pay, Google Pay in stores", "", "", "", "", "", ""]];
+  assert.deepEqual([blue(grocer, "Corner Grocer").o.conditional, blue(grocer, "Corner Grocer").a.rate], [false, 1.5]);
+  const bySamsung = blue(grocer, "Corner Grocer", "wallet:samsung pay");
+  assert.deepEqual([bySamsung.a.rate, bySamsung.a.conditional, bySamsung.o.rate], [3, true, 2]);
+});
+
+test("the backup is another card's confirmed rate, even when that card's headline offer is conditional", () => {
+  const q = X("Red Card", "Utilities (Q4)", 5, { "Applies to": "Purchase types", "Purchase types": "Internet and cable", Activation: "Unknown" });
+  const their = P("Amber Card", "Utilities", 4, { "Applies to": "Purchase types", "Purchase types": "Internet and cable", Activation: "Required" });
+  const r = pick(world([q, X_EVERY], [their, P_BASE]), "Spectrum");
+  assert.deepEqual([r.best.card, r.best.rate, r.best.conditional], ["Red Card", 5, true]);
+  assert.deepEqual([r.backup.card, r.backup.rate, r.backup.conditional, r.backup.household], ["Amber Card", 1.5, false, true]);
+  // Only conditional alternatives: one is still offered.
+  const none = pick(world([q], [their]), "Spectrum");
+  assert.deepEqual([none.backup.card, none.backup.conditional], ["Amber Card", true]);
+  // One card only: no backup.
+  assert.equal(pick(world([q, X_EVERY]), "Spectrum").backup, null);
+});
+
+test("the main answer is short: card, owner, how to pay, what it earns, backup, conditions", () => {
+  const q = X("Red Card", "Utilities (Q4)", 5, { "Applies to": "Purchase types", "Purchase types": "Internet and cable", Activation: "Unknown", "End / duration": "2026-12-31" });
+  const page = views.cardGuideResult(ctx(world([q, X_EVERY, X_BLUE], [P_BASE]), { cardQuery: "Spectrum", cardAmount: "80" }));
+  const main = mainOf(page);
+  assert.match(main, /Best card for Spectrum<\/span>\s*<div class="pick-head"><strong>Your Red Card<\/strong><span class="rate">up to 5%/);
+  assert.match(main, /Pay any way: card or phone wallet · earns about <strong class="num">\$4\.00<\/strong>/);
+  assert.match(main, /Conditional reward/);
+  assert.match(main, /Activation not confirmed/);
+  assert.match(main, /<span class="label">Backup<\/span>\s*<div class="pick-head"><strong>Your Blue Card<\/strong><span class="rate">2%<\/span><\/div>\s*<p class="pick-pay">Pay any way: card or phone wallet · earns about <strong class="num">\$1\.60/);
+  for (const hidden of [/Best verified/, /Most back now/, /Without those conditions/]) { assert.doesNotMatch(main, hidden); assert.match(page, hidden); }
+  assert.match(page, /Confirmed terms<\/span> <span class="meta">account standing not known|Partner’s Amber Card/);
+});

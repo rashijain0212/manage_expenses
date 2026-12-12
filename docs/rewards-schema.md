@@ -42,10 +42,10 @@ One row per reward rule.
 | `Cap type` | optional | `Spending`, `Extra cashback` | What the cap limits |
 | `Cap remaining` | optional | money | What is left of the cap. `0` ends the rule. Blank means not recorded |
 | `Stacking` | optional, new | blank, `Adds`, `Multiplies` | Blank: the rule is a rate of its own and the best one applies. `Adds`: added on top of the card's rate for the same purchase. `Multiplies`: multiplies what the card earned (a cashback match) |
-| `Reward timing` | optional, new | `Immediate`, `Deferred` | `Deferred`: paid later. Ranked apart from what is earned now |
+| `Reward timing` | optional, new | `Immediate`, `Deferred` | `Deferred`: paid later, and left out of "most back now". Text naming a year, an annual payout or a certificate is read as deferred |
 | `Membership required` | optional, new | text | For example `Store Plus membership` |
 | `Membership held` | optional, new | `Yes`, `No`, blank | `No`: rule is not used. Blank: conditional |
-| `Channel` | optional, new | `Online`, `In store`, blank | Shown as a condition |
+| `Channel` | optional, new | `Online`, `In store`, `Portal`, blank | Enforced: the rule is left out when the purchase is made another way. When the user has not said where, it is a condition |
 | `Next review` | optional, new | date | After this day the rule is shown as due for review |
 
 Validation:
@@ -109,7 +109,7 @@ One row per merchant. It tells the app what a merchant sells and how it can be p
 | `Aliases` | optional | list | Statement spellings and other names |
 | `Services` | optional | list of categories, usual one first | What the merchant sells. The first is assumed; the user can switch to another |
 | `Subcategory` | optional | text | Finer detail, for reference |
-| `Wallet accepted` | optional | `Yes`, `No`, blank | `No`: rates that need a phone wallet are left out |
+| `Wallet accepted` | optional | `Yes`, `No`, wallet names (`Apple Pay, Google Pay`), blank | `No`: rates that need a phone wallet are left out. Named wallets: those are accepted, others are not known. Blank or any other text: not known, so a wallet rate is shown as conditional. A row here replaces anything the app assumed about the merchant |
 | `Card networks` | optional | list of `Visa`, `Mastercard`, `Amex`, `Discover` | When set, only these networks can be used |
 | `Card fee %` | optional | number 0–100 | Surcharge for paying by card |
 | `Non-card discount USD` | optional | money | Saved per bill by not paying with a card (autopay from a bank account) |
@@ -127,6 +127,8 @@ Validation:
 
 - A negative or above-100 card fee, or a negative discount, is not used.
 - A merchant listed twice: the first row is used.
+- A store and its website listed as two rows (`Bulk Barn` and `Bulk Barn.com`) are two merchants: a rule naming one does not apply to the other, and the plain name is treated as the physical store.
+- A fixed amount of money is not a rate. Give it `Unit` = `$` and `Reward currency` = `Statement credit`: `7` then means $7, is listed beside the card and is never ranked against a percentage.
 
 Examples:
 
@@ -151,7 +153,8 @@ How a welcome bonus is used in a recommendation:
 ## What the app shows for one purchase
 
 - A scope selector when household cards exist: Household (default), My cards, the other owner's cards. Every card is shown with its owner.
-- A primary card and a backup on a different card. When the primary depends on something unconfirmed, the backup is a card with nothing unresolved if there is one.
+- A primary card and a backup on a different card. The backup is another card's confirmed rate, even when that card's headline offer is conditional; a conditional backup is offered only when no other card has a confirmed rate.
+- `Stacking = Adds` is added only when it is active, fits how the purchase is paid, and is the same currency and timing as the rate it adds to. Otherwise it is named as a separate reward.
 - For each card: reward, how it must be paid, conditions, when the reward is paid, and why it was picked.
 - Best verified: the best rate that depends on nothing unconfirmed.
 - Best conditional: a higher rate that needs activation, an unrecorded cap, an issuer's category decision, a membership or an unverified rule, with each condition listed.

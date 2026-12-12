@@ -158,12 +158,16 @@ const EXCLUDED = { kind: "excluded" };
 // The store may be known by more than one name (the Merchant Directory's
 // name and aliases). A rule that names any of them names the store, and a
 // rule that leaves any of them out leaves the store out.
-function match(rule, names, category = "", service = "") {
-  const hits = names.map((name) => matchOne(rule, name, category, service));
+function match(rule, names, category = "", service = "", exact = false) {
+  const hits = names.map((name) => matchOne(rule, name, category, service, exact));
   if (hits.includes(EXCLUDED)) return null;
   return hits.find((h) => h?.kind === "name") ?? hits.find(Boolean) ?? null;
 }
-function matchOne(rule, query, category = "", service = "") {
+// With `exact`, a name and its web address are different merchants (a
+// warehouse and its online store), because the sheet lists them apart.
+const dirKey = (name) => String(name ?? "").toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, "");
+function matchOne(rule, query, category = "", service = "", exact = false) {
+  const sameStore = (a, b) => (exact ? dirKey(a) === dirKey(b) : canonical(a) === canonical(b));
   const { covered, excluded } = scope(rule);
   const term = query.trim();
   if (!term) return null;
@@ -178,16 +182,16 @@ function matchOne(rule, query, category = "", service = "") {
   for (let n = words.length - 1; n >= 2; n -= 1) names.push(words.slice(0, n).join(" "));
   // The store's name as a whole word, and not as the start of a service
   // or sister brand the query did not ask for.
-  const named = (hay) => names.some((name) => new RegExp(`\\b${escapeRe(name)}\\b(?! (${SUB_BRAND})\\b)`, "i").test(hay));
+  const named = (hay) => names.some((name) => new RegExp(`\\b${escapeRe(name)}\\b(?! (${SUB_BRAND})\\b)${exact ? "(?!\\.[a-z]{2,}\\b)" : ""}`, "i").test(hay));
   // What a rule leaves out applies however the rule is written.
   if (excluded && named(excluded)) return EXCLUDED;
-  if (rule.excludes?.some((m) => canonical(m) === canonical(term) || (svc && serviceOf(m).key === svc.key))) return EXCLUDED;
+  if (rule.excludes?.some((m) => sameStore(m, term) || (svc && serviceOf(m).key === svc.key))) return EXCLUDED;
   // Structured columns decide on their own when they are filled in.
   if (rule.merchants?.length || rule.types?.length) {
     const flat = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
     const q = flat(term);
     // A store matches only a name or alias the rule lists, compared whole.
-    if (rule.merchants?.some((m) => canonical(m) && canonical(m) === canonical(term))) return { kind: "name" };
+    if (rule.merchants?.some((m) => canonical(m) && sameStore(m, term))) return { kind: "name" };
     // Every purchase type the rule lists is tried, not only the first.
     const types = PURCHASES.filter((p) => rule.types?.some((t) => flat(t) === flat(p.label) || flat(t) === flat(p.key)));
     if (types.some((type) => flat(type.label) === q || flat(type.key) === q)) return { kind: "name" };
@@ -214,7 +218,8 @@ export function guideChoices(model) {
   const all = [...(model.benefits ?? []), ...(model.householdBenefits ?? [])];
   const wallets = [...new Set(all.filter((r) => usesWallet(r)).map(walletName).filter(Boolean))];
   const owners = [...new Set((model.householdBenefits ?? []).map((r) => r.owner).filter(Boolean))];
-  return { wallets, owners, household: (model.householdBenefits ?? []).length > 0 };
+  const channels = [...new Set(all.map((r) => r.channel).filter(Boolean))];
+  return { wallets, owners, channels, household: (model.householdBenefits ?? []).length > 0 };
 }
 
 // The Merchant Directory row for a store: by its name or an alias, or the
@@ -222,6 +227,10 @@ export function guideChoices(model) {
 export function findMerchant(model, query) {
   const q = canonical(query);
   if (!q) return null;
+  // The name as written decides first, web address included, so a store
+  // and its online shop stay two merchants when the sheet lists both.
+  const asWritten = (model.merchants ?? []).find((m) => [m.name, ...m.aliases].some((n) => dirKey(n) === dirKey(query)));
+  if (asWritten) return asWritten;
   const list = (model.merchants ?? []).map((m) => ({ m, keys: [m.name, ...m.aliases].map(canonical).filter(Boolean) }));
   const exact = list.find(({ keys }) => keys.includes(q));
   if (exact) return exact.m;
@@ -265,7 +274,7 @@ export function purchaseKind(model, query, chosen = "") {
 // category rules and the everyday rates applies. Rules that have ended, whose
 // cap is used up, or that need a way to pay the store does not take or the
 // user did not choose, are left out, so the ordinary rates take over.
-export function recommend(model, today, query, amount = null, { masked = false, category = "", method: asked = "any", service = "", scope: who = "mine" } = {}) {
+export function recommend(model, today, query, amount = null, { masked = false, category = "", method: asked = "any", service = "", scope: who = "mine", channel: where = "any" } = {}) {
   // Whose cards are compared: the user's own, the whole household, or only
   // the cards of others in it. Household cards come from their own tab and
   // carry no balance, limit or deadline: those stay unknown.
@@ -293,19 +302,30 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   // the spending that earns the rate (the first $X of purchases).
   const capUnit = (r) => r.capUnit || (/\$[\d,.]+\s*(in |of )?(extra |bonus |additional )*(daily cash|cash ?back|rewards?|bonus)/i.test(`${r.cap} ${r.notes}`) ? "reward" : "spend");
   const spent = (r) => isExhausted(r) || (r.capGroup && (groups.get(groupKey(r)).spent || groups.get(groupKey(r)).remaining === 0));
-  const current = source.filter((r) => r.eligibility !== "no" && runsOn(r, today)).filter((r) => r.rate !== null && !r.invalid && ruleState(r, today) === "active" && !spent(r));
+  const entry = findMerchant(model, query);
+  // Where the purchase is made: chosen, or plain from the merchant's name
+  // (a web address). A rule limited to one channel is left out of the others.
+  // The sheet lists a store and a near-namesake apart: keep them apart.
+  const exact = Boolean(entry && (model.merchants ?? []).some((m) => m !== entry && canonical(m.name) === canonical(entry.name)));
+  const web = /\.(com|net|org|io|co)\b|\bonline\b/i.test(entry?.name ?? query);
+  // When the sheet lists the website as its own merchant, the plain name is the physical store.
+  const place = where !== "any" ? where : web ? "online" : exact ? "store" : "any";
+  const current = source.filter((r) => r.eligibility !== "no" && runsOn(r, today) && !(r.channel && place !== "any" && r.channel !== place)).filter((r) => r.rate !== null && !r.invalid && ruleState(r, today) === "active" && !spent(r));
   const active = current.filter((r) => r.membershipHeld !== false);
   // A rate that adds to the card's other rates is not an answer on its
   // own: it is added to whichever rate applies.
-  const rules = active.filter((r) => !isMultiplier(r) && r.stacking !== "adds");
-  const entry = findMerchant(model, query);
+  const rules = active.filter((r) => !isMultiplier(r) && r.stacking !== "adds" && !r.fixed);
+  // Fixed amounts of money (a $7 credit) are listed beside a card, never ranked as a rate.
+  const fixedRules = active.filter((r) => r.fixed && !isMultiplier(r));
   const names = [...new Set([query, ...(entry ? [entry.name, ...entry.aliases] : [])].map((n) => n.trim()).filter(Boolean))];
   const accounts = buildCards(model, today);
   const welcomeOffers = assignOffers(model).byAccount;
   const money = (cents) => formatCents(cents, { masked, currency: model.currency });
   // How the store can be paid: the sheet's directory first, then the few
   // public facts the app knows.
-  const known = acceptance(query);
+  // A directory row replaces what the app assumes about the store; a blank
+  // in it means not known, never yes or no.
+  const known = entry ? {} : acceptance(query);
   const store = { ...known, ...(entry?.wallet === false ? { wallet: false, note: `${entry.name} does not take phone wallets, so rates that need one are left out.` } : entry?.wallet === true ? { wallet: true } : {}), ...(entry?.networks.length ? { networks: entry.networks, note: `${entry.name} takes ${entry.networks.map((n) => n[0].toUpperCase() + n.slice(1)).join(" or ")} cards only.` } : {}) };
   // How the purchase will be paid. A store that takes no phone wallet is
   // paid with the card, whatever was picked.
@@ -321,7 +341,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     const card = all[0].card;
     const mine = (r) => keyOf(r) === cardKey;
     const everyday = (r) => (r.appliesTo ? r.appliesTo === "everyday" : r.merchants?.length || r.types?.length ? false : isGeneral(scope(r).covered) || walletOnly(r));
-    const kinds = new Map(all.map((r) => [r, everyday(r) ? null : match(r, names, category, service)]));
+    const kinds = new Map(all.map((r) => [r, everyday(r) ? null : match(r, names, category, service, exact)]));
     // A payment method rules a rate in or out in both directions: paying
     // with the card leaves out wallet rates, and paying by phone leaves
     // out rates that need the card itself. A partner rate needs the wallet.
@@ -354,13 +374,14 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     // The cashback match is a separate offer with its own conditions. It
     // counts towards the ranking only when every one of them is met.
     const matchRule = active.find((r) => isMultiplier(r) && mine(r)) ?? null;
-    const matchOpen = matchRule ? [!matchConfirmed(matchRule) ? "the match is not confirmed" : "", needsActivation(matchRule) ? "the match needs activation" : "", (matchRule.cap || matchRule.capGroup) && !capKnown(matchRule) ? "how much of the match cap is used is not recorded" : ""].filter(Boolean) : [];
+    const matchOpen = matchRule ? [!matchConfirmed(matchRule) ? "the match is not confirmed" : "", needsActivation(matchRule) ? "the match needs activation" : "", (matchRule.cap || matchRule.capGroup) && !capKnown(matchRule) ? "how much of the match cap is used is not recorded" : "", matchRule.eligibility === "unknown" ? "eligibility for the match is not confirmed" : "", matchRule.membership && matchRule.membershipHeld !== true ? `the match needs ${matchRule.membership}` : ""].filter(Boolean) : [];
     // A welcome offer this card still has open, when the sheet confirms it:
     // the purchase counts towards it. Said beside the rate, never added to it.
     const listed = household ? null : (model.accounts ?? []).find((a) => sameAccount(card, a));
     const welcome = (listed ? welcomeOffers.get(listed) ?? [] : []).find((o) => offerState(o, today) === "open" && offerConfirmed(o) && /spend|purchas/i.test(`${o.requirement} ${o.offer}`) && /bonus|welcome|sign.?up|intro/i.test(`${o.offer} ${o.reward} ${o.status}`)) ?? null;
     const bonus = welcome ? `Also counts towards this card's welcome offer${welcome.requirement ? `: ${welcome.requirement}` : ""}${welcome.progress && !masked ? ` (progress recorded: ${welcome.progress})` : ""}${welcome.deadline ? `, by ${formatDate(welcome.deadline, { year: true })}` : ""}` : "";
-    const addKinds = new Map(adds.filter(mine).map((r) => [r, everyday(r) ? "everyday" : match(r, names, category, service)]));
+    const addKinds = new Map(adds.filter(mine).map((r) => [r, everyday(r) ? "everyday" : match(r, names, category, service, exact)]));
+    const creditKinds = new Map(fixedRules.filter(mine).map((r) => [r, everyday(r) ? "everyday" : match(r, names, category, service, exact)]));
     const build = (rule, how = pay) => {
       const points = soft(rule);
       const conditions = ruleConditions(rule, { masked, method: how });
@@ -371,7 +392,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       if (usesCard(rule) && how !== "card") conditions.unshift("Only when paying with the card itself, not a phone wallet");
       // Choosing to pay by phone says how the user wants to pay, not that the
       // store takes it. Only a rule that names the store settles that.
-      const takesWallet = kinds.get(rule)?.kind === "name" && !kinds.get(rule)?.partner;
+      const takesWallet = (kinds.get(rule)?.kind === "name" && !kinds.get(rule)?.partner) || (store.wallet === true && (!entry?.wallets?.length || !walletName(rule) || entry.wallets.includes(walletName(rule))));
       const needsWallet = usesWallet(rule) && !(how === "wallet" && takesWallet);
       if (usesWallet(rule) && how === "wallet" && !takesWallet) conditions.unshift("Only if this store takes the phone wallet");
       // A capped rate with no record of how much is used may already be gone.
@@ -379,11 +400,18 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       if (capLeft(rule) !== null && !masked && rule.capGroup && rule.capRemaining === null) conditions.push(`${formatCents(capLeft(rule))} of the shared cap is left`);
       if (rule.nextReview && rule.nextReview < today) conditions.push(`Due for review since ${formatDate(rule.nextReview, { year: true })}${rule.checked ? ` (last checked ${rule.checked})` : ""}`);
       // Rates recorded as adding to the card's other rates for this purchase.
-      const extras = points ? [] : adds.filter((r) => mine(r) && r !== rule && fits(r, how) && addKinds.get(r));
+      // Each is checked on its own: it must fit how the purchase is paid,
+      // be the same kind of reward and be paid at the same time. One that is
+      // not is named, and not added.
+      const stackable = adds.filter((r) => mine(r) && r !== rule && fits(r, how) && addKinds.get(r));
+      const alike = (r) => soft(r) === points && isRestricted(r) === isRestricted(rule) && (r.timing === "deferred") === (rule.timing === "deferred") && !points;
+      const extras = stackable.filter(alike);
+      for (const r of stackable.filter((x) => !alike(x))) conditions.push(`A separate reward, not added in: ${formatRate(r)} from “${r.category}”${r.timing === "deferred" ? ", paid later" : ""}`);
+      const credits = [...creditKinds].filter(([r, k]) => k && fits(r, how)).map(([r]) => { const c = ruleConditions(r, { masked, method: how }); return `${money(Math.round(r.rate * 100))} ${r.currencyText || (/credit/i.test(r.unit ?? "") ? "statement credit" : "credit")} for “${r.category}”${c.length ? ` (${c.join("; ")})` : ""}: a fixed amount, not a rate`; });
       const extraOpen = (r) => needsActivation(r) || !isConfirmed(r) || (Boolean(r.cap || r.capGroup) && !capKnown(r)) || (r.membership && r.membershipHeld !== true) || addKinds.get(r)?.kind === "category";
       for (const r of extras) { const c = ruleConditions(r, { masked, method: how }); conditions.push(`Includes +${trim(r.rate)}% from “${r.category}”${c.length ? ` (${c.join("; ")})` : ""}`); }
       const extra = extras.reduce((sum, r) => sum + r.rate, 0);
-      const conditional = rule.eligibility === "unknown" || extras.some(extraOpen) || Boolean(rule.membership && rule.membershipHeld !== true) || Boolean(rule.channel) || viaCategory || needsActivation(rule) || !isConfirmed(rule) || needsWallet || capUnknown || networkUnknown || Boolean(rule.endUnreadable);
+      const conditional = rule.eligibility === "unknown" || extras.some(extraOpen) || Boolean(rule.membership && rule.membershipHeld !== true) || Boolean(rule.channel && place === "any") || viaCategory || needsActivation(rule) || !isConfirmed(rule) || needsWallet || capUnknown || networkUnknown || Boolean(rule.endUnreadable);
       const factor = !matchRule || points ? null : (matchRule.rate === 2 && !/%/.test(matchRule.unit ?? "")) || (matchRule.rate === 100 && /%/.test(matchRule.unit ?? "")) || (matchRule.rate === 1 && !/%/.test(matchRule.unit ?? "")) ? 2 : null;
       // The standard rate for this same purchase paid the same way: the
       // best rule that fits it, is not a promotion, and needs nothing this
@@ -405,7 +433,8 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       }
       const crossed = Math.abs(blended - rule.rate) > 0.001;
       if (extra) { blended += extra; if (cents !== null) cents += (amount * extra) / 100; }
-      const reward = amount === null ? null : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : money(Math.round(cents));
+      const unitName = rule.currencyText && !/^restricted$/i.test(rule.currencyText) ? rule.currencyText : String(rule.unit ?? "").replace(/[%x×]/gi, "").trim() || "restricted credit";
+      const reward = amount === null ? null : isRestricted(rule) ? (/x|×/i.test(rule.unit ?? "") ? null : `${money(Math.round(cents))} in ${unitName}`) : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : money(Math.round(cents));
       const matchedRate = factor ? blended * factor : null;
       const later = matchRule && !points ? {
         rate: matchedRate, sure: matchOpen.length === 0, reward: matchedRate === null || amount === null ? null : money(Math.round(cents * factor)),
@@ -420,7 +449,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
         // What the card could come to in the end if every condition holds,
         // match included, and whether all of that is confirmed.
         potential: matchedRate ?? blended, potentialSure: !conditional && (later ? later.sure : true), bonus, rateText,
-        owner: rule.owner ?? "", household: Boolean(rule.household), restricted: isRestricted(rule),
+        owner: rule.owner ?? "", household: Boolean(rule.household), restricted: isRestricted(rule), credits,
         needs: usesWallet(rule) ? (walletName(rule) ? walletName(rule).replace(/\b\w/g, (c) => c.toUpperCase()) : "a phone wallet") : usesCard(rule) ? "the card itself" : "",
         timing: rule.timing === "deferred" ? "Paid later" : later ? "Paid with the purchase; the match is paid later" : rule.timing === "immediate" ? "Paid with the purchase" : "",
         deferred: rule.timing === "deferred", earned: amount === null || points ? null : Math.round(cents), fullRate: formatRate(rule), reward, match: later, reason, conditions, cautions, blocked, confirmed: isConfirmed(rule), notes: rule.notes, method: how };
@@ -445,7 +474,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   // rule a card out. Only a purchase beyond the available credit does that.
   const usable = options.filter((o) => !o.blocked);
   const best = usable.find((o) => !o.points) ?? usable[0] ?? null;
-  const notes = [store.wallet === false && method !== "card" ? store.note : "", store.networks ? store.note : ""].filter(Boolean);
+  const notes = [entry?.notes ?? "", store.wallet === false && method !== "card" ? store.note : "", store.networks ? store.note : ""].filter(Boolean);
   // When the best rate depends on something not confirmed (activation, how
   // the store is coded, whether it takes the phone wallet), also name the
   // best rate that needs none of that: the card itself, at a confirmed rate.
@@ -455,21 +484,26 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   // doubling is paid. The second lists unconfirmed promises too, each with
   // its conditions, so "highest possible" is never read as "certain".
   const cash = usable.filter((o) => !o.points);
-  const now = [...cash].sort((a, b) => Number(a.deferred) - Number(b.deferred) || b.blended - a.blended || b.rate - a.rate);
+  // A reward that is only paid later (a yearly certificate) is not money back now.
+  const now = cash.filter((o) => !o.deferred).sort((a, b) => b.blended - a.blended || b.rate - a.rate);
   const later = [...cash].sort((a, b) => b.potential - a.potential || b.blended - a.blended);
   // The best answer that depends on nothing unconfirmed, and the best that does.
   // A second, different card. When the first choice hangs on something
   // unconfirmed, the backup is the one with nothing unresolved if there is one.
   const spare = usable.filter((o) => o !== best && !(o.card === best?.card && o.owner === best?.owner));
-  const backup = (best?.conditional ? [...spare].sort((a, b) => Number(a.conditional) - Number(b.conditional) || order(a, b)) : spare)[0] ?? null;
+  // Each other card is judged by what it is sure to pay: its confirmed
+  // rate, which may be lower than its headline offer. Only when no other
+  // card has a confirmed rate is a conditional one offered as backup.
+  const solid = spare.map((o) => (o.conditional ? o.fallback : o)).filter((o) => o && !o.points && !o.blocked).sort(order);
+  const backup = solid[0] ?? spare.find((o) => !o.points) ?? spare[0] ?? null;
   const verified = best && !best.conditional ? best : sure;
   const conditionalBest = best?.conditional ? best : null;
-  const pointsBest = usable.find((o) => o.points) ?? null;
+  const pointsBest = usable.find((o) => o.points && !o.restricted) ?? null;
   // Promotions that could beat the answer if the purchase turns out to be
   // of their kind. Named so an everyday rate is never the silent answer.
   const shown = new Set(options.map((o) => o.rule));
   const possible = matched ? [] : rules.filter((r) => !shown.has(r) && !soft(r) && r.appliesTo !== "everyday" && r.rate > (best?.blended ?? 0) && !(r.merchants?.length && !r.types?.length) && !isGeneral(scope(r).covered) && !walletOnly(r))
-    .sort((a, b) => b.rate - a.rate).slice(0, 3).map((r) => ({ card: r.card, rate: r.rate, category: r.category, end: r.end }));
+    .sort((a, b) => b.rate - a.rate).slice(0, 3).map((r) => ({ card: r.card, owner: r.household ? r.owner || "Household" : "", rate: r.rate, category: r.category, end: r.end }));
   // What paying by card costs or forgoes at this merchant, from the sheet:
   // a card fee, or a discount for paying another way. A reward is only
   // worth what is left after them.

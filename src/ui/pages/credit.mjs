@@ -53,13 +53,13 @@ export function cardGuideResult(ctx) {
   // What kind of purchase this is: the user's choice for this store, what
   // the merchant is known for, or past records. Never a silent guess.
   const kind = purchaseKind(model, query, ui.cardService?.query === query.toLowerCase() ? ui.cardService.key : "");
-  const result = recommend(model, today, query, amount, { masked: f.masked, category: store?.category ?? "", method, service: kind.key, scope });
+  const result = recommend(model, today, query, amount, { masked: f.masked, category: store?.category ?? "", method, service: kind.key, scope, channel: ["store", "online", "portal"].includes(ui.cardChannel) ? ui.cardChannel : "any" });
   const kindChips = (keys) => `<div class="chips wrap" role="group" aria-label="Kind of purchase">${keys.map((k) => `<button type="button" class="chip" data-action="card-service" data-value="${k}" aria-pressed="${k === kind.key}">${esc(serviceOf(k).label)}</button>`).join("")}</div>`;
   const HOW = { choice: "your choice", directory: "from your Merchant Directory", merchant: "what this merchant is usually billed as", history: "from your past purchases there" };
   const unknownKind = !kind.key && kind.source !== "query" && !result.matched;
   const kindLine = kind.key ? `<div class="pick-kind"><p class="hint">Counted as <strong>${esc(kind.label)}</strong> (${HOW[kind.source]}). A merchant can sell more than one kind of thing, and rates can differ.</p><details class="more-facts" data-keep="guide-kind"><summary>Change the kind of purchase</summary>${kindChips(kind.choices)}</details></div>`
     : unknownKind ? `<div class="callout butter pick-kind"><strong>What kind of purchase is “${esc(query)}”?</strong><p>MoneySpace does not recognise it and no rule names it, so no category rate is applied. Choose one to compare category rates.</p>
-      ${result.possible.length ? `<p>These could pay more if it is their kind of purchase: ${result.possible.map((p) => `<strong>${esc(p.card)}</strong> ${esc(String(p.rate))}% on ${esc(p.category)}${p.end ? ` (to ${esc(formatDate(p.end))})` : ""}`).join("; ")}.</p>` : ""}${kindChips(kind.choices)}</div>` : "";
+      ${result.possible.length ? `<p>These could pay more if it is their kind of purchase: ${result.possible.map((p) => `<strong>${esc(scope === "mine" ? "" : p.owner ? `${p.owner}’s ` : "Your ")}${esc(p.card)}</strong> ${esc(String(p.rate))}% on ${esc(p.category)}${p.end ? ` (to ${esc(formatDate(p.end))})` : ""}`).join("; ")}.</p>` : ""}${kindChips(kind.choices)}</div>` : "";
   // What paying by card costs or forgoes at this merchant, from the sheet.
   const s = result.savings;
   const savingsLine = !s ? "" : `<div class="callout pick-net"><strong>After fees and discounts</strong>
@@ -77,16 +77,23 @@ export function cardGuideResult(ctx) {
   const line = (o) => `${esc(o.rule.category || "Purchases")}${o.reward ? ` · about <strong class="num">${esc(o.reward)}</strong> back` : ""}`;
   const tag = (o) => o.blocked ? '<span class="tag check">Cannot be used here</span>' : o.restricted ? '<span class="tag later">Not cash back: restricted reward</span>' : o.points ? '<span class="tag later">Points, not cash back</span>' : "";
   // How to pay and when the reward arrives, said for every card shown.
-  const facts = (o) => { const list = [o.needs ? `Pay with ${o.needs}` : "", o.timing, o.household ? "Not a connected account: balance and available credit are not known" : ""].filter(Boolean); return list.length ? `<p class="pick-cond">${esc(list.join(" · "))}</p>` : ""; };
+  // One card, said the same way for the first choice and the backup: whose
+  // it is, how to pay, what it earns, and the conditions that matter.
+  const payWith = (o) => (o.needs ? `Pay with ${o.needs}` : o.method === "card" ? "Pay with the card number" : method.startsWith("wallet:") ? `Pay with ${method.slice(7).replace(/\b\w/g, (c) => c.toUpperCase())}` : method === "wallet" ? "Pay with Apple Pay" : "Pay any way: card or phone wallet");
+  const state = (o) => (o.conditional ? '<span class="tag check">Conditional reward</span>' : o.household ? '<span class="tag good">Confirmed terms</span> <span class="meta">account standing not known</span>' : '<span class="tag good">Confirmed reward</span>');
+  const cardBlock = (o, label, cls) => `<div class="pick ${cls}">
+      <span class="label">${label}</span>
+      <div class="pick-head"><strong>${esc(whose(o))}${esc(o.card)}</strong><span class="rate">${o.conditional ? "up to " : ""}${esc(o.rateText)}</span></div>
+      <p class="pick-pay">${esc(payWith(o))}${o.reward ? ` · earns about <strong class="num">${esc(o.reward)}</strong>` : ""}</p>
+      <p class="pick-state">${state(o)} ${tag(o)}</p>
+      ${o.crossed ? `<p class="pick-cond">${esc(o.fullRate)} until the cap is reached, less after it</p>` : ""}
+      ${o.conditions.length ? `<p class="pick-cond">${o.confirmed ? "" : '<span class="tag check">Unconfirmed</span> '}${esc(o.conditions.slice(0, 3).join(" · "))}${o.conditions.length > 3 ? ` · and ${o.conditions.length - 3} more below` : ""}</p>` : ""}
+      ${later(o)}
+      ${o.cautions.map((c) => `<p class="pick-cond">${esc(c)}</p>`).join("")}
+    </div>`;
+  // Everything else about a card, kept out of the way.
+  const fine = (o) => `<li><strong>${esc(whose(o))}${esc(o.card)}</strong>: ${esc(o.rule.category || "Purchases")}. ${esc(o.reason)}${o === best ? esc(paying) : ""}.${o.timing ? ` ${esc(o.timing)}.` : ""}${o.household ? " Not a connected account: balance and available credit are not known." : ""}${o.conditions.length > 3 ? ` Also: ${esc(o.conditions.slice(3).join(" · "))}.` : ""}${o.bonus ? ` ${esc(o.bonus)}.` : ""}${(o.credits ?? []).map((c) => ` Also ${esc(c)}.`).join("")}</li>`;
   const backup = result.backup;
-  const backupBlock = backup ? `<div class="pick backup">
-      <span class="label">Backup</span>
-      <div class="pick-head"><strong>${esc(whose(backup))}${esc(backup.card)}</strong><span class="rate">${backup.conditional ? "up to " : ""}${esc(backup.rateText)}</span></div>
-      <p>${tag(backup)} ${line(backup)}</p>
-      <p class="pick-why">${esc(backup.reason)}</p>
-      ${facts(backup)}${later(backup)}
-      ${backup.conditions.length ? `<p class="pick-cond">${esc(backup.conditions.join(" · "))}</p>` : `<p class="pick-cond">Nothing unconfirmed</p>`}
-      ${backup.cautions.map((c) => `<p class="pick-cond">${esc(c)}</p>`).join("")}</div>` : "";
   // Each kind of answer on its own line: nothing is blended into one figure.
   const orders = `<dl class="pick-orders">
       ${row("Best verified", result.verified, result.verified ? esc(result.verified.rateText) : "") || "<div><dt>Best verified</dt><dd>No confirmed rate recorded</dd></div>"}
@@ -95,29 +102,19 @@ export function cardGuideResult(ctx) {
       ${row("Paid later", deferredTop, deferredTop ? `${deferredTop.match.sure && !deferredTop.conditional ? "" : "up to "}${pct(deferredTop.match.rate)} in total` : "", deferredTop && !(deferredTop.match.sure && !deferredTop.conditional) ? ' <span class="meta">if every condition holds</span>' : "")}
       ${row("Points", result.points, result.points ? esc(result.points.rateText) : "", ' <span class="meta">not converted to cash</span>')}</dl>`;
   return `${kindLine}${result.matched || general ? "" : `<p class="hint">${unknownKind ? "Until you choose, this is" : `No rule covers “${esc(query)}”. This is`} each card's everyday rate.</p>`}
-    ${best ? `<div class="pick best">
-      <span class="label">Best card for ${esc(query)}</span>
-      <div class="pick-head"><strong>${esc(whose(best))}${esc(best.card)}</strong><span class="rate">${best.conditional ? "up to " : ""}${esc(best.rateText)}</span></div>
-      ${best.crossed ? `<p class="pick-cond">${esc(best.fullRate)} until the cap is reached, less after it</p>` : ""}
-      <p class="pick-state">${best.conditional ? '<span class="tag check">Conditional reward</span>' : '<span class="tag good">Confirmed reward</span>'}</p>
-      <p>${line(best)}</p>
-      <p class="pick-why">${esc(best.reason)}${paying}</p>
-      ${facts(best)}${later(best)}
-      ${best.bonus ? `<p class="pick-cond">${esc(best.bonus)}</p>` : ""}
-      ${orders}
-      ${best.conditional ? `<p class="pick-sure">${result.sure ? `Without those conditions: <strong>${esc(whose(result.sure))}${esc(result.sure.card)}</strong> at <strong class="num">${esc(result.sure.rateText)}</strong>${result.sure.card === best.card ? " with the card number" : ""}` : "No confirmed rate is recorded for this purchase"}</p>` : ""}
-      ${best.conditions.length ? `<p class="pick-cond">${best.confirmed ? "" : '<span class="tag check">Unconfirmed</span> '}${esc(best.conditions.join(" · "))}</p>` : ""}
-      ${best.cautions.map((c) => `<p class="pick-cond">${esc(c)}</p>`).join("")}
-    </div>` : empty("No card fits this purchase", "No card with a recorded rate can be used for it.")}
-    ${backupBlock}
+    ${best ? cardBlock(best, `Best card for ${esc(query)}`, "best") : empty("No card fits this purchase", "No card with a recorded rate can be used for it.")}
+    ${backup ? cardBlock(backup, "Backup", "backup") : ""}
     ${savingsLine}
     ${result.notes.map((n) => `<p class="hint">${esc(n)}</p>`).join("")}
-    ${others.length || (best && best.notes) ? `<details class="more-facts" id="guide-more"><summary>Other cards and conditions</summary>
-      ${best && best.notes ? `<p class="hint">${esc(best.card)}: ${note(best.notes, f)}</p>` : ""}
-      <ol class="picks">${others.slice(0, 5).map((o) => `<li>
+    ${best ? `<details class="more-facts" id="guide-more"><summary>More detail and other cards</summary>
+      <ul class="pick-fine">${[best, backup].filter(Boolean).map(fine).join("")}</ul>
+      ${best.conditional ? `<p class="pick-sure">${result.sure ? `Without those conditions: <strong>${esc(whose(result.sure))}${esc(result.sure.card)}</strong> at <strong class="num">${esc(result.sure.rateText)}</strong>${result.sure.card === best.card && result.sure.method === "card" && method !== "card" ? " with the card number" : ""}` : "No confirmed rate is recorded for this purchase"}</p>` : ""}
+      ${orders}
+      ${best.notes ? `<p class="hint">${esc(best.card)}: ${note(best.notes, f)}</p>` : ""}
+      ${others.length ? `<ol class="picks">${others.slice(0, 6).map((o) => `<li>
         <div class="pick-head"><strong>${esc(whose(o))}${esc(o.card)}</strong><span class="rate">${o.conditional ? "up to " : ""}${esc(o.rateText)}</span></div>
-        <p>${tag(o)} ${line(o)}${o.conditions.length ? ` · ${esc(o.conditions.join(" · "))}` : ""}</p>${facts(o)}
-        ${later(o)}${o.bonus ? `<p class="pick-cond">${esc(o.bonus)}</p>` : ""}${o.cautions.map((c) => `<p class="warn-text">${esc(c)}</p>`).join("")}</li>`).join("")}</ol></details>` : ""}`;
+        <p>${tag(o)} ${line(o)} · ${esc(payWith(o))}${o.conditions.length ? ` · ${esc(o.conditions.join(" · "))}` : ""}</p>
+        ${later(o)}${o.bonus ? `<p class="pick-cond">${esc(o.bonus)}</p>` : ""}${(o.credits ?? []).map((c) => `<p class="pick-cond">Also ${esc(c)}</p>`).join("")}${o.cautions.map((c) => `<p class="warn-text">${esc(c)}</p>`).join("")}</li>`).join("")}</ol>` : ""}</details>` : ""}`;
 }
 
 function cardGuide(ctx) {
@@ -140,9 +137,11 @@ function cardGuide(ctx) {
         ${rest.length ? `<details class="more-facts"${rest.some((label) => label.toLowerCase() === picked) ? " open" : ""}><summary>More stores</summary><div class="chips wrap" role="group" aria-label="More stores">${rest.map(chip).join("")}</div></details>` : ""}` : ""}
         <h3 class="guide-label">Other purchases</h3>
         <div class="chips wrap" role="group" aria-label="Other purchases">${types.map(chip).join("")}</div>
-        <h3 class="guide-label">How you will pay</h3>
+        ${choices.channels.length ? `<h3 class="guide-label">Where you are buying</h3>
+        <div class="seg" role="group" aria-label="Where you are buying">${[["any", "Either"], ["store", "In store"], ["online", "Online"], ...(choices.channels.includes("portal") ? [["portal", "Card’s portal"]] : [])].map(([key, label]) => `<button type="button" data-action="card-channel" data-value="${key}" aria-pressed="${(["store", "online", "portal"].includes(ui.cardChannel) ? ui.cardChannel : "any") === key}">${label}</button>`).join("")}</div>` : ""}
         ${choices.household ? `<h3 class="guide-label">Whose cards</h3>
         <div class="seg" role="group" aria-label="Whose cards">${[["household", "Household"], ["mine", "My cards"], ["others", choices.owners.length === 1 ? `${choices.owners[0]}’s cards` : "Other household cards"]].map(([key, label]) => `<button type="button" data-action="card-scope" data-value="${key}" aria-pressed="${(["mine", "others"].includes(ui.cardScope) ? ui.cardScope : "household") === key}">${esc(label)}</button>`).join("")}</div>` : ""}
+        <h3 class="guide-label">How you will pay</h3>
         <div class="seg" role="group" aria-label="How you will pay">${(choices.wallets.some((w) => w !== "apple pay") ? [["any", "Either"], ...choices.wallets.map((w) => [`wallet:${w}`, w.replace(/\b\w/g, (c) => c.toUpperCase())]), ["card", "Card number"]] : [["any", "Either"], ["wallet", "Apple Pay"], ["card", "Card number"]]).map(([key, label]) => `<button type="button" data-action="card-method" data-value="${key}" aria-pressed="${(ui.cardMethod ?? "any") === key}">${label}</button>`).join("")}</div>
         <details class="more-facts"${ui.cardAmount || (picked && !known) ? " open" : ""}><summary>Search a store or estimate rewards</summary>
           <div class="guide-form">
