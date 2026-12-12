@@ -137,7 +137,7 @@ function cashFlow(ctx, month) {
   const bank = bankActivity(ctx);
   if (!rows && !extra && !bank) return "";
   return `${rows || extra ? panel("Cash flow", `<p class="ov-title">${esc(formatMonth(month))}</p>${rows ? `<ul class="flow-rows">${rows}</ul>` : ""}${extra}
-    ${hintMore("Money moved, not money spent.", "A card repayment settles spending that is already counted. A transfer may go between your own accounts, to family, abroad or into investments. These lines are not added together or to spending. Two records are treated as one movement only when they are the single possible match on amount, accounts and dates; that match is inferred from the records, not confirmed by a payment reference.")}`, { cls: "area-flow" }) : ""}${bank}`;
+    ${hintMore("Money moved, not money spent. These lines are not added together or to spending.", "A card repayment settles spending that is already counted. A transfer may go between your own accounts, to family, abroad or into investments. Two records are treated as one movement only when they are the single possible match on amount, accounts and dates; that match is inferred from the records, not confirmed by a payment reference.")}`, { cls: "area-flow" }) : ""}${bank}`;
 }
 
 export function home(ctx) {
@@ -225,7 +225,7 @@ export function home(ctx) {
   // hand: a row named "Refund follow-up - store" with what is expected.
   const waiting = Object.entries(model.settings ?? {}).filter(([key, value]) => /^(refund (follow.?up|due|pending|expected|to chase)|(outstanding|pending|expected|open) refund)/i.test(key.trim()) && String(value).trim());
   const refundPanel = waiting.length ? panel("Refunds to follow up", `<ul class="followups">${waiting.map(([key, value]) => `<li><strong>${esc(key.replace(/^(refund (follow.?up|due|pending|expected|to chase)|(outstanding|pending|expected|open) refund)s?\s*[-–—:·]*\s*/i, "") || "Refund")}</strong><span>${note(value, f)}</span></li>`).join("")}</ul>
-    ${hintMore("Tracked by hand in your sheet.", "Not counted as received until the refund appears in your transactions.")}`, { cls: "area-refunds" }) : "";
+    <p class="hint">Tracked by hand in your sheet. Not counted as received until the refund appears in your transactions.</p>`, { cls: "area-refunds" }) : "";
 
   return `${summary}<div class="home-grid"><div class="stack">${cashFlow(ctx, month)}${todoPanel}${spending}</div><div class="stack home-side">${attention}${refundPanel}${perkPanel}</div></div>`;
 }

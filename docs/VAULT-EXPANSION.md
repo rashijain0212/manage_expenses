@@ -118,7 +118,7 @@ Limits that no option removes: a web application has no code signing; whoever ca
 - Owner: approve creating a second public repository for it (option C), or choose option D.
 - Independent security review of the design and the code before any real secret is entered.
 
-## 9. Import archive (not built)
+## 9. Import archive (first design; superseded by section 11 for the format and the place it runs)
 
 The importer runs on the device: it decrypts in memory, shows a preview, and writes nothing until the owner confirms.
 
@@ -163,3 +163,70 @@ Only the repository owner can change these settings.
 5. Account: GitHub → Settings → Password and authentication: two-factor sign-in on, preferably with a passkey or security key.
 6. GitHub → Settings → Applications: review Authorized OAuth Apps and Installed GitHub Apps. Remove what is not used. For each assistant or automation that needs this repository, limit it to this repository and, where the app allows, to pull requests rather than direct pushes.
 7. GitHub → Settings → Developer settings → Personal access tokens: delete tokens that are not needed; prefer fine-grained tokens with an expiry.
+
+## 11. Built so far: the offline credential vault and the importer (2026-12-12)
+
+Folder `credential-vault/`. It imports nothing from MoneySpace and MoneySpace's offline cache does not include it.
+
+- `core.mjs`: the logic, with no access to a page, a network or storage. `app.mjs` and `app.css`: the screens. `build.mjs` joins them into one file, `MoneySpace-Credential-Vault.html`, whose content policy allows only its own script and styles (by hash) and no connection of any kind. A test rebuilds the file and requires it to be identical, so anyone can check that the file matches the sources.
+- The page is opened from disk on the Mac. Served from a website it refuses to open a vault.
+- The vault is an encrypted file the owner saves and keeps (format `moneyspace-credential-vault`, AES-256-GCM, PBKDF2-SHA-256 at 1,000,000 rounds, 16-character minimum passphrase, header bound to the ciphertext, padded to 4096 bytes, read back and compared before it is handed over). Nothing is kept in browser storage.
+- Locks after two minutes without use and when the window is hidden. Unsaved work is held encrypted in the page across a lock, so a lock never loses an edit. A revealed value hides after 20 seconds. A field holding the vault's own passphrase blocks saving.
+- **Archive import.** Reads the archive format as verified (`moneyspace-private-archive` version 1: header values joined by `|` as additional authenticated data, four-byte length, JSON, zero padding; passphrase as typed, not normalised). The archive is opened only in this page.
+  - Every field of every record is kept under its original name with its exact value. Anything found where the format does not expect it is kept and listed.
+  - Each field gets a class. *Reference*: its name is on an explicit list and its value fits the Vault. *Secret*: its name means a sign-in secret; it can never be marked reference, in the form or in a stored file. *Not classified*: everything else, free-text notes included; it stays until the owner marks it.
+  - Preview by record with counts and states (new, already here, differs). A record that differs is never replaced unless the owner chooses replace; the default keeps the stored one; "keep both" adds it under a new identifier. Importing the same archive again changes nothing.
+  - Two separately encrypted outputs: the credential vault file (everything), and a reference file (format `moneyspace-reference-bundle`, its own passphrase, which may not equal the vault's) holding only reference fields in the Vault's record shape, with the archive's record identifiers.
+- **Paste.** "name: value" lines are read in the page into a new record with the same classes. A line without a separator is set aside, not guessed.
+- Tested with the synthetic archive only: 15 unit tests on the core, and 30 checks driving the built file from disk in headless Chrome (wrong passphrases, preview shows no value, exact values with spaces and leading zeros after save, reference file holds only reference values, lock and unlock, second import adds nothing, no browser storage used, no network request made and a deliberate one blocked).
+- **Not built:** reading the reference file into the MoneySpace Vault; automatic lock was not exercised by a test (hidden-window and idle timers); not tried in Safari; not reviewed independently.
+
+## 12. Cross-device synchronisation: review before implementation (nothing here is built)
+
+The owner now requires that credentials, like reference details, reach both the Mac and the iPhone after one import, with a separate key and unlock, client-side encryption, conflict detection, genuine origin isolation, and no cost. This revises decision 4 of section 5 ("never sync these secrets to Drive"): ciphertext of the credential vault would be stored in Drive.
+
+### What can and cannot be had
+
+| Requirement | Can it be met at no cost, with no new account? |
+| --- | --- |
+| Separate vaults, keys and passphrases | Yes. Already separate formats and passphrases. |
+| Encrypted before anything leaves the device | Yes. Same method as the reference Vault. |
+| No plaintext in Drive, Sheets or GitHub | Yes. |
+| Google sign-in alone reveals nothing | Yes: Drive holds ciphertext; the passphrase is never stored. The passphrase becomes the only barrier if the Google account is taken over, so it must be long. |
+| Sync after each edit, conflict detection | Yes. The reference Vault already saves on edit and refuses to overwrite a newer copy; the same store logic applies. |
+| Restore without duplicates | Yes. Record identifiers are kept; an unchanged record is skipped. |
+| Genuine origin isolation | Yes, by one route: a **free GitHub organisation** owned by the same GitHub account. Its Pages site is served from its own host name, which browsers treat as a separate site from the personal one, so MoneySpace's code cannot read that page's memory or storage. No new account and no cost; the repository must be public (it holds code only). A custom domain costs money; another free host (Cloudflare Pages, Netlify) means a new account. |
+| Independent review before real use | Process, not code. Still required. |
+
+### Limits that remain whatever is built
+
+1. **Code delivery.** A web page has no signature. Whoever can change the credential vault's repository, or GitHub itself, can serve code that copies secrets at the next unlock. Isolation narrows this to one small, rarely changed, protected repository that no automation can push to. It does not remove it. An established password manager does not have this weakness: its applications are signed and reviewed by the platform.
+2. **Drive access is per application, not per page.** Both pages would sign in with the same Google application, so MoneySpace's code, if hostile, could download the credential ciphertext (useless without the passphrase), overwrite it or delete it. Mitigations: revision checks, Drive's kept revisions, and the encrypted backup file. Full separation needs a second Google Cloud project (free, same Google account), which the owner has so far ruled out.
+3. **Offline guessing.** A copy of the ciphertext can be attacked for as long as the attacker likes. The browser's built-in key derivation (PBKDF2) is weaker against this than what password managers use (Argon2), and adding Argon2 means shipping third-party code in the vault page.
+4. **One author, no audit.** This would be new security software written without a professional audit. The independent review asked for reduces that risk; it is not a certification.
+5. **Card security codes and PINs.** A card number in one vault and its security code in the other, both in the same Drive, are protected only by the two passphrases.
+
+### Options
+
+**A. Use an established password manager for the secrets; MoneySpace keeps everything else.**
+Passwords, IPINs, PINs, security codes, answers and recovery codes go into a password manager that already syncs between the Mac and the iPhone. Apple's Passwords needs no new account and no payment, is end-to-end encrypted, unlocks by Face ID or Touch ID, and fills sign-in forms. MoneySpace's Vault (Drive-synced) keeps institutions, account and card numbers, routing codes, usernames, customer IDs, added fields and organisation, and each record can note that its secrets are in the password manager.
+- For: removes limits 1 to 4. Least to build, least to review.
+- Against: two places instead of one. Passwords has no fields named "PIN" or "security code"; those go in a record's notes. The one-time import needs a plain file handed from the offline importer to the password manager on the Mac and then deleted, which the current rule ("never export credentials as plaintext") forbids unless the owner allows that single local step. Another manager with richer fields and encrypted import (for example Bitwarden) would need a new account.
+
+**B. Build the synced credential vault on its own origin.**
+The credential vault becomes a small installable page in a repository under a free GitHub organisation, storing one ciphertext file in Drive with its own passphrase, the reference Vault's conflict handling, and the importer already built. The offline file stays as the Mac's fallback and for opening backups.
+- For: one inventory, one import, both devices, everything in the owner's design.
+- Against: limits 1 to 5 stay and must be accepted in writing; it needs the organisation, an added authorised origin on the Google sign-in, branch protection on the new repository, and the independent review before any real secret.
+
+**C. Split by risk.** Passwords and IPINs in option B; card security codes and PINs only in the offline Mac vault or a password manager until the review is done. This matches the owner's table ("subject to security review").
+
+### Recommendation
+
+For the secrets alone, option A is the safer choice, because limit 1 cannot be engineered away in a web page. If one inventory inside MoneySpace matters more than that, option B on an organisation's origin is the strongest design available at no cost, and option C is the cautious way to start it. Nothing in this section is built until the owner chooses.
+
+### What the owner would need to do for option B
+
+1. Create a free GitHub organisation from the existing account and an empty public repository in it. (Creating it is the owner's step.)
+2. Protect that repository's `main` as in section 10, and give no automation or assistant push access to it.
+3. In the Google Cloud console, add the new site's address to the existing sign-in client's authorised JavaScript origins.
+4. Arrange the independent security review.

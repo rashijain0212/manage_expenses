@@ -93,7 +93,7 @@ test("Household cards stay off Accounts and Home", () => {
 
 test("Long hints keep one sentence in view and the rest behind More detail", () => {
   const split = [
-    [views.home(ctx(sample)), "Money moved, not money spent.", "A card repayment settles spending that is already counted."],
+    [views.home(ctx(sample)), "Money moved, not money spent. These lines are not added together or to spending.", "A card repayment settles spending that is already counted."],
     [allCredit(ctx(sample)), "For purchases you already planned.", "Rates come from your Card Benefits tab"],
     [allCredit(ctx(sample)), "Required payments come first; optional early payments are marked.", "MoneySpace never makes a payment. You pay in the issuer's app."],
     [allCredit(ctx(sample)), "The balance shown is what was owed when it was last updated, not the amount due.", "The ring is how much of the limit is in use."],
