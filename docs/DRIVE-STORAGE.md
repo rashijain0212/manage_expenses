@@ -16,7 +16,8 @@ Status on 2026-12-11, branch `feature/drive-storage` (built on `feature/secure-v
 | Move screen (preview, create, switch, switch back) | Implemented | Same 44 browser checks |
 | `manual.json` and saving imported rows to it | Implemented | Same tests |
 | Spreadsheet mode | Unchanged and still the default | 39 browser checks |
-| ChatGPT writing unattended on a schedule | Not shown | Prompt below |
+| ChatGPT running unattended on a schedule: start, sign-in, read, build, validate | Shown | Real Google, scheduled run, reported by ChatGPT |
+| ChatGPT writing unattended on a schedule | Not shown: the first run stopped before the write, because the test forbade a staging file and the connector needs one | Second prompt below |
 | The real data moved | Not done; needs the owner's approval | none |
 | iPhone Safari and installed app | Not tested | none |
 | Independent security review of the Vault and Drive code | Done once, by a separate reviewer with no part in writing it; findings below | Review plus tests for each fix |
@@ -193,28 +194,47 @@ After the move, the refresh must write `finance.json`, not the spreadsheet, or t
   "records": [{ "id": "imp-1", "table": "transactions", "addedAt": "2026-12-11T15:00:00Z", "data": { "Date": "2026-12-09", "Amount USD": 21.5, "Merchant": "Hand Entered Bookshop" } }] }
 ```
 
-## Prompt for ChatGPT: unattended write test
+## How the refresh writes: a private staging file
+
+ChatGPT's Drive connector replaces a file's content from another file it can point to, not from text held in memory. So a write is two steps: upload the new content as a staging file, then replace the target's content from it. The first unattended test forbade staging files and therefore stopped, correctly, before writing. The interactive test that succeeded had used one.
+
+What this means:
+
+- The target is still replaced in one request. If the staging upload fails, the target is untouched.
+- The staging file is private, in the same Drive account, and holds the same data as the target. It adds no new holder of the data.
+- It must be removed after the write. In the Trash it stays for 30 days unless deleted for good. Drive also keeps earlier versions of the target for 30 days. Both are copies in the same private account.
+- The app cannot see or clean up staging files: it sees only files it created. The refresh must clean up after itself, and report when it could not.
+- One fixed name, `finance.staging.json`, in the MoneySpace folder, so a leftover is easy to find and is replaced by the next run, not multiplied.
+
+## Prompt for ChatGPT: unattended write test with a staging file
 
 Replace `<FILE_ID>` with the ID shown in Settings, Drive storage test.
 
 ```text
-MoneySpace unattended Drive test. Synthetic data only. Work on exactly one file: Google Drive file ID <FILE_ID> (finance.test.json, in the folder MoneySpace-Test). Do not open, create, change or delete any other file. Never touch finance.json, manual.json, vault.enc.json or any spreadsheet.
+MoneySpace unattended Drive write test, second run. Synthetic data only.
+
+Target: Google Drive file ID <FILE_ID> (finance.test.json, in the folder MoneySpace-Test).
+You may create exactly one other file: a private staging file named finance.staging.json in the same MoneySpace-Test folder. Do not open, create, change or delete anything else. Never touch finance.json, manual.json, vault.enc.json or any spreadsheet.
 
 Schedule a one-time task for 15 minutes from now. It must run with nobody present and no approval click. When it runs:
 
-1. Download the file by ID. Record its "revision" (call it N) and the number of items in tables.transactions (call it T). If the content is not valid JSON, or "format" is not "moneyspace-finance", or "schema" is not 1, stop and report. Change nothing.
+1. Download the target by ID. Record its "revision" (N), the number of items in tables.transactions (T) and a SHA-256 of the content. If it is not valid JSON, or "format" is not "moneyspace-finance", or "schema" is not 1, stop and report. Change nothing.
 2. Build the new content in memory from the downloaded content:
    - Keep every existing field and every existing transaction exactly as it is.
    - If no transaction has "Transaction ID" equal to "auto-<N+1>", append {"Transaction ID":"auto-<N+1>","Date":"2026-12-03","Amount USD":9,"Merchant":"Scheduled Test Shop","Spending status":"Included"}.
    - Set "revision" to N+1, "updatedAt" to the current UTC time in ISO 8601, "source" to "ChatGPT scheduled".
-3. Check the new content before writing: valid JSON, revision is N+1, transaction count is T+1, every earlier Transaction ID still present. If any check fails, stop and report. Change nothing.
-4. Replace the content of the same file ID. Do not create a new file and do not use a staging file.
-5. Download the file again and verify: same file ID, revision N+1, T+1 transactions, last one is auto-<N+1>, sharing still owner only.
+3. Check the new content before writing: valid JSON, revision N+1, T+1 transactions, every earlier Transaction ID still present. If any check fails, stop and report. Change nothing.
+4. Upload the new content as finance.staging.json in MoneySpace-Test. If a file of that name is already there, replace or remove it first so that there is only one. Confirm the staging file is shared with nobody and that its content matches what you built.
+5. Download the target again. If its SHA-256 differs from step 1, something else changed it: remove the staging file, stop and report. Do not write.
+6. Replace the content of the target file ID from the staging file. The target must keep its file ID. Do not create a second finance.test.json.
+7. Download the target again and verify: same file ID, revision N+1, T+1 transactions, last one is auto-<N+1>, shared with nobody.
+8. Remove the staging file: delete it permanently if you can, otherwise move it to the Trash. Say which happened.
 
 Afterwards report, without my asking:
-- Whether the task started by itself at the scheduled time, and the actual start time.
-- For each step 1 to 5: done or not done, and any error message word for word.
-- N and T before, revision and transaction count after.
+- Whether the task started by itself, and the actual start time.
+- For each step 1 to 8: done or not done, and any error message word for word.
+- N and T before; revision and transaction count after.
+- Whether the staging file was deleted permanently or moved to the Trash, and whether any staging file remains.
 - Whether anything asked for confirmation or approval during the run.
-If the run was blocked or did not start, say at which point and why. Do not report a step as done unless it ran in the scheduled task itself. Do not repeat the steps interactively to make up for a failed scheduled run.
+If the run was blocked, say at which step and why. Do not report a step as done unless it ran in the scheduled task itself. Do not repeat steps interactively to make up for a blocked scheduled run.
 ```
