@@ -24,10 +24,9 @@ import { addManual, compareWithDrive, loadData, locate, migrate, preview } from 
 if (window.top !== window.self) { document.documentElement.textContent = ""; throw new Error("MoneySpace does not run inside a frame."); }
 
 const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
-const NAV = ["home", "spending", "accounts", "credit"];
-// The sidebar has room for the Vault; the phone tab bar keeps five items
-// and reaches the Vault from Accounts and Settings.
-const SIDE_NAV = [...NAV, "vault"];
+const NAV = ["home", "spending", "accounts", "credit", "vault"];
+// The Vault is a primary destination on every device; Settings is in the header on mobile.
+const SIDE_NAV = NAV;
 const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing", KEY_LOCK = "moneyspace.autoSignOut", KEY_SOURCE = "moneyspace.source";
 
 // Only display preferences and the sheet's ID are ever stored. Never tokens or data.
@@ -333,7 +332,7 @@ function renderChrome() {
   const tools = (REGIONS.india && state.model?.india && !["settings", "vault"].includes(state.page) ? views.regionPicker(state.region) : "") + (state.page === "spending" && state.model ? views.monthPicker(context()) : "");
   if (tools !== lastTools) { $("page-tools").innerHTML = tools; lastTools = tools; }
   $("side-nav").innerHTML = navLinks(PAGES, SIDE_NAV);
-  $("tabbar").innerHTML = `${navLinks({ ...PAGES, credit: "Cards" })}<a href="#/settings" data-nav="settings"${state.page === "settings" ? ' aria-current="page"' : ""}>${icon("settings")}<span>Settings</span></a>`;
+  $("tabbar").innerHTML = navLinks({ ...PAGES, credit: "Cards" });
   for (const el of document.querySelectorAll('[data-nav="settings"]')) state.page === "settings" ? el.setAttribute("aria-current", "page") : el.removeAttribute("aria-current");
   const hide = $("hide");
   hide.innerHTML = `${icon(state.masked ? "eyeOff" : "eye")}<span>${state.masked ? "Show amounts" : "Hide amounts"}</span>`;
@@ -387,7 +386,10 @@ function renderImport() {
 function route() {
   const match = location.hash.match(/^#\/(\w+)/);
   const next = match && Object.hasOwn(PAGES, match[1]) ? match[1] : "home";
-  const changed = next !== state.page;
+  const creditMatch = next === "credit" ? location.hash.match(/^#\/credit\/(guide|payments|cards|health)(?:$|[?])/) : null;
+  const creditTab = creditMatch?.[1] ?? "guide";
+  const changed = next !== state.page || (next === "credit" && creditTab !== state.ui.creditTab);
+  state.ui.creditTab = creditTab;
   state.page = next;
   vaultApp.route(next);
   render();

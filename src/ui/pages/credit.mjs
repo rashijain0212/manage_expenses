@@ -312,5 +312,9 @@ export function credit(ctx) {
         </dl></details></div>
     </div>`);
 
-  return `<div class="stack">${cardGuide(ctx)}<div class="credit-grid">${payNext}${cardsPanel}</div>${improve}</div>`;
+  const sections = [["guide", "Use a card"], ["payments", "Payments"], ["cards", "My cards"], ["health", "Credit health"]];
+  const selected = sections.some(([key]) => key === ctx.ui.creditTab) ? ctx.ui.creditTab : "guide";
+  const tabs = `<nav class="tabs credit-tabs" aria-label="Card views">${sections.map(([key, label]) => `<a href="#/credit/${key}"${selected === key ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>`;
+  const content = selected === "payments" ? payNext : selected === "cards" ? cardsPanel : selected === "health" ? improve : cardGuide(ctx) || empty("No reward rules recorded", "Add card benefits in your private spreadsheet.");
+  return `<div class="stack">${tabs}${content}</div>`;
 }

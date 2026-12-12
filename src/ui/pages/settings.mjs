@@ -121,7 +121,8 @@ export function settings(ctx) {
     </div>
     <p class="hint">Signing out clears all financial data from this tab. The access token is kept in memory only and is never stored. Only your privacy setting and the sheet's ID are remembered on this device.</p>`);
 
-  return `${VAULT_LINK}<div class="two-col"><div class="stack">${data}${storage}${problems}</div><div class="stack">${importer}${privacy}${install}${drive}${session}</div></div>`;
+  const advanced = `<details class="panel fold" data-keep="settings-advanced"><summary><h2>Advanced data tools</h2><span class="meta">Import, storage and diagnostics</span></summary><div class="fold-body stack">${storage}${problems}${importer}${drive}</div></details>`;
+  return `${VAULT_LINK}<div class="stack"><div class="two-col"><div class="stack">${data}${privacy}</div><div class="stack">${session}${install}</div></div>${advanced}</div>`;
 }
 
 export function importResult(result, f, opts = {}) {

@@ -73,7 +73,7 @@ export function accounts(ctx) {
       ${txDates(a).length ? fact("Transactions", `${txDates(a).length} recorded through ${esc(formatDate(txDates(a).pop()))}`) : ""}
     </dl>
     ${a.type !== "credit" && placed.byAccount.get(a)?.length ? `<h3>Fees, offers and goals</h3>${offerList(placed.byAccount.get(a), today, f)}` : ""}
-    ${a.type === "credit" ? '<p class="hint"><a href="#/credit">Pay-by date, rewards, offers and credit details</a></p>' : ""}
+    ${a.type === "credit" ? '<p class="hint"><a href="#/credit/cards">Card details, rewards and payment dates</a></p>' : ""}
     ${txDates(a).length ? '<p class="hint"><a href="#/spending">See its transactions in Spending</a></p>' : ""}
   </details></li>`;
 
