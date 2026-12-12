@@ -89,6 +89,13 @@ Two optional tabs add card and account benefits: `Card Benefits` (Card, Benefit 
 
 When a file under `src/` is added or renamed, update the list in `sw.js`. For every release, bump the cache name in `sw.js` and the `?v=` number in `index.html`. The service worker always asks the server first, so a new release appears on the next open and the cache is only an offline fallback.
 
+## Drive storage (in development, not released)
+
+Branch `feature/drive-storage` lets MoneySpace keep its data as private files in the owner's Google Drive in place of the spreadsheet: `finance.json` (written by the refresh), `manual.json` (written by the app) and `vault.enc.json` (an encrypted vault, written by the app). The app asks Google for `drive.file` only, which reaches the files it created and nothing else in the Drive. The spreadsheet stays the default until the switch is approved.
+
+- `docs/DRIVE-STORAGE.md`: design, what is tested and how, security review.
+- `docs/REFRESH-SPEC.md`: the contract for the automation that writes `finance.json`, and the switch checklist.
+
 ## Releases
 
 - `v1.0.0` is the first stable release, in personal use.
