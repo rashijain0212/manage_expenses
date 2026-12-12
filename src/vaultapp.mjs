@@ -3,6 +3,7 @@
 // their fields at the moment of use, cleared from the page, and never kept.
 
 import { requestVaultWrite } from "./auth.mjs";
+import { openBundle, resolveBundle, verifyBundle } from "./vaultimport.mjs";
 import { createVault } from "./vault.mjs";
 import { MIN_PASSPHRASE, VaultError, passphraseLength, passphraseProblem } from "./vaultcrypto.mjs";
 import { driveAccount } from "./drive.mjs";
@@ -16,7 +17,7 @@ export const KEY_VAULT_REV = "moneyspace.vault.rev";
 export const LOCK_AFTER = 5 * 60_000, LOCK_HIDDEN = 2 * 60_000, REVEAL_FOR = 30_000, CLIPBOARD_FOR = 60_000;
 
 export function wireVault({ state, render, store, $, download, explain, now = () => Date.now() }) {
-  const fresh = () => ({ error: null, notice: "", editing: null, draft: null, confirm: null, reveal: new Map(), saving: false, loading: false, working: false, flow: "create", filter: {} });
+  const fresh = () => ({ error: null, notice: "", editing: null, draft: null, confirm: null, reveal: new Map(), saving: false, loading: false, working: false, flow: "create", filter: {}, incoming: null });
   // A passphrase whose step stopped at Google's window. Held in this
   // variable only, for two minutes at most, so the step can be carried on.
   // It is dropped on lock, on leaving the page, when the tab is hidden, on
@@ -117,6 +118,8 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     // A draft's values are blanked before it is let go.
     if (ui.draft) { for (const c of ui.draft.custom ?? []) c.value = ""; for (const k of Object.keys(ui.draft)) if (typeof ui.draft[k] === "string") ui.draft[k] = ""; }
     ui.reveal = new Map(); ui.editing = null; ui.draft = null; ui.confirm = null; ui.saving = false;
+    // A reference file that was opened and not yet saved is let go as well.
+    ui.incoming = null;
     // Nothing typed into the record form waits in the page either.
     if (typeof document !== "undefined") for (const el of document.querySelectorAll('[data-input="vault-draft"]')) if ("value" in el && el.tagName !== "SELECT") el.value = "";
     drop(); if (ui.error?.retry) ui.error = null;
@@ -289,6 +292,19 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
         clearSecrets(); ui.notice = "Encrypted and saved.";
       });
     },
+    // A reference file from the offline credential vault: opened in memory
+    // and previewed. Nothing is saved by this step.
+    "vault-ref-open": async () => {
+      const pass = take("vault-ref-pass"), file = $("vault-ref-file")?.files?.[0];
+      if (vault.status !== "open") return;
+      if (!file || !pass) { ui.error = { title: "The reference file was not read", text: "Choose the reference file and type the passphrase it was made with." }; redraw(); return; }
+      await run("The reference file was not read", async (still) => {
+        const text = await file.text(); still();
+        const bundle = await openBundle(text, pass); still();
+        ui.incoming = { name: file.name, items: bundle.items, choices: {} };
+        ui.notice = `Read ${bundle.items.length} record${bundle.items.length === 1 ? "" : "s"} from the file. Nothing is saved yet: check the list below.`;
+      });
+    },
     "vault-restore": async () => {
       const pass = take("vault-restore-pass"), file = $("vault-file")?.files?.[0];
       if (!file || !pass) { ui.error = { title: "The backup was not restored", text: "Choose the backup file and type its passphrase." }; redraw(); return; }
@@ -344,6 +360,27 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     "vault-custom-add": () => { if (!ui.draft) return; const id = newId(); ui.draft.custom = [...(ui.draft.custom ?? []), { id, label: "", type: "text", value: "" }]; armIdle(); redraw(); $(`vault-c-${id}-label`)?.focus(); },
     "vault-custom-remove": (el) => { if (!ui.draft) return; const gone = (ui.draft.custom ?? []).find((c) => c.id === el.dataset.cid); if (gone) gone.value = ""; ui.draft.custom = (ui.draft.custom ?? []).filter((c) => c.id !== el.dataset.cid); armIdle(); redraw(); },
     // Which records are listed. Nothing stored is read or changed by it.
+    "vault-ref-choice": (el) => { if (!ui.incoming) return; ui.incoming.choices = { ...ui.incoming.choices, [el.dataset.id]: el.dataset.value }; armIdle(); redraw(); },
+    "vault-ref-cancel": () => { ui.incoming = null; ui.error = null; ui.notice = "Nothing was imported."; armIdle(); redraw(); },
+    // Saves the chosen records in one step, then reads the vault back and
+    // compares: the imported records with what was previewed, and every
+    // other record with what it was before.
+    "vault-ref-apply": async () => {
+      const inc = ui.incoming;
+      if (!inc || vault.status !== "open") return;
+      await run("Nothing was imported", async (still) => {
+        await needWrite(); still();
+        const before = vault.items.map((i) => ({ ...i, fields: { ...i.fields }, custom: i.custom.map((c) => ({ ...c })) }));
+        const { save, done } = resolveBundle(before, inc.items, inc.choices);
+        if (save.length) await vault.putAll(save);
+        still();
+        const problem = save.length ? verifyBundle(before, vault.items, save) : "";
+        ui.incoming = null;
+        if (problem) { ui.error = { title: "The import needs checking", text: `${problem} Compare the record with the file before relying on it.` }; return; }
+        const left = done.same + done.kept + done.skipped;
+        ui.notice = `Imported and read back: ${done.added} added, ${done.replaced} replaced, ${done.both} kept alongside the stored one. ${left} left as stored${done.refused ? `, ${done.refused} refused` : ""}. Encrypted and saved. You can delete the reference file now.`;
+      });
+    },
     "vault-filter": (el) => { ui.filter = { ...ui.filter, [el.dataset.key]: el.dataset.value }; armIdle(); redraw(); },
     "vault-fav": async (el) => {
       const item = vault.items.find((i) => i.id === el.dataset.id);

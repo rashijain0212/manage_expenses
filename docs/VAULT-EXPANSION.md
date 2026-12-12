@@ -230,3 +230,100 @@ For the secrets alone, option A is the safer choice, because limit 1 cannot be e
 2. Protect that repository's `main` as in section 10, and give no automation or assistant push access to it.
 3. In the Google Cloud console, add the new site's address to the existing sign-in client's authorised JavaScript origins.
 4. Arrange the independent security review.
+
+## 13. Decision and review round of 2026-12-12 (evening)
+
+**Owner's decision.** Option C first, option B as the possible final design after the security review. A free GitHub organisation under the existing account hosts the credential vault on its own origin. Transaction-authorising PINs and recovery codes stay out of any cloud-synced vault until the review is complete. v34 ships on its own; v35 is the reference Vault and import; v36 is the cross-device credential vault.
+
+### Review findings against commit `eaf32a7`, and what was done
+
+| Finding | What was wrong | Fix | How it is tested |
+| --- | --- | --- | --- |
+| A step finishing after a lock could restore decrypted state | Unlock, import, save and reference steps wrote their result into the page whenever they finished | Every lock and every hidden-window event starts a new epoch. A step returns a function that applies its result; it is called only if the epoch is unchanged. Every change to an open vault goes through one function that refuses when no vault is open | Browser: window hidden during an import, an unlock and a save; each ends locked with nothing restored |
+| Unlock while the window becomes hidden | The unlock result was still applied | Hidden cancels any step in flight, open vault or not | Browser: hidden during unlock; the vault stays closed and says so |
+| Lock called twice or at once | Two overlapping locks could interleave | Lock empties the page's state first, then encrypts unsaved work from a private copy; a second call during that time only advances the epoch | Browser: Lock pressed and window hidden twice in the same instant; ends locked once, work kept once |
+| Idle time after sleep | A timer alone does not fire on time after sleep | Idle is measured on the clock; checked every five seconds, on focus, on becoming visible and before any action | Browser: clock moved two minutes; locks with no timer, and the next click locks instead of acting |
+| One-time codes could be imported | They were classed as secrets and kept | Names that mean a one-time code are left out on import, on paste, when typed as a field name and when a file is read; each one left out is named in the preview | Unit and browser |
+| Runs on localhost | The page accepted local web addresses | It runs only when opened from disk; any web address is refused | Browser: served from a local web server, it refuses |
+| Download claimed as saved | The page said the file was saved | Where the browser lets the page write the file, it is read back and compared. Otherwise the page says the file was handed to the browser, marks the vault "Not confirmed on disk", and asks for the saved file to compare | Browser: wrong file does not confirm; right file does |
+| Hostile field names | A field called `constructor` or `__proto__` could be mistaken for a listed name | The lists have no prototype; fields are checked as own properties | Unit: 21 hostile or odd names; only plain spellings of listed names become reference |
+| Interrupted import | (checked) | Import builds a new vault and never changes the one passed in | Unit: a failing import leaves the vault identical |
+| MoneySpace could not read the reference file | Not built | Built: section below | Unit and browser |
+
+### Reference-file import in MoneySpace (built)
+
+`src/vaultimport.mjs`, with the form under "Backup and passphrase" in an open Vault.
+
+1. Choose the file and type its passphrase. It is decrypted in memory. A credential vault file or an archive is refused by its label without being opened.
+2. Preview by name: institution, record name, kind and a count of details. No value from the file is drawn.
+3. Each record is one of: new; already stored and identical (skipped); stored with other details (keep stored by default, or keep both, or replace); looks like a stored record under another identifier, by institution and account or card number (skipped by default, or add anyway); cannot be stored (left out, with the reason).
+4. Import saves the chosen records in one step, all or none, through the Vault's normal encrypted save, which syncs through Drive and refuses to overwrite a newer copy from another device.
+5. The Vault is then read back: every imported record must equal what was previewed, and every other stored record must be as it was.
+6. Locking, or any save elsewhere, drops an opened preview.
+
+So the one-import path for reference details is: archive, opened once in the offline page on the Mac; reference file; MoneySpace on the Mac; Drive; iPhone after unlock.
+
+### Release plan
+
+| Release | Contents | State |
+| --- | --- | --- |
+| v34 | Card-network corrections, navigation | Branch `release/v34`. Tested. Waits for the owner's deploy approval. Independent of the rest |
+| v35 | Reference Vault v2, page audit, reference-file import | Branch `feature/vault-expansion`. Automated tests pass. Real-device tests not done |
+| v36 | Cross-device credential vault on its own origin | Not built. Needs the organisation, the Google decision below and the security review |
+
+The offline credential vault is not a deployed thing: it is a file. It must not hold real credentials before the review either.
+
+### Google Drive isolation: a separate Google Cloud project
+
+Origin isolation separates the pages. It does not separate their Drive access. The `drive.file` permission is granted per Google Cloud project: every sign-in client in one project can reach every file that project's application created. A second client in the same project therefore changes nothing.
+
+A **separate Google Cloud project** for the credential vault, with its own sign-in client limited to the new origin, means MoneySpace's token cannot list, read, overwrite or delete the credential vault's file, and the reverse. It is free: no billing account is needed for the Drive interface or for sign-in. It needs no new Google account. Costs: a second consent screen to keep in testing mode with the owner as its only test user, and one more project to look after. The owner earlier ruled out duplicate projects in another context, so this needs an explicit yes. Recommendation: use a separate project. The per-project behaviour should be confirmed with a synthetic file before it is relied on.
+
+### Creating the organisation and protecting both repositories (owner's steps)
+
+Only the owner can do these. Nothing here costs money.
+
+**The organisation**
+1. GitHub, signed in to the existing account: top-right `+` → New organization → **Free**.
+2. Name: something that does not identify you (the name becomes the site's address). Contact email: yours. "This organization belongs to": **My personal account**. Skip adding members.
+3. Organisation → Settings → Authentication security: require two-factor authentication.
+4. Organisation → Settings → Member privileges: Base permissions **No permission**.
+5. Organisation → Settings → Third-party Access → OAuth application policy: **Restricted**. Approve nothing.
+6. Organisation → Settings → GitHub Apps: install none. In particular, do not install any assistant's GitHub app on this organisation.
+7. Organisation → Settings → Actions → General: **Disable Actions** for the organisation.
+
+**The repository**
+8. New repository in the organisation, **Public**, with a README. A public repository is what the free plan serves; it holds code only.
+9. Repository → Settings → Pages → Source: Deploy from a branch, `main`, `/ (root)`. The address will be `https://<organisation>.github.io/<repository>/`.
+10. Repository → Settings → Rules → Rulesets → New branch ruleset: Active; target the default branch; Restrict deletions; Block force pushes; Require a pull request before merging; Require linear history; Bypass list empty.
+11. Repository → Settings → Collaborators and teams: nobody but you.
+
+**The MoneySpace repository**
+12. The same ruleset as step 10 (section 10 has the detail). It is still unprotected.
+13. Account → Settings → Applications: review which apps and tokens can write to it.
+
+**Google (only if the separate project is approved)**
+14. Google Cloud console → new project → enable the Google Drive API → OAuth consent screen: External, Testing, yourself as the only test user, scope `drive.file` only → Credentials → OAuth client ID, Web application, Authorised JavaScript origin `https://<organisation>.github.io`.
+15. Send the client ID (it is not a secret) for the vault's configuration. Never send a client secret; none is used.
+
+### Acceptance tests
+
+Synthetic records only. "Automated" means run by a script in headless Chrome on this Mac; it is not a device test.
+
+| Test | State |
+| --- | --- |
+| Wrong passphrase, altered file, wrong kind of file | Automated, pass (offline vault and MoneySpace import) |
+| Corrupted backup | Automated, pass (existing Vault suite) |
+| Repeated imports without duplicate records | Automated, pass (both sides) |
+| Existing Vault records preserved by an import | Automated, pass (read back and compared) |
+| Existing Vault migration (version 1 to 2) | Unit tests pass; not done with a real stored vault |
+| Recovery from an encrypted backup | Automated, pass (existing Vault suite, mocked Drive) |
+| Hidden window during every asynchronous step | Automated for the offline vault: import, unlock, save. Not yet for the reference export and the save confirmation |
+| Concurrent edits and conflict detection (reference Vault) | Automated with a mocked Drive, pass. Not done on two real devices |
+| Safari on Mac | Not done |
+| Safari on iPhone | Not done |
+| Installed iPhone app | Not done |
+| Unlock on both devices | Not done |
+| Import once on the Mac, read on the iPhone | Not done; needs v35 deployed or a test deployment |
+| Edit on one device, verify on the other | Not done |
+| Credential sync between devices | Nothing to test: not built |

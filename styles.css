@@ -1230,3 +1230,12 @@ button.flow-row:hover { background: var(--raised); }
   .credit-tabs .long { display: none; }
   .credit-tabs .short { display: inline; }
 }
+
+/* Vault: preview of a reference file before it is imported. */
+.vault-ref { margin: 12px 0; padding: 12px; border: 1px solid var(--line, rgba(0,0,0,.12)); border-radius: 12px; }
+.vault-ref h3 { margin: 0 0 8px; font-size: 1rem; }
+.ref-list { list-style: none; margin: 8px 0 12px; padding: 0; display: grid; gap: 8px; }
+.ref-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line, rgba(0,0,0,.12)); }
+.ref-main { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.ref-state { font-size: .85rem; }
+.ref-row .seg, .ref-row .hint { grid-column: 1 / -1; }

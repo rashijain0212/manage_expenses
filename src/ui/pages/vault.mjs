@@ -5,6 +5,7 @@
 // is drawn as dots until its own Reveal is pressed.
 
 import { avatar, esc, icon, panel } from "../html.mjs";
+import { planBundle } from "../../vaultimport.mjs";
 import { CATALOG, COUNTRIES, CUSTOM_TYPES, KINDS, fieldLabel, isMasked, kindLabel, safeLink, searchText, sectionsFor } from "../../vaultrecords.mjs";
 import { MIN_PASSPHRASE } from "../../vaultcrypto.mjs";
 import { accountKind, accountTitle } from "../../accountnames.mjs";
@@ -35,6 +36,33 @@ const restoreForm = `<form data-submit="vault-restore" class="vault-form">
     <p class="hint">The backup replaces what is stored now. It is only written once it opens with this passphrase.</p>
     <div class="actions"><button type="submit" class="btn">Restore backup</button></div>
   </form>`;
+// A reference file from the offline credential vault. The preview shows
+// names and counts only; no value from the file is drawn before it is saved.
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const STATE_TEXT = { new: "New", same: "Already stored, identical", differs: "Stored with other details", likely: "Looks like a stored record", refused: "Cannot be stored" };
+function referenceImport(v) {
+  const inc = v.ui.incoming, busy = v.busy || v.ui.working;
+  if (!inc) return `<details class="vault-more" data-keep="vault-ref"><summary>Import a reference file</summary>
+    <form data-submit="vault-ref-open" class="vault-form">
+      <p class="hint">A reference file is made by the offline credential vault from your archive. It holds account and card details only, never passwords or PINs.</p>
+      <label class="field block"><span>Reference file</span><input id="vault-ref-file" type="file" accept=".json,application/json"></label>
+      ${secret("vault-ref-pass", "Passphrase the reference file was made with")}
+      <div class="actions"><button type="submit" class="btn"${busy ? " disabled" : ""}>Open and preview</button></div>
+    </form></details>`;
+  const plan = planBundle(v.items, inc.items), count = (s) => plan.filter((p) => p.state === s).length;
+  const pick = (p, options, chosen) => `<span class="seg" role="group" aria-label="What to do with ${esc(p.label || p.id)}">${options.map(([value, text]) => `<button type="button" data-action="vault-ref-choice" data-id="${esc(p.id)}" data-value="${value}" aria-pressed="${chosen === value}">${text}</button>`).join("")}</span>`;
+  const row = (p) => `<li class="ref-row"><span class="ref-main"><strong>${esc(p.institution ? `${p.institution} · ` : "")}${esc(p.label || p.id)}</strong><span class="meta">${esc(kindLabel(p.kind))} · ${plural(p.details, "detail")}</span></span>
+    <span class="ref-state ref-${p.state}">${STATE_TEXT[p.state]}${p.match && p.state !== "same" ? `: ${esc(p.match)}` : ""}</span>
+    ${p.state === "differs" ? pick(p, [["keep", "Keep stored"], ["both", "Keep both"], ["replace", "Replace"]], inc.choices[p.id] ?? "keep") : ""}${p.state === "likely" ? pick(p, [["skip", "Skip"], ["add", "Add anyway"]], inc.choices[p.id] ?? "skip") : ""}
+    ${p.why ? `<span class="hint">${esc(p.why)}</span>` : ""}</li>`;
+  const toSave = plan.filter((p) => p.state === "new" || (p.state === "differs" && ["replace", "both"].includes(inc.choices[p.id])) || (p.state === "likely" && inc.choices[p.id] === "add")).length;
+  return `<div class="vault-ref" id="vault-ref-preview"><h3>Import preview: ${esc(inc.name)}</h3>
+    <p>${plural(plan.length, "record")} in the file: ${count("new")} new, ${count("same")} already stored, ${count("differs")} stored with other details, ${count("likely")} that look like a stored record${count("refused") ? `, ${count("refused")} that cannot be stored` : ""}.</p>
+    <p class="hint">Nothing stored is replaced unless you choose Replace for that record. Records already stored and identical are skipped.</p>
+    <ul class="ref-list">${plan.map(row).join("")}</ul>
+    <div class="actions"><button type="button" class="btn primary" data-action="vault-ref-apply"${busy ? " disabled" : ""}>${toSave ? `Import ${plural(toSave, "record")}` : "Finish without importing"}</button><button type="button" class="btn quiet" data-action="vault-ref-cancel">Cancel</button></div></div>`;
+}
+
 const restoreBlock = (open) => `<details class="vault-more" data-keep="vault-restore"${open ? " open" : ""}><summary>Restore from an encrypted backup file</summary>${restoreForm}</details>`;
 
 // Three ways in, one shown at a time.
@@ -215,6 +243,7 @@ function unlocked(v, model) {
   <section class="panel"><header class="panel-head"><h2>Backup and passphrase</h2></header>
     <div class="actions"><button type="button" class="btn" data-action="vault-backup">Download encrypted backup</button>${v.link ? `<a class="btn quiet" href="${esc(v.link)}" target="_blank" rel="noopener noreferrer">Show the encrypted file in Drive</a>` : ""}</div>
     <p class="hint">The backup file holds the same scrambled text as the file in your Drive. It is useless without your passphrase, and it is the way back if that file is deleted or damaged. Keep a copy outside Google Drive.</p>
+    ${referenceImport(v)}
     ${restoreBlock(false)}
     <details class="vault-more" data-keep="vault-change"><summary>Change passphrase</summary>
       <form data-submit="vault-change" class="vault-form">

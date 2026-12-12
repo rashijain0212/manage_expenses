@@ -189,3 +189,54 @@ test("the built single file is exactly what the build produces from the sources,
 test("MoneySpace's offline cache does not include the credential vault", () => {
   assert.ok(!readFileSync(new URL("../sw.js", import.meta.url), "utf8").includes("credential-vault"));
 });
+
+test("hostile and unexpected field names never reach the reference copy", () => {
+  const names = ["__proto__", "constructor", "toString", "hasOwnProperty", "prototype", "раssword", "ｐａｓｓｗｏｒｄ", "p.a.s.s.w.o.r.d", "Card PIN ", "card-pin", "CVV​", "account number (password)", "accountNumber\u0000pin", "notes", "", " ", "accountNumber ", "ACCOUNT_NUMBER", "ifsc\n", "username:password", "x".repeat(500)];
+  const plain = JSON.parse(JSON.stringify({ institutions: [{ institution: "Alpha Bank", country: "US", owner: "Me", records: [{ id: "h", type: "constructor", label: "L", fields: {} }] }] }));
+  for (const n of names) Object.defineProperty(plain.institutions[0].records[0].fields, n, { value: `value of ${n.length}`, enumerable: true, configurable: true, writable: true });
+  const { records } = cv.splitArchive(plain);
+  assert.equal(records[0].fields.length, names.length, "every field is kept");
+  const cls = Object.fromEntries(records[0].fields.map((f) => [f.key, f.class]));
+  // Only plain spellings of listed names are reference. Everything else stays.
+  assert.deepEqual(Object.keys(cls).filter((k) => cls[k] === "reference").sort(), ["ACCOUNT_NUMBER", "accountNumber ", "ifsc\n"].sort());
+  for (const k of ["p.a.s.s.w.o.r.d", "Card PIN ", "card-pin", "CVV​", "account number (password)", "accountNumber\u0000pin", "username:password"]) assert.equal(cls[k], "secret", JSON.stringify(k));
+  for (const k of ["__proto__", "constructor", "toString", "hasOwnProperty", "prototype", "раssword", "ｐａｓｓｗｏｒｄ", "notes", "", " "]) assert.equal(cls[k], "unclassified", JSON.stringify(k));
+  const { item } = cv.referenceItem(records[0]);
+  assert.deepEqual(Object.keys(item.fields).sort(), ["bankAccount", "ifsc"]);
+  assert.equal(Object.getPrototypeOf(item.fields), Object.prototype);
+  assert.deepEqual(item.custom.map((c) => c.label), ["ACCOUNT_NUMBER", "Kind in the archive"], "a second value for one detail goes under its own name; an unknown kind is recorded, not guessed");
+  assert.equal(item.kind, "other");
+  assert.ok(!JSON.stringify(item).includes("value of 8\""), "nothing unclassified is in the item");
+  checkItem(readItem(item));
+});
+
+test("one-time codes are left out on every path and named, never stored", () => {
+  for (const k of ["otp", "OTP", "loginOtp", "One-time password", "one time code", "verificationCode", "SMS code", "authCode", "2FA code", "mfaCode", "totp"]) assert.ok(cv.isOneTimeName(k), k);
+  for (const k of ["recoveryCodes", "backupCode", "ifscCode", "password", "securityCode", "accountNumber", "notes"]) assert.ok(!cv.isOneTimeName(k), k);
+  const { records, excluded } = cv.splitArchive({ institutions: [{ institution: "Alpha Bank", records: [{ id: "a", type: "bank", fields: { accountNumber: "0001", otp: "123456", "Verification code": "9" } }] }] });
+  assert.deepEqual(records[0].fields.map((f) => f.key), ["accountNumber"]);
+  assert.deepEqual(excluded, [{ id: "a", institution: "Alpha Bank", key: "otp" }, { id: "a", institution: "Alpha Bank", key: "Verification code" }]);
+  const vault = cv.applyImport(cv.emptyVault(), records).vault;
+  assert.throws(() => cv.editRecord(vault, "a", (r) => { r.fields.push({ key: "SMS code", value: "1", class: "secret" }); }), { code: "refused" });
+  assert.deepEqual(cv.parsePaste("OTP: 1\nPIN: 0002").excluded, ["OTP"]);
+  const read = cv.readVault({ schemaVersion: 1, records: [{ id: "x", fields: [{ key: "otp", value: "1", class: "secret" }, { key: "pin", value: "2", class: "secret" }] }] });
+  assert.deepEqual([read.records[0].fields.map((f) => f.key), read.oneTimeLeftOut], [["pin"], 1]);
+});
+
+test("an import that fails part way leaves the vault exactly as it was", async () => {
+  const { records } = cv.splitArchive(await open());
+  const vault = cv.applyImport(cv.emptyVault(), records.slice(0, 1)).vault, before = JSON.stringify(vault);
+  assert.throws(() => cv.applyImport(vault, [records[1], records[1]]), { code: "format" });
+  assert.throws(() => cv.applyImport(vault, [records[1], null]));
+  assert.equal(JSON.stringify(vault), before);
+  assert.equal(Object.isFrozen(vault), false, "unchanged by value, not by freezing");
+});
+
+test("the offline page runs only from disk and guards every late result", () => {
+  const app = readFileSync(new URL("../credential-vault/app.mjs", import.meta.url), "utf8");
+  assert.ok(!/localhost|127\.0\.0\.1/.test(app));
+  assert.match(app, /const blocked = location\.protocol !== "file:";/);
+  assert.match(app, /if \(mine !== epoch\) return;/);
+  // No step changes the page's state before its result is accepted: st is only assigned inside apply functions, lock and the two start forms.
+  assert.ok(!/await [^;]*;\s*st\.(vault|pass|incoming) =/.test(app));
+});

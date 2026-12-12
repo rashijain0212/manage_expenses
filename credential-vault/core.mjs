@@ -112,7 +112,8 @@ export async function fingerprint(text) {
 // The only archive fields that may leave for the Drive-synced Vault, and
 // the Vault detail each becomes. Names are compared without case, spaces
 // or punctuation. Anything not listed stays in the credential vault.
-const REFERENCE = {
+// Built without a prototype, so a field called "constructor" or "__proto__" finds nothing here.
+const REFERENCE = Object.assign(Object.create(null), {
   accountholder: "holder", holder: "holder", accountholdername: "holder",
   accountnumber: "bankAccount", bankaccount: "bankAccount", bankaccountnumber: "bankAccount",
   accounttype: "accountType",
@@ -129,18 +130,23 @@ const REFERENCE = {
   upiid: "upiId", recoveryemail: "recoveryEmail", recoveryphone: "recoveryPhone",
   dematid: "dematId", dpid: "dematId", policynumber: "policyNumber", loannumber: "loanNumber",
   support: "support", customerservice: "support", customerservicenumber: "support", customersupport: "support",
-};
+});
 // The longest value the Vault accepts for each detail. A test holds this equal to the Vault's own list.
 export const VAULT_LIMITS = {
   holder: 120, bankAccount: 40, accountType: 60, customerId: 60, routing: 20, achRouting: 20, wireRouting: 20, ifsc: 20, micr: 20, upiId: 120, swift: 20, iban: 50,
   branch: 120, branchAddress: 300, regEmail: 120, regPhone: 40, cardholder: 120, network: 30, card: 40, expiry: 10, virtualCard: 40, virtualExpiry: 10, billingAddress: 300,
   loginUrl: 300, username: 120, loginEmail: 120, recoveryEmail: 120, recoveryPhone: 40, dematId: 60, policyNumber: 60, loanNumber: 60, support: 200, notes: 2000,
 };
-const KIND = { bank: "bank", checking: "bank", savings: "bank", card: "card", creditcard: "card", debitcard: "card", login: "login", investment: "investment", brokerage: "investment", demat: "investment", loan: "loan", insurance: "insurance", other: "other" };
+const KIND = Object.assign(Object.create(null), { bank: "bank", checking: "bank", savings: "bank", card: "card", creditcard: "card", debitcard: "card", login: "login", investment: "investment", brokerage: "investment", demat: "investment", loan: "loan", insurance: "insurance", other: "other" });
 const flat = (name) => String(name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 // A name that means a sign-in secret. Such a field can never be marked as reference.
 const SECRET = /pass|pwd|pin|cvv|cvc|csc|securitycode|otp|onetime|secret|answer|question|recovery|backupcode|token|code$|credential/;
 export const isSecretName = (key) => { const f = flat(key); return SECRET.test(f) && !REFERENCE[f]; };
+// A name that means a temporary one-time code. These are never stored, by
+// import, by paste or by hand. Recovery and backup codes are not one-time
+// codes in this sense and are stored as secrets.
+const ONE_TIME = /otp|onetime|verificationcode|smscode|textcode|authcode|authenticationcode|2facode|twofactorcode|mfacode|logincode/;
+export const isOneTimeName = (key) => ONE_TIME.test(flat(key)) && !REFERENCE[flat(key)];
 const httpsLink = (value) => { try { const u = new URL(String(value).trim()); return u.protocol === "https:" && !u.username && !u.password; } catch { return false; } };
 
 // How one field of one record is treated:
@@ -166,7 +172,7 @@ const text = (v) => (typeof v === "string" ? v : v == null ? "" : typeof v === "
 // it is kept too and reported in `problems`.
 export function splitArchive(plain, source = "") {
   if (!plain || typeof plain !== "object" || !Array.isArray(plain.institutions)) throw bad("The archive opened, but it does not hold a list of institutions.");
-  const records = [], problems = [], seen = new Map();
+  const records = [], problems = [], excluded = [], seen = new Map();
   plain.institutions.forEach((inst, i) => {
     const institution = text(inst?.institution) || `Institution ${i + 1}`, country = text(inst?.country), owner = text(inst?.owner);
     const instExtra = Object.entries(inst && typeof inst === "object" ? inst : {}).filter(([k]) => !["institution", "country", "owner", "records"].includes(k));
@@ -181,13 +187,15 @@ export function splitArchive(plain, source = "") {
       else if (rec?.fields != null) { all.push(["fields", rec.fields]); problems.push(`${institution} / ${id}: “fields” is not a set of named values. It is kept whole.`); }
       for (const [k, v] of Object.entries(rec && typeof rec === "object" ? rec : {})) if (!["id", "type", "label", "fields"].includes(k)) { all.push([`record.${k}`, v]); problems.push(`${institution} / ${id}: the record carries “${k}” outside its fields. It is kept as “record.${k}”.`); }
       for (const [k, v] of instExtra) all.push([`institution.${k}`, v]);
-      records.push({ id, institution, country, owner, type: text(rec?.type), label: text(rec?.label), source, fields: all.map(([key, raw]) => { const value = text(raw); return { key: String(key), value, class: classifyField(key, value).class }; }) });
+      // One-time codes are not stored. Each one left out is named, never dropped unseen.
+      const keep = all.filter(([key]) => { if (!isOneTimeName(key)) return true; excluded.push({ id, institution, key: String(key) }); return false; });
+      records.push({ id, institution, country, owner, type: text(rec?.type), label: text(rec?.label), source, fields: keep.map(([key, raw]) => { const value = text(raw); return { key: String(key), value, class: classifyField(key, value).class }; }) });
     });
   });
   const extra = Object.keys(plain).filter((k) => !["schemaVersion", "createdDate", "updatedDate", "institutions", "notes"].includes(k));
   for (const k of extra) problems.push(`The archive carries “${k}” at the top. It is kept as a note.`);
   const notes = [...(text(plain.notes) ? [{ source, label: "Archive notes", text: text(plain.notes) }] : []), ...extra.map((k) => ({ source, label: `Archive: ${k}`, text: text(plain[k]) }))];
-  return { records, notes, problems };
+  return { records, notes, problems, excluded };
 }
 
 // The reference-only copy of one record, in the shape the MoneySpace Vault
@@ -200,7 +208,7 @@ export function referenceItem(record) {
   for (const f of record.fields) {
     if (f.class !== "reference" || isSecretName(f.key)) { left += 1; continue; }
     const to = REFERENCE[flat(f.key)], fits = to && f.value.length <= VAULT_LIMITS[to] && (to !== "loginUrl" || httpsLink(f.value));
-    if (fits && !(to in fields)) fields[to] = f.value;
+    if (fits && !Object.hasOwn(fields, to)) fields[to] = f.value;
     else if (canBeReference(f.key, f.value)) add(f.key, f.value);
     else { left += 1; problems.push(`“${f.key}” cannot be stored in the Vault as it is. It stays in the credential vault.`); }
   }
@@ -216,13 +224,16 @@ export function referenceItem(record) {
 
 // ---- The credential vault's own contents ------------------------------------
 
-export const emptyVault = () => ({ schemaVersion: 1, updated: "", records: [], notes: [], imports: [] });
+export const emptyVault = () => ({ schemaVersion: 1, oneTimeLeftOut: 0, updated: "", records: [], notes: [], imports: [] });
 
 export function readVault(data) {
   if (!data || typeof data !== "object" || data.schemaVersion !== 1 || !Array.isArray(data.records)) throw bad("The file opened, but it is not a credential vault this version can read.");
   const records = data.records.map((r) => ({ ...r, id: text(r?.id), institution: text(r?.institution), country: text(r?.country), owner: text(r?.owner), type: text(r?.type), label: text(r?.label), source: text(r?.source),
     fields: (Array.isArray(r?.fields) ? r.fields : []).map((f) => ({ ...f, key: text(f?.key), value: text(f?.value), class: ["reference", "secret", "unclassified"].includes(f?.class) && !(f.class === "reference" && isSecretName(f?.key)) ? f.class : isSecretName(f?.key) ? "secret" : "unclassified" })) }));
-  return { ...data, schemaVersion: 1, updated: text(data.updated), records, notes: Array.isArray(data.notes) ? data.notes : [], imports: Array.isArray(data.imports) ? data.imports : [] };
+  // A file made by hand could carry a one-time code; it is not loaded.
+  let oneTime = 0;
+  for (const r of records) { const n = r.fields.length; r.fields = r.fields.filter((f) => !isOneTimeName(f.key)); oneTime += n - r.fields.length; }
+  return { ...data, schemaVersion: 1, oneTimeLeftOut: oneTime, updated: text(data.updated), records, notes: Array.isArray(data.notes) ? data.notes : [], imports: Array.isArray(data.imports) ? data.imports : [] };
 }
 
 const shape = (r) => JSON.stringify([r.institution, r.country, r.owner, r.type, r.label, r.fields.map((f) => [f.key, f.value])]);
@@ -266,6 +277,8 @@ export function editRecord(vault, id, work, date = "") {
   for (const f of copy.fields) if (f.class === "reference" && !canBeReference(f.key, f.value)) throw new CvError("refused", `“${f.key}” cannot be marked as a reference detail: ${isSecretName(f.key) ? "its name means a sign-in secret" : "it is empty or too long for the Vault"}.`);
   if (new Set(copy.fields.map((f) => f.key)).size !== copy.fields.length) throw new CvError("refused", "Two fields of one record cannot share a name.");
   if (copy.fields.some((f) => !f.key.trim())) throw new CvError("refused", "Give every field a name.");
+  const once = copy.fields.find((f) => isOneTimeName(f.key));
+  if (once) throw new CvError("refused", `“${once.key}” reads as a one-time code. One-time codes are not stored.`);
   const records = [...vault.records]; records[at] = copy;
   return { ...vault, updated: date, records };
 }
@@ -275,17 +288,18 @@ export function editRecord(vault, id, work, date = "") {
 // `unread`, never guessed at. Values keep every character after the first
 // separator and one optional space.
 export function parsePaste(pasted) {
-  const fields = [], unread = [], names = new Set();
+  const fields = [], unread = [], excluded = [], names = new Set();
   for (const line of String(pasted ?? "").split(/\r?\n/)) {
     if (!line.trim()) continue;
     const m = /^([^:=\t]{1,60}?)\s*(?::|=|\t) ?(.*)$/.exec(line);
     if (!m || !m[1].trim() || m[2] === "") { unread.push(line); continue; }
+    if (isOneTimeName(m[1])) { excluded.push(m[1].trim()); continue; }
     let key = m[1].trim(); const base = key;
     for (let n = 2; names.has(key); n += 1) key = `${base} ${n}`;
     names.add(key);
     fields.push({ key, value: m[2], class: classifyField(key, m[2]).class });
   }
-  return { fields, unread };
+  return { fields, unread, excluded };
 }
 
 // The reference file handed to MoneySpace: reference items only.

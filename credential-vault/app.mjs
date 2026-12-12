@@ -8,9 +8,12 @@ const IDLE_MS = 2 * 60 * 1000, REVEAL_MS = 20 * 1000;
 const WARN = "A bank's terms may forbid recording a password or PIN, and doing so can affect who bears a loss. A PIN, security answer or recovery code can be enough on its own to move money or take over an account. Store only what you have decided to store.";
 const CLASS = { reference: "Reference", secret: "Secret", unclassified: "Not classified" };
 
-const fresh = () => ({ vault: null, pass: "", sealed: "", name: "", handle: null, dirty: false, saved: "", revealed: new Map(), open: new Set(), edit: null, query: "", incoming: null, paste: null, note: "", error: "", tab: "records", busy: "" });
+const fresh = () => ({ version: 0, unconfirmed: null, vault: null, pass: "", sealed: "", name: "", handle: null, dirty: false, saved: "", revealed: new Map(), open: new Set(), edit: null, query: "", incoming: null, paste: null, note: "", error: "", tab: "records", busy: "" });
 let st = fresh();
-let idle = 0;
+// Every lock, and every time the window is hidden, starts a new epoch. A
+// step that began in an earlier epoch may finish its work, but what it
+// produced is thrown away: it can never put decrypted state back.
+let epoch = 0, locking = false, lastUse = Date.now();
 
 const root = document.getElementById("app");
 function h(tag, props = {}, ...kids) {
@@ -31,43 +34,77 @@ const say = (note, error = "") => { st.note = note; st.error = error; };
 const readText = (file) => new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(String(r.result)); r.onerror = () => fail(new cv.CvError("format", "The file could not be read.")); r.readAsText(file); });
 const val = (id) => document.getElementById(id)?.value ?? "";
 
+// Idle time is measured on the clock, not by a timer alone, so two minutes
+// that pass while the Mac sleeps still lock the vault at the first chance.
+const idleFor = () => Date.now() - lastUse;
 function arm() {
-  clearTimeout(idle);
-  if (st.vault) idle = setTimeout(() => lock("Locked after two minutes without use."), IDLE_MS);
+  if (st.vault && idleFor() >= IDLE_MS) { lock("Locked after two minutes without use."); return false; }
+  lastUse = Date.now();
+  return true;
 }
+setInterval(() => { if (st.vault && idleFor() >= IDLE_MS) lock("Locked after two minutes without use."); }, 5000);
 
-// Runs a step that may fail; a failure is shown and leaves everything as it was.
+// Runs a step that takes time. The step changes nothing itself: it returns
+// a function that applies its result, and that function is called only if
+// the vault has not been locked and the window not hidden since the step
+// began. A failure is shown and leaves everything as it was.
 async function run(label, work) {
-  if (st.busy) return;
+  if (st.busy || locking) return;
+  const mine = epoch;
   st.busy = label; st.error = ""; draw();
-  try { await work(); } catch (e) { st.error = e instanceof cv.CvError ? e.message : "That did not work. Nothing was changed."; }
-  st.busy = ""; arm(); draw();
+  let apply = null, error = "";
+  try { apply = await work(); } catch (e) { error = e instanceof cv.CvError ? e.message : "That did not work. Nothing was changed."; }
+  if (mine !== epoch) return;
+  st.busy = "";
+  if (error) st.error = error; else if (typeof apply === "function") apply();
+  arm(); draw();
 }
 
 // ---- Lock and unlock ---------------------------------------------------------
 
-// Locking empties the page first, then keeps unsaved work as ciphertext in
-// memory so that an automatic lock never loses an edit.
+// Locking drops everything decrypted before it waits for anything. Unsaved
+// work is then encrypted from a private copy and held as ciphertext, so an
+// automatic lock never loses an edit. Safe to call at any time and twice.
 async function lock(why = "Locked.") {
-  if (!st.vault) return;
-  clearTimeout(idle);
+  epoch += 1;
+  if (locking) return;
+  if (!st.vault) {
+    // Nothing is open, but a step may be on its way (an unlock, say): it has just been cancelled.
+    if (st.busy) { st.busy = ""; say("Cancelled because the window was hidden or the vault locked. Nothing was opened."); draw(); }
+    return;
+  }
   const { vault, pass, dirty, name, handle, saved } = st;
-  root.replaceChildren(h("p", { class: "note" }, "Locking…"));
+  for (const t of st.revealed.values()) clearTimeout(t);
+  st = { ...fresh(), name, handle, saved };
+  locking = true;
+  root.replaceChildren(h("p", { class: "note", role: "status" }, "Locking…"));
   let sealed = "";
   if (dirty) { try { sealed = await cv.sealFile(cv.VAULT, vault, pass); } catch { sealed = ""; } }
-  st = { ...fresh(), sealed, name, handle, saved, dirty: Boolean(sealed), note: sealed ? `${why} Unsaved changes are held encrypted in this page until you unlock and save. Closing the page discards them.` : why };
+  locking = false;
+  st = { ...fresh(), sealed, name, handle, saved, dirty: Boolean(sealed), note: sealed ? `${why} Unsaved changes are held encrypted in this page until you unlock and save. Closing the page discards them.` : dirty ? `${why} The unsaved changes could not be kept.` : why };
   draw();
 }
 
-function unlockWith(text, pass, extra = {}) {
+function unlockWith(getText, pass, extra = {}) {
   return run("Opening…", async () => {
-    const vault = cv.readVault(await cv.openFile(text, pass, cv.VAULT));
-    st = { ...fresh(), ...extra, vault, pass, saved: await cv.fingerprint(text) };
-    say(`Open: ${vault.records.length} record${vault.records.length === 1 ? "" : "s"}.`);
+    const text = await getText();
+    if (cv.fileFormat(text) !== cv.VAULT) throw new cv.CvError("format", "That file is not a credential vault. An archive is imported after a vault is open.");
+    const vault = cv.readVault(await cv.openFile(text, pass, cv.VAULT)), mark = await cv.fingerprint(text);
+    return () => {
+      st = { ...fresh(), ...extra, vault, pass, saved: mark };
+      lastUse = Date.now();
+      say(`Open: ${vault.records.length} record${vault.records.length === 1 ? "" : "s"}.${vault.oneTimeLeftOut ? ` ${vault.oneTimeLeftOut} one-time code field${vault.oneTimeLeftOut === 1 ? " was" : "s were"} in the file and not loaded.` : ""}`);
+    };
   });
 }
 
-function change(next, note) { st.vault = next; st.dirty = true; say(note); }
+// Every change to an open vault goes through here. With no vault open
+// (locked a moment ago, say) it does nothing.
+function change(next, note) {
+  if (!st.vault || locking) return false;
+  st.vault = next; st.dirty = true; st.version += 1; say(note);
+  return true;
+}
 
 // ---- Saving ------------------------------------------------------------------
 
@@ -83,26 +120,43 @@ function holdsPassphrase(vault, pass) {
   return "";
 }
 
+// Saving writes ciphertext only. Where the browser lets the page write the
+// file itself, the file is read back and compared, and only then is the
+// vault called saved. Otherwise the file is handed to the browser as a
+// download, which the page cannot see: the vault stays "not confirmed"
+// until the owner chooses the saved file and it matches.
 const save = (copy = false) => run("Encrypting…", async () => {
   const held = holdsPassphrase(st.vault, st.pass);
   if (held) throw new cv.CvError("refused", held);
-  const vault = { ...st.vault, updated: today() };
-  const text = await cv.sealFile(cv.VAULT, vault, st.pass);
+  const version = st.version, vault = { ...st.vault, updated: today() };
+  const text = await cv.sealFile(cv.VAULT, vault, st.pass), mark = await cv.fingerprint(text);
   const name = `MoneySpace-credential-vault-${today()}.json`;
-  let where = "";
+  let handle = copy ? null : st.handle, written = false;
   if (!copy && window.showSaveFilePicker) {
     try {
-      st.handle ??= await window.showSaveFilePicker({ suggestedName: name, types: [{ description: "Encrypted vault", accept: { "application/json": [".json"] } }] });
-      const w = await st.handle.createWritable(); await w.write(text); await w.close();
-      const back = await (await st.handle.getFile()).text();
-      if (back !== text) throw new cv.CvError("verify", "The file on disk does not match what was written. Save again, or save a copy.");
-      where = `Saved to ${st.handle.name} and read back.`;
-    } catch (e) { if (e instanceof cv.CvError) throw e; if (e?.name === "AbortError") { say("Not saved."); return; } st.handle = null; }
+      handle ??= await window.showSaveFilePicker({ suggestedName: name, types: [{ description: "Encrypted vault", accept: { "application/json": [".json"] } }] });
+      const w = await handle.createWritable(); await w.write(text); await w.close();
+      if ((await (await handle.getFile()).text()) !== text) throw new cv.CvError("verify", "The file on disk does not match what was written. Save again, or save a copy.");
+      written = true;
+    } catch (e) { if (e instanceof cv.CvError) throw e; if (e?.name === "AbortError") return () => say("Not saved."); handle = null; }
   }
-  if (!where) { download(text, name); where = `Encrypted file handed to the browser as ${name}. It is in your downloads folder unless you chose another place. Keep the newest file.`; }
-  st.vault = vault; st.saved = await cv.fingerprint(text);
-  if (!copy) st.dirty = false;
-  say(`${where} File mark ${st.saved}.`);
+  if (!written) download(text, name);
+  return () => {
+    if (written) { st.handle = handle; st.saved = mark; st.unconfirmed = null; if (st.version === version) st.dirty = false; say(`Saved to ${handle.name} and read back. File mark ${mark}.`); return; }
+    if (copy) { say(`A backup copy named ${name} was handed to the browser. This page cannot see whether the browser saved it. Check your downloads folder. File mark ${mark}.`); return; }
+    st.handle = null; st.unconfirmed = { mark, version, name };
+    say(`An encrypted file named ${name} was handed to the browser. This page cannot see whether it was saved. Confirm it below.`);
+  };
+});
+
+const confirmSaved = (file) => run("Checking the file…", async () => {
+  const mark = await cv.fingerprint(await readText(file)), want = st.unconfirmed;
+  return () => {
+    if (!want || mark !== want.mark) { say("", "That is not the file that was just made. Choose the newest file, or save again."); return; }
+    st.saved = mark; st.unconfirmed = null;
+    if (st.version === want.version) st.dirty = false;
+    say(st.dirty ? `That file is on disk (mark ${mark}), but the vault has changed since. Save again.` : `Confirmed on disk: ${file.name}, file mark ${mark}.`);
+  };
 });
 
 // ---- Start screen --------------------------------------------------------------
@@ -115,9 +169,9 @@ function startScreen() {
   const openForm = h("form", { class: "card", onsubmit: (e) => {
     e.preventDefault();
     const file = document.getElementById("open-file")?.files?.[0], pass = val("open-pass");
-    if (st.sealed) return unlockWith(st.sealed, pass, { name: st.name, handle: st.handle, dirty: true });
+    if (st.sealed) { const sealed = st.sealed; return unlockWith(async () => sealed, pass, { name: st.name, handle: st.handle, dirty: true }); }
     if (!file) { say("", "Choose the vault file first."); return draw(); }
-    return run("Opening…", async () => { const text = await readText(file); if (cv.fileFormat(text) !== cv.VAULT) throw new cv.CvError("format", "That file is not a credential vault. An archive is imported after a vault is open."); st.busy = ""; await unlockWith(text, pass, { name: file.name }); });
+    return unlockWith(() => readText(file), pass, { name: file.name });
   } },
     h("h2", {}, st.sealed ? "Unlock" : "Open a vault file"),
     st.sealed ? h("p", { class: "hint" }, "This page still holds your unsaved changes, encrypted.") : h("label", { class: "field" }, h("span", {}, "Vault file"), h("input", { id: "open-file", type: "file", accept: ".json,application/json" })),
@@ -129,7 +183,8 @@ function startScreen() {
     const problem = cv.passphraseProblem(a, cv.VAULT) || (a !== b ? "The two passphrases do not match." : "") || (!document.getElementById("new-ok")?.checked ? "Tick the box to confirm you have read the warning." : "");
     if (problem) { say("", problem); return draw(); }
     st = { ...fresh(), vault: cv.emptyVault(), pass: a, dirty: true };
-    say("New vault made in this page. It is not on disk until you save it."); arm(); draw();
+    lastUse = Date.now();
+    say("New vault made in this page. It is not on disk until you save it."); draw();
   } },
     h("h2", {}, "Make a new vault"),
     h("p", { class: "hint" }, "Use a passphrase of 16 or more characters that you use nowhere else: not your MoneySpace Vault passphrase, not a Google or bank password. It is never stored. If it is forgotten, the vault cannot be opened by anyone."),
@@ -223,8 +278,11 @@ function importTab() {
       const text = await readText(file);
       if (cv.fileFormat(text) !== cv.ARCHIVE) throw new cv.CvError("format", "That file is not a MoneySpace private archive.");
       const source = await cv.fingerprint(text), split = cv.splitArchive(await cv.openFile(text, pass, cv.ARCHIVE), source);
-      st.incoming = { ...split, source, name: file.name, choices: {} };
-      say(`Archive opened in this page only: ${split.records.length} records. Nothing has been added yet.`);
+      return () => {
+        if (!st.vault) return;
+        st.incoming = { ...split, source, name: file.name, choices: {} };
+        say(`Archive opened in this page only: ${split.records.length} records. Nothing has been added yet.`);
+      };
     });
   } },
     h("h2", {}, "Import an archive"),
@@ -238,6 +296,7 @@ function importTab() {
     h("div", { class: "card" },
       h("h2", {}, `Preview: ${inc.name}`),
       h("p", {}, `${inc.records.length} records in ${new Set(inc.records.map((r) => r.institution)).size} institutions. ${tally("new")} new, ${tally("same")} already here unchanged, ${tally("differs")} different from the stored record.`),
+      inc.excluded.length > 0 && h("div", { class: "warn" }, h("strong", {}, "One-time codes are not stored. Left out of the import:"), h("ul", {}, inc.excluded.map((x) => h("li", {}, `${x.institution} / ${x.id}: “${x.key}”`)))),
       inc.problems.length > 0 && h("div", { class: "warn" }, h("strong", {}, "Found where the format does not expect it, and kept:"), h("ul", {}, inc.problems.map((p) => h("li", {}, p)))),
       h("p", { class: "hint" }, "Reference fields can later go to MoneySpace in a separate file. Secret and not-classified fields never leave this vault. Free-text notes are never assumed safe.")),
     inc.records.map((rec, i) => h("details", { class: "rec" },
@@ -252,8 +311,7 @@ function importTab() {
         // Checked before anything is kept: every incoming field is present with its exact value.
         const want = new Map(vault.records.map((r) => [r.id, r]));
         for (const [i, r] of inc.records.entries()) { const p = plan[i]; if (p.state === "differs" && (inc.choices[r.id] ?? "keep") !== "replace") continue; if (JSON.stringify(want.get(r.id)?.fields) !== JSON.stringify(r.fields)) throw new cv.CvError("verify", `“${r.id}” did not read back as previewed. Nothing was added.`); }
-        st.incoming = null; st.tab = "records";
-        change(vault, `Added ${done.added}, replaced ${done.replaced}, kept both for ${done.both}, left ${done.same + done.kept} as they were. Save the vault now. Keep the archive file until the vault is saved and, if you make one, the reference file has been imported in MoneySpace.`);
+        return () => { if (change(vault, `Added ${done.added}, replaced ${done.replaced}, kept both for ${done.both}, left ${done.same + done.kept} as they were. Save the vault now. Keep the archive file until the vault is saved and, if you make one, the reference file has been imported in MoneySpace.`)) { st.incoming = null; st.tab = "records"; } };
       }) }, "Add to this vault"),
       h("button", { onclick: () => { st.incoming = null; say("Import cancelled. Nothing was added."); draw(); } }, "Cancel")),
   ];
@@ -293,6 +351,7 @@ function pasteTab() {
   const rec = { id: "(new)", ...p };
   return [form, h("div", { class: "card" },
     h("h2", {}, `${p.fields.length} field${p.fields.length === 1 ? "" : "s"} read`),
+    p.excluded.length > 0 && h("div", { class: "warn" }, `One-time codes are not stored. Left out: ${p.excluded.join(", ")}.`),
     p.unread.length > 0 && h("div", { class: "warn" }, h("strong", {}, `${p.unread.length} line${p.unread.length === 1 ? " was" : "s were"} not understood and will not be added. Fix and read again, or add after as fields:`), h("ul", {}, p.unread.map((l) => h("li", {}, `Line of ${l.length} characters starting “${l.slice(0, 12)}…”`)))),
     p.fields.map((f) => fieldRow(rec, f, "p")),
     h("div", { class: "acts" }, h("button", { class: "primary", onclick: () => {
@@ -314,8 +373,9 @@ function referenceTab() {
     if (problem) { say("", problem); return draw(); }
     run("Encrypting…", async () => {
       const text = await cv.sealFile(cv.BUNDLE, cv.referenceBundle(st.vault, today()), a), mark = await cv.fingerprint(text);
-      download(text, `MoneySpace-reference-${today()}.json`);
-      change({ ...st.vault, imports: st.vault.imports.map((m, i, all) => (i === all.length - 1 ? { ...m, referenceFile: mark } : m)) }, `Reference file made, mark ${mark}. In MoneySpace, open the Vault and choose “Import a reference file”. Delete the reference file after MoneySpace confirms the import.`);
+      const name = `MoneySpace-reference-${today()}.json`;
+      download(text, name);
+      return () => change({ ...st.vault, imports: st.vault.imports.map((m, i, all) => (i === all.length - 1 ? { ...m, referenceFile: mark } : m)) }, `A reference file named ${name} (mark ${mark}) was handed to the browser. This page cannot see whether it was saved: check your downloads folder. In MoneySpace, open the Vault and choose “Import a reference file”. Delete the file after MoneySpace confirms the import.`);
     });
   } },
     h("h2", {}, "Make a reference file for MoneySpace"),
@@ -330,11 +390,13 @@ function referenceTab() {
 
 function draw(keepFocus = "") {
   const at = keepFocus && document.getElementById(keepFocus)?.selectionStart;
-  const blocked = !["file:"].includes(location.protocol) && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  // Opened from disk only. Any web address, a local server included, is refused.
+  const blocked = location.protocol !== "file:";
   const kids = [h("header", {}, h("h1", {}, "MoneySpace credential vault"), h("p", { class: "muted" }, "Offline. One file. No network."))];
   if (blocked) kids.push(h("p", { class: "warn" }, "This page is meant to be opened from a file on your own computer, not from a website. It will not open a vault here. Download the file and open it from disk."));
   else if (!window.crypto?.subtle) kids.push(h("p", { class: "warn" }, "This browser does not offer encryption to a page opened from disk. Open the file in Chrome or Safari."));
   else {
+    if (locking) { root.replaceChildren(h("p", { class: "note", role: "status" }, "Locking…")); return; }
     if (st.busy) kids.push(h("p", { class: "note", role: "status" }, st.busy));
     if (st.error) kids.push(h("p", { class: "warn", role: "alert" }, st.error));
     if (st.note) kids.push(h("p", { class: "note", role: "status" }, st.note));
@@ -342,8 +404,10 @@ function draw(keepFocus = "") {
     else {
       const tabs = [["records", "Records"], ["import", "Import an archive"], ["paste", "Add a record"], ["reference", "Reference file"]];
       kids.push(h("div", { class: "bar top" },
-        h("span", { class: st.dirty ? "tag differs" : "tag same" }, st.dirty ? "Unsaved changes" : "Saved"),
+        h("span", { class: st.dirty ? "tag differs" : "tag same" }, st.unconfirmed ? "Not confirmed on disk" : st.dirty ? "Unsaved changes" : "Saved"),
         h("button", { class: "primary", onclick: () => save() }, "Save"), h("button", { onclick: () => save(true) }, "Save a backup copy"), h("button", { onclick: () => lock("Locked.") }, "Lock")),
+        st.unconfirmed && h("div", { class: "card" }, h("h2", {}, "Confirm the saved file"), h("p", { class: "hint" }, `Choose ${st.unconfirmed.name} where the browser saved it. The page compares it with what it made. Until then the vault is treated as not saved.`),
+          h("input", { id: "confirm-file", type: "file", accept: ".json,application/json", "aria-label": "The saved vault file", onchange: (e) => { const f = e.target.files?.[0]; if (f) confirmSaved(f); } })),
         h("nav", { class: "tabs" }, tabs.map(([id, t]) => h("button", { class: st.tab === id ? "on" : "", "aria-current": st.tab === id ? "page" : null, onclick: () => { st.tab = id; st.edit = null; arm(); draw(); } }, t))),
         ...[].concat({ records: recordsTab, import: importTab, paste: pasteTab, reference: referenceTab }[st.tab]()).filter(Boolean), about());
     }
@@ -352,7 +416,9 @@ function draw(keepFocus = "") {
   if (keepFocus) { const el = document.getElementById(keepFocus); el?.focus(); if (at != null) el?.setSelectionRange?.(at, at); }
 }
 
-document.addEventListener("visibilitychange", () => { if (document.hidden) lock("Locked because the window was hidden."); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) lock("Locked because the window was hidden."); else arm(); });
+window.addEventListener("pagehide", () => lock("Locked."));
+window.addEventListener("focus", () => arm());
 for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, arm, { passive: true });
 window.addEventListener("beforeunload", (e) => { if (st.dirty) { e.preventDefault(); e.returnValue = ""; } });
 draw();
