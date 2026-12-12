@@ -280,7 +280,7 @@ test("last 3 and last 6 months are completed months, and long ranges sit under F
   // Nothing is lost: full history and custom dates still return every month.
   assert.deepEqual(periodOf("2026-12", "all", all, null, null, TODAY), all);
   assert.deepEqual(periodOf("2026-12", "custom", all, "2026-05", "2026-06", TODAY), ["2026-05", "2026-06"]);
-  const page = (tx) => views.spending({ model: model(), today: TODAY, f: formatters(false, "USD"), ui: { month: "2026-12", tx }, mode: "live", checkedAt: 0, standalone: false });
+  const page = (tx) => views.spending({ model: model(), today: TODAY, f: formatters(false, "USD"), ui: { month: "2026-12", spendTab: "transactions", tx }, mode: "live", checkedAt: 0, standalone: false });
   const first = page({}).match(/<select data-change="tx-period">.*?<\/select>/s)[0];
   assert.ok(/Last 3 completed months/.test(first) && /Last 6 completed months/.test(first) && !/Full history|Custom dates/.test(first));
   const inFilters = page({}).split('<details class="filters"')[1];

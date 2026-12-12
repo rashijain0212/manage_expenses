@@ -373,6 +373,7 @@ function render() {
     [...view.querySelectorAll("details")].forEach((d, i) => { const was = opened.get(keyOf(d, i)); if (was !== undefined) d.open = was; });
     if (samePage && window.scrollY !== scrollY) window.scrollTo(0, scrollY);
     for (const [id, value] of held) { const el = $(id); if (el && value) el.value = value; }
+    if (state.page === "vault") vaultApp.sync();
   }
   if (state.mode === "out" || state.mode === "choose" || !state.model) delete view.dataset.page;
   if (focusId && $(focusId) && document.activeElement !== $(focusId)) $(focusId).focus({ preventScroll: true });
@@ -487,7 +488,18 @@ const actions = {
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
-  "tx-clear": () => { const { period, from, to, sort, q } = state.ui.tx ?? {}; state.ui.tx = { period, from, to, sort, q }; render(); },
+  "tx-clear": () => { const { period, from, to, q } = state.ui.tx ?? {}; state.ui.tx = { period, from, to, q }; render(); },
+  // The four views inside Spending, and the month stepper beside the title.
+  "spend-tab": (el) => { state.ui.spendTab = el.dataset.value; render(); window.scrollTo(0, 0); },
+  "month-step": (el) => { if (el.dataset.value) { state.ui.month = el.dataset.value; render(); } },
+  // From a category, a merchant or a cash-flow line to its transactions.
+  "tx-open": (el) => {
+    const { category = "", sub = "", merchant = "", type = "", month } = el.dataset;
+    if (month) state.ui.month = month;
+    state.ui.spendTab = "transactions";
+    state.ui.tx = { category, subcategory: sub, merchant, type };
+    if (state.page === "spending") { render(); window.scrollTo(0, 0); } else location.hash = "#/spending";
+  },
   "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; store.set(KEY_HOUSING, state.ui.noHousing ? "1" : "0"); render(); },
   // Months and periods differ per country, so those choices start over.
   region: (el) => { state.region = REGIONS.india && el.dataset.value === "india" ? "india" : "us"; store.set(KEY_REGION, state.region); Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },

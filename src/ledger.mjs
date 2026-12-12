@@ -46,9 +46,17 @@ export function activityKind(rawType, category, type, status = "") {
   return "other";
 }
 
-// Which section of the Spending page a row belongs to. Every row is in
-// exactly one, so a repayment or a transfer can never be read as spending.
+// An unidentified record under one dollar is a minor adjustment: not worth a
+// review, never spending. It is only set aside here; the source record is
+// kept as written and can still be listed. A purchase, refund, fee or
+// interest charge the source classified is never minor, whatever its size.
+export const MINOR_CENTS = 100;
+export const isMinor = (row) => row.status === "review" && row.amount !== null && Math.abs(row.amount) < MINOR_CENTS;
+
+// Which group of activity a row belongs to. Every row is in exactly one, so
+// a repayment or a transfer can never be read as spending.
 export function section(row) {
+  if (isMinor(row)) return "ignored";
   if (row.status === "review") return "review";
   if (isSpending(row)) return "spending";
   if (row.kind === "repayment" || row.kind === "reversal") return "repayments";

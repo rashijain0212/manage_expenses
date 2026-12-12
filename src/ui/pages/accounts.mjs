@@ -1,5 +1,6 @@
 // Accounts: every account by kind, with holdings under investments.
 
+import { accountKind, accountTitle } from "../../accountnames.mjs";
 import { avatar, esc, rich, panel, empty } from "../html.mjs";
 import { formatDate } from "../../dates.mjs";
 import { sumCents } from "../../money.mjs";
@@ -53,7 +54,7 @@ export function accounts(ctx) {
   const fact = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   // One account: the balance in view, everything else about it on tap.
   const row = (a, nested = false) => `<li class="acct"><details><summary>${nested ? '<span class="avatar-gap"></span>' : avatar(a.institution || a.name)}
-    <div class="acct-main"><strong>${esc(a.name)}</strong><span>${esc(a.typeLabel)}</span></div>
+    <div class="acct-main"><strong>${esc(accountTitle(a))}</strong><span>${esc(accountKind(a))}</span></div>
     <div class="acct-side"><strong class="num ${a.balance === null ? "warn-text" : ""}">${f.money(a.balance, "Balance not recorded")}</strong>
       <span class="${lagging.has(a.name) ? "warn-text" : ""}">${esc(ageText(a.snapshot, today))}</span></div></summary>
     <dl class="facts">

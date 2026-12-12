@@ -1,11 +1,14 @@
 // Home: net worth, the spending overview and what to do next.
 
 import { esc, rich, panel, empty, icon } from "../html.mjs";
-import { formatMonth } from "../../dates.mjs";
-import { deadlines as buildDeadlines, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
+import { formatDate, formatMonth } from "../../dates.mjs";
+import { deadlines as buildDeadlines, isCardPayment, isRemittance, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
 import { insights, paymentPlan } from "../../planner.mjs";
 import { benefitActions } from "../../benefits.mjs";
-import { billRow, colorOf, groupMoney, housingSwitch, note, plural, share, spendingChart } from "./shared.mjs";
+import { accountNamer, accountTitle } from "../../accountnames.mjs";
+import { analyze } from "../../analytics.mjs";
+import { sumCents } from "../../money.mjs";
+import { bankActivity, billRow, colorOf, groupMoney, housingSwitch, note, plural, share, spendingChart } from "./shared.mjs";
 
 // ---- Home -------------------------------------------------------------------
 
@@ -90,6 +93,38 @@ function overview(ctx) {
   return `${controls}${stats}${chart}${table}${caveat}`;
 }
 
+// Money that moved without being spent: income, card repayments and
+// transfers for the latest month. Each line stands alone. They are never
+// added to each other or to spending, because a repayment and a transfer
+// move money between the user's own accounts.
+function cashFlow(ctx, month) {
+  const { model, f } = ctx;
+  if (!month) return "";
+  const go = (type, body) => `<button type="button" class="flow-row" data-action="tx-open" data-type="${type}" data-month="${month}">${body}</button>`;
+  const line = (name, sub, value) => `<span class="flow-name"><strong>${name}</strong><span class="meta">${sub}</span></span><strong class="num">${value}</strong>`;
+  const dated = (model.transactions ?? []).some((r) => r.date);
+  let rows = "", extra = "";
+  if (dated) {
+    const s = analyze(model, { months: [month] }).sections;
+    const out = (list) => list.filter((r) => (r.amount ?? 0) > 0).reduce((t, r) => t + r.amount, 0), into = (list) => list.filter((r) => (r.amount ?? 0) < 0).reduce((t, r) => t - r.amount, 0);
+    // A repayment recorded on both sides is one payment: the side that left
+    // the bank is the figure, never both.
+    const item = (type, name, list, value) => (list.length ? `<li>${go(type, line(name, plural(list.length, "record"), f.money(value)))}</li>` : "");
+    rows = `${item("income", "Income", s.income, into(s.income) || out(s.income))}${item("repayment", "Card repayments", s.repayments, out(s.repayments) || into(s.repayments))}${item("transfer", "Transfers", s.transfers, out(s.transfers) || into(s.transfers))}`;
+    if (s.review.length) extra = `<p class="callout coral review-flag"><strong>${plural(s.review.length, "record")} ${s.review.length === 1 ? "needs" : "need"} review</strong> Not counted until classified. <button type="button" class="link" data-action="tx-open" data-type="review" data-month="${month}">Review</button></p>`;
+  } else {
+    const moved = model.transfers.filter((r) => r.date && r.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
+    if (moved.length) {
+      const remit = sumCents(moved.filter(isRemittance).map((r) => r.amount)), repaid = sumCents(moved.filter(isCardPayment).map((r) => r.amount));
+      rows = `<li><div class="flow-row">${line("Card repayments", "as recorded", f.money(repaid))}</div></li><li><div class="flow-row">${line("Sent abroad", "as recorded", f.money(remit))}</div></li>`;
+      extra = `<details class="more-facts" data-keep="home-transfers"><summary>View ${plural(moved.length, "transfer")}</summary><ul class="tx-list">${moved.map((r) => `<li><div class="tx-row plain"><span class="tx-main"><strong>${esc(r.description)}</strong><span class="meta">${esc(formatDate(r.date))} · ${esc(r.type)}</span></span><span class="tx-amt"><span class="num">${f.money(r.amount)}</span></span></div></li>`).join("")}</ul></details>`;
+    }
+  }
+  const bank = bankActivity(ctx);
+  if (!rows && !extra && !bank) return "";
+  return `${rows || extra ? panel("Cash flow", `<p class="ov-title">${esc(formatMonth(month))}</p>${rows ? `<ul class="flow-rows">${rows}</ul>` : ""}${extra}
+    <p class="hint">Money moved, not money spent. Repayments and transfers pass between your own accounts, so these lines are not added together or to spending.</p>`, { cls: "area-flow" }) : ""}${bank}`;
+}
 
 export function home(ctx) {
   const { model, today, f } = ctx;
@@ -118,7 +153,7 @@ export function home(ctx) {
       <span class="label">Tracked net worth</span>
       <strong class="figure num">${!sums.hasAccounts ? "No accounts" : Object.values(sums.coverage).some((g) => g.known > 0) ? f.money(sums.netWorth) : "Not recorded"}</strong>
       ${mix}
-      <span class="meta">${sums.partial ? `Known balances only · ${esc(sums.missing.map((a) => a.name).join(", "))} not recorded` : "All listed accounts have a recorded balance"}</span>
+      <span class="meta">${sums.partial ? `Known balances only · ${esc(sums.missing.map(accountTitle).join(", "))} not recorded` : "All listed accounts have a recorded balance"}</span>
     </div>
     <dl class="stats">
       ${stat("cash", "In the bank", groupMoney(sums, "bank", sums.cash, f), plural(count("bank").length, "account"))}
@@ -129,7 +164,7 @@ export function home(ctx) {
   </section>`;
 
   const attention = panel("Upcoming payments", `
-    ${dl.length ? `<ul class="bills">${dl.slice(0, 3).map((d) => billRow(d, f)).join("")}</ul>` : empty("No open payments recorded", "Add due dates to the Deadlines tab to see them here.")}
+    ${dl.length ? `<ul class="bills">${dl.slice(0, 3).map((d) => billRow(d, f, accountNamer(model))).join("")}</ul>` : empty("No open payments recorded", "Add due dates to the Deadlines tab to see them here.")}
     <p class="hint">The date on the left is your pay-by date, two days before the official due date.</p>`,
     { cls: "area-attention", aside: '<a class="more" href="#/credit">Credit & Bills</a>' });
 
@@ -155,5 +190,5 @@ export function home(ctx) {
   const refundPanel = waiting.length ? panel("Refunds to follow up", `<ul class="followups">${waiting.map(([key, value]) => `<li><strong>${esc(key.replace(/^(refund (follow.?up|due|pending|expected|to chase)|(outstanding|pending|expected|open) refund)s?\s*[-–—:·]*\s*/i, "") || "Refund")}</strong><span>${note(value, f)}</span></li>`).join("")}</ul>
     <p class="hint">Tracked by hand in your sheet. Not counted as received until the refund appears in your transactions.</p>`, { cls: "area-refunds" }) : "";
 
-  return `${summary}<div class="home-grid"><div class="stack">${spending}${todoPanel}</div><div class="stack home-side">${attention}${refundPanel}${perkPanel}</div></div>`;
+  return `${summary}<div class="home-grid"><div class="stack">${spending}${cashFlow(ctx, month)}${todoPanel}</div><div class="stack home-side">${attention}${refundPanel}${perkPanel}</div></div>`;
 }

@@ -27,7 +27,7 @@ test("statement spellings of one store are one merchant; rides and food delivery
   assert.deepEqual(a.categories.find((c) => c.category === "Groceries").merchants, [["Walmart", 4000]]);
   assert.deepEqual(a.merchants.find((x) => x.name === "Amazon").accounts.sort(), ["Blue Card", "Red Card"]);
   // Subcategories come from the store when the sheet gives none.
-  assert.deepEqual(a.categories.find((c) => c.category === "Dining").subs, [["Food delivery", 5150]]);
+  assert.deepEqual(a.categories.find((c) => c.category === "Dining").subs, [["Food Delivery", 5150]]);
   assert.deepEqual(a.categories.find((c) => c.category === "Transportation").subs, [["Rides", 1225]]);
   // The merchant filter is exact: Uber does not pull in Uber Eats.
   assert.deepEqual(names(analyze(m, { months: ["2026-12"], merchant: "Uber" })), [["Uber", 1225, 1]]);
@@ -178,11 +178,10 @@ test("fees marked Included count; detail above the summary is shown, not capped;
   assert.match(html, /<strong class="figure num">\$265\.50<\/strong>/, "the page total is the ledger's, not the smaller summary");
   assert.match(html, /Added up from 3 transactions/);
   assert.doesNotMatch(html, /more than the/);
-  assert.match(html, /<option value="y2024">2024<\/option>/);
-  const range = views.spending(ctx({ tx: { period: "3" } }));
-  assert.match(range, /November 2026<\/span><span class="rank-bar"><\/span><span class="rank-sum"><span class="meta">No records/);
-  assert.doesNotMatch(range, /Average complete month/, "the one complete month has no transactions, so no average is made from partial ones");
-  assert.match(views.spending(ctx({ tx: { period: "y2024" } })), /\$30\.00/);
+  assert.doesNotMatch(html, /Average purchase|merchants?<\/span>/, "secondary statistics stay out of the overview");
+  const list = (tx) => views.spending(ctx({ spendTab: "transactions", tx }));
+  assert.match(list({}), /<option value="y2024">2024<\/option>/);
+  assert.match(list({ tx: { period: "y2024" } }.tx), /\$30\.00/);
 });
 
 test("the sheet's own account columns still show last four only, and a locked Vault shows nothing", async () => {
@@ -218,24 +217,24 @@ test("the Spending page: one filter set, drill-down, coverage, privacy and count
   ), inTransactions: [["Date", "Description", "Amount INR", "Category", "Type", "Account"], ["2026-12-02", "Fresh Basket", 1840.5, "Groceries", "Purchase", "Lotus Savings"]], inSpending: [["Month", "Category", "Net INR", "Source"], ["2026-12", "Groceries", 1840.5, "Lotus Savings"]] });
   const ctx = (mod, ui = {}, masked = false) => ({ model: mod, today: TODAY, f: formatters(masked, mod.currency), ui: { month: "2026-12", ...ui }, mode: "live", checkedAt: 0, standalone: false });
   const html = views.spending(ctx(m));
-  assert.match(html, /Spending and refunds/);
+  for (const name of ["Overview", "Transactions", "Recurring", "Insights"]) assert.match(html, new RegExp(`data-action="spend-tab"[^>]*>${name}<`));
   assert.match(html, /<strong>Uber Eats<\/strong>/);
-  assert.match(html, /Food delivery/);
+  assert.match(html, /Food Delivery/);
   assert.match(html, /Merchant detail covers/);
-  assert.match(html, /none is estimated/);
-  assert.doesNotMatch(html, /\$55\.00/, "another month stays out until the range includes it");
-  const wide = views.spending(ctx(m, { tx: { period: "3" } }));
-  assert.match(wide, /\$55\.00/);
-  assert.match(wide, /By month/);
-  const one = views.spending(ctx(m, { tx: { merchant: "Corner Grocer" } }));
+  const tabbed = (ui) => views.spending(ctx(m, { spendTab: "transactions", ...ui }));
+  assert.doesNotMatch(tabbed({}), /\$55\.00/, "another month stays out until the range includes it");
+  assert.match(tabbed({ tx: { period: "3" } }), /\$55\.00/);
+  const one = tabbed({ tx: { merchant: "Corner Grocer" } });
   assert.doesNotMatch(one, /<strong>Uber Eats<\/strong>/);
-  assert.match(one, /Clear 1 filter/);
+  assert.match(one, /Clear filters/);
   assert.match(one, /1 transaction in December 2026/);
-  // Hide amounts leaves no figure and no bar length behind.
-  const hidden = views.spending(ctx(m, {}, true));
-  assert.doesNotMatch(hidden, /\$\s?\d/);
-  assert.doesNotMatch(hidden, /bar-fill/);
-  assert.doesNotMatch(hidden, /\d+%\)/);
+  // Hide amounts leaves no figure and no bar length behind, in every view.
+  for (const spendTab of ["overview", "transactions", "recurring", "insights"]) {
+    const hidden = views.spending(ctx(m, { spendTab }, true));
+    assert.doesNotMatch(hidden, /\$\s?\d/, spendTab);
+    assert.doesNotMatch(hidden, /bar-fill/, spendTab);
+    assert.doesNotMatch(hidden, /[> (]\d+%[<) ]/, spendTab);
+  }
   // India has its own rows and nothing from the US.
   const india = views.spending(ctx(m.india));
   assert.match(india, /Fresh Basket/);

@@ -3,6 +3,7 @@
 
 import { donut, esc, icon, rich, palette, panel, stub, empty } from "../html.mjs";
 import { daysBetween, formatDate, formatMonth, relativeDays } from "../../dates.mjs";
+import { regionSetting } from "../../calc.mjs";
 import { sumCents } from "../../money.mjs";
 import { feeStatus, feeYearly, offerConfirmed, offerProgress, offerState } from "../../benefits.mjs";
 
@@ -14,10 +15,10 @@ export const STATE_TONE = { overdue: "bad", "past-target": "warn", "due-soon": "
 export const CARD_TONES = ["coral", "sky", "lav", "mint", "butter"];
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export function billRow(d, f) {
+export function billRow(d, f, name = (x) => x) {
   const when = d.due ? `Official due date ${formatDate(d.due)}${d.state === "paid" ? "" : `, ${relativeDays(d.daysToDue)}`}` : "Due date not recorded";
   return `<li class="bill ${STATE_TONE[d.state]}">${stub(d.payBy)}
-    <div class="bill-main"><strong>${esc(d.account)}</strong><span>${esc(when)}</span></div>
+    <div class="bill-main"><strong>${esc(name(d.account))}</strong><span>${esc(when)}</span></div>
     <div class="bill-side"><strong class="num">${d.amountDue === null ? "Check statement" : f.money(d.amountDue)}</strong><span class="state ${STATE_TONE[d.state]}">${STATE_LABEL[d.state]}</span></div>
   </li>`;
 }
@@ -118,3 +119,19 @@ export function spendingChart(spend, f, colorKey, limit = 0) {
 }
 
 export const VAULT_LINK = `<p class="vault-link"><a class="btn" href="#/vault">${icon("vault")}<span>Vault: full account and card details, encrypted</span></a></p>`;
+
+// Money in and out of bank accounts by month. This is bank movement: a
+// debit can be a transfer, a repayment or an investment, so it is never
+// labelled as spending or added to it.
+export function bankActivity(ctx) {
+  const { model, f } = ctx;
+  const list = model.cashFlow ?? [];
+  if (!list.length) return "";
+  const coverage = regionSetting(model, "Cash flow coverage", "Cash flow notes");
+  const many = new Set(list.map((r) => r.account)).size > 1;
+  const cell = (cents) => (cents === null ? '<span class="meta">Not recorded</span>' : f.money(cents));
+  return fold("Bank activity", `${plural(new Set(list.map((r) => r.month)).size, "month")}, not counted as spending`, `
+    <div class="table-wrap"><table class="flow"><thead><tr><th scope="col">Month</th>${many ? '<th scope="col">Account</th>' : ""}<th scope="col" class="r">Money in</th><th scope="col" class="r">Money out</th><th scope="col" class="r">Closing balance</th></tr></thead>
+    <tbody>${list.map((r) => `<tr><th scope="row">${esc(formatMonth(r.month))}</th>${many ? `<td>${esc(r.account || "Not recorded")}</td>` : ""}<td class="r num">${cell(r.credits)}</td><td class="r num">${cell(r.debits)}</td><td class="r num">${cell(r.closing)}</td></tr>`).join("")}</tbody></table></div>
+    <p class="hint">${many ? "" : `${esc(list[0].account || "One account")}. `}Money out includes transfers, repayments and investments, so it is not a spending figure.${coverage && !f.masked ? ` ${rich(coverage)}` : ""}</p>`);
+}

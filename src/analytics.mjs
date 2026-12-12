@@ -6,6 +6,8 @@
 import { storeName } from "./benefits.mjs";
 import { housingTest, monthSpending } from "./calc.mjs";
 import { isSpending, signed, section } from "./ledger.mjs";
+import { displayLabel } from "./labels.mjs";
+import { previousMonth } from "./dates.mjs";
 
 const SUBCATEGORIES = [
   [/uber\s*\*?\s*eats|doordash|grubhub|postmates|instacart|swiggy|zomato|deliveroo/i, "Food delivery"],
@@ -13,7 +15,7 @@ const SUBCATEGORIES = [
   [/\b(gas|fuel|petrol|shell|exxon|chevron|mobil)\b/i, "Gas"],
   [/parking|toll/i, "Parking and tolls"],
 ];
-export { isSpending, signed, section } from "./ledger.mjs";
+export { isSpending, signed, section, isMinor } from "./ledger.mjs";
 
 const addMonths = (month, n) => { const [y, m] = month.split("-").map(Number); const t = y * 12 + (m - 1) + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`; };
 
@@ -35,15 +37,20 @@ export function analyze(model, { months, account = "", category = "", subcategor
   const favourites = String(Object.entries(model.settings ?? {}).find(([k]) => /^favou?rite (stores|merchants)/i.test(k))?.[1] ?? "").split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
   const housing = housingTest(model);
   const inPeriod = (model.transactions ?? []).filter((r) => r.date && (!months || months.includes(r.date.slice(0, 7))));
-  const named = inPeriod.map((r) => { const name = (r.named ? r.merchant : storeName(r.merchant, favourites)) || r.merchant || "No description"; return { ...r, name, sub: r.subcategory || SUBCATEGORIES.find(([p]) => p.test(r.merchant) || p.test(name))?.[1] || "" }; });
+  const named = inPeriod.map((r) => { const name = (r.named ? r.merchant : storeName(r.merchant, favourites)) || r.merchant || "No description"; return { ...r, name, where: section(r), sub: displayLabel(r.subcategory || SUBCATEGORIES.find(([p]) => p.test(r.merchant) || p.test(name))?.[1] || "") }; });
   const term = merchant.trim().toLowerCase();
-  const rows = named.filter((r) => (!account || r.account === account) && (!category || r.category === category) && (!subcategory || r.sub === subcategory) && (!term || r.name.toLowerCase() === term)
-    && (!type || (type === "review" ? r.status === "review" : type === "moved" ? !isSpending(r) && r.status !== "review" : isSpending(r) && (type === "refund" ? signed(r) < 0 : type === "fee" ? r.kind === "fee" : signed(r) > 0))) && !(noHousing && housing(r.category)))
+  // Which rows a type filter keeps. With no type, every row; "spending" is
+  // purchases, fees and refunds; every other group is asked for by name.
+  const GROUPS = { income: "income", transfer: "transfers", repayment: "repayments", review: "review", ignored: "ignored" };
+  const ofType = (r) => (!type || type === "all" ? true : GROUPS[type] ? r.where === GROUPS[type] : type === "moved" ? !isSpending(r) && r.where !== "review" && r.where !== "ignored"
+    : isSpending(r) && (type === "refund" ? signed(r) < 0 : type === "fee" ? r.kind === "fee" : type === "purchase" ? signed(r) > 0 : true));
+  const rows = named.filter((r) => (!account || r.account === account) && (!category || r.category === category) && (!subcategory || r.sub === displayLabel(subcategory)) && (!term || r.name.toLowerCase() === term)
+    && ofType(r) && !(noHousing && housing(r.category)))
     .sort((a, b) => b.date.localeCompare(a.date));
   const spend = rows.filter(isSpending);
   // Everything in the period that is not spending, each row in one group.
-  const sections = { repayments: [], transfers: [], income: [], review: [] };
-  for (const r of named) { const where = section(r); if (where !== "spending") sections[where].push(r); }
+  const sections = { repayments: [], transfers: [], income: [], review: [], ignored: [] };
+  for (const r of named) if (r.where !== "spending") sections[r.where].push(r);
   for (const group of Object.values(sections)) group.sort((a, b) => b.date.localeCompare(a.date));
   const list = months ?? [...new Set(spend.map((r) => r.date.slice(0, 7)))].sort();
 
@@ -75,12 +82,14 @@ export function analyze(model, { months, account = "", category = "", subcategor
   const byTotal = (a, b) => b.total - a.total;
   // What the detail covers: transaction-level spending against the totals
   // recorded for the same months. Only meaningful with no filter applied.
-  const filtered = Boolean(account || category || subcategory || term || type);
+  const filtered = Boolean(account || category || subcategory || term || (type && type !== "spending"));
   const uniq = (list) => [...new Set(list.filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const choices = named.filter(isSpending);
   const recorded = filtered || !months ? null : months.reduce((sum, m) => { const s = monthSpending(model, m); return sum + (noHousing ? s.excludingHousing : s.total); }, 0);
   return {
-    rows, spend, sections, months: list, total, count: purchases.length, filtered, review: rows.filter((r) => r.status === "review").length,
+    rows, spend, sections, months: list, total, count: purchases.length, filtered, review: rows.filter((r) => r.where === "review").length,
+    // Purchases before refunds, so gross, refunds and net can be told apart.
+    gross: spend.filter((r) => signed(r) > 0).reduce((sum, r) => sum + signed(r), 0), refundCount: spend.filter((r) => signed(r) < 0).length,
     // What each filter can be set to, from the whole period, so choosing
     // one filter never empties the others.
     options: { accounts: uniq(named.map((r) => r.account)), categories: uniq(choices.map((r) => r.category)), subcategories: uniq(choices.map((r) => r.sub)), merchants: uniq(choices.map((r) => r.name)) },
@@ -154,10 +163,65 @@ export function recurring(model) {
       const kind = filed && monthsSeen.size >= 2 ? "confirmed" : monthly && monthsSeen.size >= 3 ? "possible" : null;
       if (!kind) continue;
       const last = g.map((r) => r.date).sort().pop();
-      found.push({ name: m.name, kind, typical: Math.abs(g[Math.floor(g.length / 2)].amount), months: monthsSeen.size, last, category: m.category, ended: Boolean(cutoff && last < cutoff) });
+      const ended = Boolean(cutoff && last < cutoff);
+      // A next date only for a charge billed once a month that is still
+      // running: the same day of the month after the last charge.
+      const next = monthly && !ended ? nextCharge(last) : null;
+      found.push({ name: m.name, kind, typical: Math.abs(g[Math.floor(g.length / 2)].amount), months: monthsSeen.size, last, next, monthly, category: m.category, ended });
     }
     for (const item of found) out.push({ ...item, several: found.length > 1 });
   }
   const rank = (r) => (r.ended ? 2 : r.kind === "confirmed" ? 0 : 1);
   return out.sort((a, b) => rank(a) - rank(b) || b.typical - a.typical);
+}
+
+// The same day one month on, kept inside the month (the 31st becomes the
+// last day of a shorter month).
+function nextCharge(last) {
+  const month = addMonths(last.slice(0, 7), 1), [y, m] = month.split("-").map(Number);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${month}-${String(Math.min(Number(last.slice(8, 10)), days)).padStart(2, "0")}`;
+}
+
+// A month still in progress against the same days of the month before.
+// Offered only when both months come wholly from dated transactions, so the
+// two figures cover the same accounts and the same stretch of days. A month
+// known as totals, or part-known, has no dates to cut at and is not compared.
+export function samePeriod(model, month, today, { noHousing = false } = {}) {
+  if (!today || month !== today.slice(0, 7)) return { available: false };
+  const previous = previousMonth(month);
+  const whole = (m) => { const b = model.spendingBasis?.get(m); return Boolean(b && b.basis === "ledger" && !b.kept && b.count > 0); };
+  if (!whole(month) || !whole(previous)) return { available: false, previous };
+  const housing = housingTest(model), day = today.slice(8, 10);
+  const sum = (m) => (model.transactions ?? []).filter((r) => r.date && r.date.startsWith(m) && r.date.slice(8, 10) <= day && isSpending(r) && !(noHousing && housing(r.category))).reduce((t, r) => t + signed(r), 0);
+  const current = sum(month), prior = sum(previous);
+  return { available: true, previous, through: `${previous}-${day}`, current, prior, delta: current - prior };
+}
+
+// What stands out in one month of spending, as plain facts for the Insights
+// view. Every figure is worked out from the rows; nothing is estimated.
+export function observations(model, month, today, { noHousing = false } = {}) {
+  const a = analyze(model, { months: [month], noHousing, type: "spending" });
+  const housing = housingTest(model);
+  const everyday = a.spend.filter((r) => !housing(r.category)).reduce((t, r) => t + signed(r), 0);
+  const ranked = a.merchants.filter((m) => m.total > 0 && !housing(m.category));
+  const zeroNet = a.merchants.filter((m) => m.total === 0 && m.refundCount > 0);
+  const cats = a.categories.filter((c) => c.total > 0 && !housing(c.category));
+  const fees = a.spend.filter((r) => r.kind === "fee");
+  const prior = analyze(model, { months: [previousMonth(month)], noHousing });
+  const whole = (m) => model.spendingBasis?.get(m)?.basis === "ledger";
+  const partial = Boolean(today) && month >= today.slice(0, 7);
+  // Category changes only between two complete months of transactions.
+  const movers = partial || !whole(month) || !whole(previousMonth(month)) ? [] : a.categories.map((c) => ({ category: c.category, now: c.total, before: prior.categories.find((p) => p.category === c.category)?.total ?? 0 })).map((c) => ({ ...c, delta: c.now - c.before })).filter((c) => c.delta !== 0).sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta)).slice(0, 3);
+  const subs = recurring(model).filter((r) => r.kind === "confirmed" && !r.ended);
+  return {
+    a, everyday, movers, zeroNet,
+    topCategory: cats[0] ? { category: cats[0].category, total: cats[0].total, share: everyday > 0 ? cats[0].total / everyday : null } : null,
+    topMerchant: ranked[0] ? { name: ranked[0].name, total: ranked[0].total, share: everyday > 0 ? ranked[0].total / everyday : null } : null,
+    topThree: ranked.length >= 3 && everyday > 0 ? ranked.slice(0, 3).reduce((t, m) => t + m.total, 0) / everyday : null,
+    merchants: ranked,
+    fees: { count: fees.length, total: fees.reduce((t, r) => t + signed(r), 0) },
+    refunds: { count: a.refundCount, total: a.refunds },
+    subscriptions: { count: subs.length, total: subs.reduce((t, r) => t + r.typical, 0) },
+  };
 }

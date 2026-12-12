@@ -1,5 +1,6 @@
 // Credit & Bills: the card guide, payments, each card and the credit report.
 
+import { accountNamer } from "../../accountnames.mjs";
 import { esc, panel, ring, empty } from "../html.mjs";
 import { addDays, daysBetween, formatDate } from "../../dates.mjs";
 import { toCents } from "../../money.mjs";
@@ -191,10 +192,10 @@ export function credit(ctx) {
       <p>${esc(p.why)}</p><p class="do">${esc(p.action)}</p></li>`;
   const payNext = panel("Payments", plan.length ? `<ol class="plan">${plan.slice(0, 3).map(step).join("")}</ol>
       ${plan.length > 3 ? `<details class="more-facts"><summary>${plan.length - 3} more</summary><ol class="plan">${plan.slice(3).map((p, i) => step(p, i + 3)).join("")}</ol></details>` : ""}
-      ${dl.length ? `<details class="more-facts"><summary>Calendar and every due date</summary>${calendar(dl, today)}<ul class="bills">${dl.map((d) => billRow(d, f)).join("")}</ul>
+      ${dl.length ? `<details class="more-facts"><summary>Calendar and every due date</summary>${calendar(dl, today)}<ul class="bills">${dl.map((d) => billRow(d, f, accountNamer(model))).join("")}</ul>
         <p class="hint">Pay by is the date in your sheet, or two days before the official due date. A payment shows as paid only when your sheet says so.</p></details>` : ""}
       <p class="hint">Required payments come first; optional early payments are marked. MoneySpace never makes a payment. You pay in the issuer's app.</p>`
-    : dl.length ? `${calendar(dl, today)}<ul class="bills">${dl.map((d) => billRow(d, f)).join("")}</ul>` : empty("Nothing to pay right now", "No open due dates or high balances are recorded."));
+    : dl.length ? `${calendar(dl, today)}<ul class="bills">${dl.map((d) => billRow(d, f, accountNamer(model))).join("")}</ul>` : empty("Nothing to pay right now", "No open due dates or high balances are recorded."));
 
   // B. One card, one place: balance and pay-by date in view, the rest on tap.
   const fact = (label, value, missing = false) => `<div><dt>${label}</dt><dd class="num ${missing ? "warn-text" : ""}">${value}</dd></div>`;
@@ -209,7 +210,7 @@ export function credit(ctx) {
     const tone = d ? STATE_TONE[d.state] : "";
     return `<article class="ccard">
       <div class="ccard-face ${CARD_TONES[i % CARD_TONES.length]}">
-        <div><span class="ccard-name">${esc(c.name)}</span><strong class="num ${c.balance === null ? "small" : ""}">${f.money(c.balance, "Balance not recorded")}</strong><span class="ccard-sub">${c.limit === null ? "Limit not recorded" : `of ${f.money(c.limit)} limit`} · ${esc(ageText(c.snapshot, today))}</span></div>
+        <div><span class="ccard-name">${esc(accountNamer(model)(c.name))}</span><strong class="num ${c.balance === null ? "small" : ""}">${f.money(c.balance, "Balance not recorded")}</strong><span class="ccard-sub">${c.limit === null ? "Limit not recorded" : `of ${f.money(c.limit)} limit`} · ${esc(ageText(c.snapshot, today))}</span></div>
         ${ring(c.utilization, f.masked)}
       </div>
       <div class="ccard-due ${tone}">

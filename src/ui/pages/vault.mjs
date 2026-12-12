@@ -4,9 +4,10 @@
 // is placed in the page unless the vault is open, and even then each value
 // is drawn as dots until its own Reveal is pressed.
 
-import { avatar, esc, panel } from "../html.mjs";
+import { avatar, esc, icon, panel } from "../html.mjs";
 import { FIELDS } from "../../vault.mjs";
 import { MIN_PASSPHRASE } from "../../vaultcrypto.mjs";
+import { accountKind, accountTitle } from "../../accountnames.mjs";
 
 const KIND = { bank: "Bank accounts", credit: "Credit cards", investment: "Investment accounts", loan: "Loans" };
 const DOTS = "••••••••";
@@ -14,7 +15,14 @@ const DOTS = "••••••••";
 export const accountKey = (a) => `a:${a.id || a.name}`;
 
 const secret = (id, label, { hint = "", auto = "off" } = {}) => `<label class="field block"><span>${label}</span><input id="${id}" type="password" data-hold="1" autocomplete="${auto}" autocapitalize="off" autocorrect="off" spellcheck="false">${hint ? `<span class="meta">${hint}</span>` : ""}</label>`;
-const alertBox = (ui) => `${ui.error ? `<div class="alert bad" role="alert"><strong>${esc(ui.error.title)}</strong><p>${esc(ui.error.text)}</p></div>` : ""}<p class="hint vault-note" id="vault-note" role="status">${esc(ui.notice ?? "")}</p>`;
+// A failed step says what happened. When Google's window was closed, the
+// step can be carried on from here without typing everything again.
+const alertBox = (ui) => `${ui.error ? `<div class="alert bad vault-alert" role="alert"><div><strong>${esc(ui.error.title)}</strong><p>${esc(ui.error.text)}</p></div>${ui.error.retry ? `<span class="vault-buttons"><button type="button" class="btn primary" data-action="vault-retry">Continue with Google</button><button type="button" class="btn quiet" data-action="vault-cancel">Start over</button></span>` : ""}</div>` : ""}<p class="hint vault-note" id="vault-note" role="status">${esc(ui.notice ?? "")}</p>`;
+const accountLine = (v) => (v.account ? `<p class="vault-account"><span class="meta">Google account</span> <strong>${esc(v.account)}</strong></p>` : "");
+
+// A passphrase field with its own Show and Hide control.
+const peekField = (id, label, extra = "") => `<div class="field block pass-field"><label for="${id}">${label}</label>
+  <div class="pass-wrap"><input id="${id}" type="password" data-hold="1" data-input="vault-setup" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="btn quiet" data-action="vault-peek" data-for="${id}" aria-pressed="false" aria-label="Show ${label.toLowerCase()}">Show</button></div>${extra}</div>`;
 
 const RISK = `<ul class="plain">
   <li>Everything is encrypted on this device with your passphrase before it is stored. The file in your Drive holds only scrambled text.</li>
@@ -22,39 +30,49 @@ const RISK = `<ul class="plain">
   <li>Do not store card security codes, PINs, one-time codes, passwords or recovery codes here. There is no field for them.</li>
 </ul>`;
 
-const restoreBlock = (open) => `<details class="vault-more" data-keep="vault-restore"${open ? " open" : ""}><summary>Restore from an encrypted backup file</summary>
-  <form data-submit="vault-restore" class="vault-form">
+const restoreForm = `<form data-submit="vault-restore" class="vault-form">
     <label class="field block"><span>Backup file</span><input id="vault-file" type="file" accept=".json,application/json"></label>
     ${secret("vault-restore-pass", "Passphrase the backup was made with")}
     <p class="hint">The backup replaces what is stored now. It is only written once it opens with this passphrase.</p>
     <div class="actions"><button type="submit" class="btn">Restore backup</button></div>
-  </form></details>`;
+  </form>`;
+const restoreBlock = (open) => `<details class="vault-more" data-keep="vault-restore"${open ? " open" : ""}><summary>Restore from an encrypted backup file</summary>${restoreForm}</details>`;
+
+// Three ways in, one shown at a time.
+const FLOWS = [["create", "Create a new vault", "Set up your private encrypted storage"], ["find", "Already have a vault?", "Find your vault from another device"], ["restore", "Restore a backup", "Recover from an encrypted backup file"]];
 
 function setup(v) {
-  return `<section class="panel vault"><header class="panel-head"><h2>Set up your encrypted vault</h2><span class="meta">${v.sample ? "Demonstration · nothing is saved" : "Not set up yet"}</span></header>
-    <p class="vault-lede"><strong>Your full account and card details, readable only with your passphrase.</strong> ${v.sample ? "This is sample mode: the vault lives in this tab only and disappears when it closes. Use invented details." : "MoneySpace creates one encrypted file, vault.enc.json, in a MoneySpace folder in your Google Drive. Your finance data is not touched."}</p>
-    ${alertBox(v.ui)}
-    <form data-submit="vault-create" class="vault-form">
-      ${secret("vault-new", "Choose a passphrase", { hint: `At least ${MIN_PASSPHRASE} characters. Four or five unrelated words are strong and easy to type.`, auto: "off" })}
-      ${secret("vault-new2", "Type it again", { auto: "off" })}
-      <label class="check"><input id="vault-ack" type="checkbox"><span>I understand that a forgotten passphrase cannot be recovered and the vault would be lost.</span></label>
-      <div class="actions"><button type="submit" class="btn primary"${v.busy ? " disabled" : ""}>${v.busy ? "Working" : "Create encrypted vault"}</button></div>
-      ${v.sample ? "" : '<p class="hint">Google will ask for permission to see and edit only the files MoneySpace itself creates in your Drive. It cannot see the rest of your Drive.</p>'}
-    </form>
-    ${v.sample ? "" : `<details class="vault-more" data-keep="vault-find"><summary>Already set up on another device</summary>
-      <p class="hint">MoneySpace looks for the vault file it created in this Google account's Drive.</p>
-      <div class="actions"><button type="button" class="btn" data-action="vault-find">Find my vault</button></div></details>`}
-    ${restoreBlock(false)}
-  </section>${panel("Before you start", RISK)}`;
+  const flows = FLOWS.filter(([key]) => !(v.sample && key === "find"));
+  const flow = flows.some(([key]) => key === v.ui.flow) ? v.ui.flow : "create";
+  const busy = v.busy || v.ui.working;
+  const options = `<div class="vault-options" role="group" aria-label="Vault options">${flows.map(([key, title, text]) => `<button type="button" class="vault-option" data-action="vault-flow" data-value="${key}" aria-pressed="${key === flow}"><strong>${title}</strong><span class="meta">${text}</span></button>`).join("")}</div>`;
+  const create = `<form data-submit="vault-create" class="vault-form" novalidate>
+      ${peekField("vault-new", "Choose a passphrase", `<div class="pass-meter"><progress id="vault-meter" max="${MIN_PASSPHRASE}" value="0" aria-hidden="true"></progress><span id="vault-count" class="num meta">0/${MIN_PASSPHRASE}</span></div>
+        <p id="vault-len" class="pass-msg" role="status">${MIN_PASSPHRASE} more characters needed.</p>
+        <p class="hint">Four or five unrelated words work well. Reaching the minimum length does not by itself make a passphrase strong.</p>`)}
+      ${peekField("vault-new2", "Confirm passphrase", '<p id="vault-match" class="pass-msg" role="status"></p>')}
+      <label class="check"><input id="vault-ack" type="checkbox" data-input="vault-setup"><span>I understand that my passphrase cannot be recovered if forgotten, and the vault would be lost.</span></label>
+      <div class="actions"><button id="vault-create-btn" type="submit" class="btn primary" disabled>${busy ? "Working" : "Create encrypted vault"}</button></div>
+      <p class="hint">Never store card security codes, PINs or passwords here.${v.sample ? "" : " Google will ask for permission to see and edit only the files MoneySpace itself creates in your Drive."}</p>
+    </form>`;
+  const find = `<p class="hint">MoneySpace looks for the vault file it created in this Google account's Drive. Choose the Google account you used when you set the vault up.</p>
+      <div class="actions"><button type="button" class="btn primary" data-action="vault-find"${busy ? " disabled" : ""}>${busy ? "Looking" : "Find my vault"}</button></div>`;
+  return `<section class="panel vault vault-setup"><header class="vault-title"><span class="vault-badge">${icon("vault")}</span><div><h2>Secure Vault</h2><p class="meta">${v.sample ? "Demonstration. Nothing is saved; use invented details." : "Private. Encrypted. Only you can open it."}</p></div></header>
+    ${options}
+    ${alertBox(v.ui)}${accountLine(v)}
+    <div class="vault-flow" data-flow="${flow}">${flow === "create" ? create : flow === "find" ? find : restoreForm}</div>
+    <ul class="vault-points"><li>Encrypted on your device</li><li>${v.sample ? "Kept in this tab only" : "Stored privately in your Google Drive"}</li></ul>
+    <details class="vault-more" data-keep="vault-how"><summary>How the vault is protected</summary>${RISK}${v.sample ? "" : '<p class="hint">MoneySpace creates one encrypted file, vault.enc.json, in a MoneySpace folder in your Google Drive. Your finance data is not touched.</p>'}</details>
+  </section>`;
 }
 
 function locked(v) {
   return `<section class="panel vault"><header class="panel-head"><h2>Vault locked</h2><span class="meta">Encrypted</span></header>
     <p class="vault-lede"><strong>Your details are encrypted.</strong> Enter your passphrase to read them on this device. It is not sent anywhere and not saved.</p>
-    ${alertBox(v.ui)}
+    ${alertBox(v.ui)}${accountLine(v)}
     <form data-submit="vault-unlock" class="vault-form">
       ${secret("vault-pass", "Passphrase", { auto: "off" })}
-      <div class="actions"><button type="submit" class="btn primary"${v.busy ? " disabled" : ""}>${v.busy ? "Unlocking" : "Unlock"}</button></div>
+      <div class="actions"><button type="submit" class="btn primary"${v.busy || v.ui.working ? " disabled" : ""}>${v.busy || v.ui.working ? "Unlocking" : "Unlock"}</button></div>
     </form>
     <div class="actions"><button type="button" class="btn quiet" data-action="vault-backup">Download encrypted backup</button>${v.sample ? "" : '<button type="button" class="btn quiet" data-action="vault-forget">Use a different vault</button>'}</div>
     ${restoreBlock(false)}
@@ -97,7 +115,7 @@ function itemBlock(item, title, sub, last4, ui, custom) {
 
 // The details were saved under an account name. If the account now carries
 // another name, both are shown: the numbers may belong to the earlier one.
-const savedFor = (item, a) => (item?.label && item.label !== a.name ? `${a.typeLabel} · saved when this account was named ${item.label}` : a.typeLabel);
+const savedFor = (item, a) => (item?.label && item.label !== a.name ? `${accountKind(a)} · saved when this account was named ${item.label}` : accountKind(a));
 
 function unlocked(v, model) {
   const ui = v.ui;
@@ -107,13 +125,13 @@ function unlocked(v, model) {
   for (const a of list) { const key = a.institution || a.name; groups.set(key, [...(groups.get(key) ?? []), a]); }
   const blank = (id, account) => ({ id, account, label: "", fields: {} });
   const body = [...groups].sort((a, b) => a[0].localeCompare(b[0])).map(([name, rows]) => `<section class="vault-group"><h3>${avatar(name)}<span>${esc(name)}</span><span class="meta">${esc(rows.map((a) => KIND[a.type] ?? a.typeLabel).filter((x, i, all) => all.indexOf(x) === i).join(", "))}</span></h3>
-    <ul class="vault-list">${rows.map((a) => itemBlock(byId.get(accountKey(a)) ?? blank(accountKey(a), a.id || a.name), a.name, savedFor(byId.get(accountKey(a)), a), a.number, ui, false)).join("")}</ul></section>`).join("");
+    <ul class="vault-list">${rows.map((a) => itemBlock(byId.get(accountKey(a)) ?? blank(accountKey(a), a.id || a.name), accountTitle(a), savedFor(byId.get(accountKey(a)), a), a.number, ui, false)).join("")}</ul></section>`).join("");
   const known = new Set(list.map(accountKey));
   const extra = v.items.filter((i) => !known.has(i.id));
   const adding = ui.editing === "new";
   const stored = v.items.filter((i) => Object.keys(i.fields).length).length;
   return `<section class="panel vault"><header class="panel-head"><h2>Vault</h2><span class="meta">Unlocked · ${stored} item${stored === 1 ? "" : "s"} stored${v.sample ? " · demonstration" : ""}</span></header>
-    ${alertBox(ui)}
+    ${alertBox(ui)}${accountLine(v)}
     <div class="tx-tools vault-tools"><label class="field search"><span class="sr">Search the vault</span><input id="merchant-search" type="search" placeholder="Search accounts and cards" data-input="search" autocomplete="off"></label>
       <button type="button" class="btn" data-action="vault-lock">Lock now</button></div>
     ${body}

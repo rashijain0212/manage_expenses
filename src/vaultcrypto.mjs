@@ -55,6 +55,9 @@ export const randomBytes = (n) => globalThis.crypto.getRandomValues(new Uint8Arr
 const normal = (passphrase) => String(passphrase ?? "").normalize("NFKC");
 
 // A floor, not a meter: length plus a refusal of the most obvious choices.
+// Length as the rule counts it: characters after normalising, not bytes.
+export const passphraseLength = (passphrase) => [...normal(passphrase)].length;
+
 export function passphraseProblem(passphrase) {
   const p = normal(passphrase);
   if ([...p].length < MIN_PASSPHRASE) return MESSAGES.weak;

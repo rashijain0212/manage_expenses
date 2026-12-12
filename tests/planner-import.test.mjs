@@ -447,17 +447,19 @@ test("one transaction list, a housing switch that reaches every figure, and hone
 
   // US: one Transactions list, no card-specific section, totals-only accounts named.
   const us = views.spending(ctx(m));
-  assert.match(us, /<h3>Transactions<\/h3>/);
+  const usList = (tx = {}) => views.spending(ctx(m, { spendTab: "transactions", tx }));
+  assert.equal((usList().match(/id="tx-list"/g) ?? []).length, 1);
   assert.doesNotMatch(us, /Zolve card transactions/);
   assert.match(us, /Corner Grocer/);
   assert.doesNotMatch(us, /Bus Pass/, "another month's row is not listed by default");
-  assert.match(views.spending(ctx(m, { tx: { period: "all" } })), /Bus Pass/);
+  assert.doesNotMatch(usList(), /Bus Pass/);
+  assert.match(usList({ period: "all" }), /Bus Pass/);
   assert.doesNotMatch(us, /Only monthly totals are recorded/, "no warning is built from Source wording");
   assert.equal(m.transactions[0].account, "Zolve", "rows without an account column take the tab's name");
 
   // Exclude housing changes the total, the shares and the comparison together.
   const without = views.spending(ctx(m, { noHousing: true, month: "2026-11" }));
-  assert.match(without, /Spending without housing/);
+  assert.match(without, /Net spending without housing/);
   assert.match(without, /\$360\.00/);
   assert.doesNotMatch(without.replace(/Exclude housing/g, "").replace(/without housing/g, ""), /Housing/, "housing is gone from the breakdown too");
 
@@ -481,8 +483,10 @@ test("one transaction list, a housing switch that reaches every figure, and hone
   const inSpend = views.spending(ctx(india));
   assert.match(inSpend, /India note about one bank/);
   assert.doesNotMatch(inSpend, /US note about cards/);
-  assert.match(inSpend, /Bank activity/);
-  assert.match(inSpend, /Two months of statements/);
+  assert.doesNotMatch(inSpend, /Bank activity/, "bank movement is on Home, not on the Spending page");
+  const inHome = views.home(ctx(india));
+  assert.match(inHome, /Bank activity/);
+  assert.match(inHome, /Two months of statements/);
   assert.doesNotMatch(inSpend, /Zolve/);
   assert.equal(freshness(india, TODAY).snapshot, "2026-12-01", "India's date comes from India's own accounts");
   assert.equal(freshness(m, TODAY).snapshot, "2026-12-10");

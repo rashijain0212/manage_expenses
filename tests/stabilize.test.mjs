@@ -184,13 +184,19 @@ test("repayments, transfers, income and reversals are never spending, and each r
   assert.equal(monthSpending(m, "2026-12").total, 157500);
   const a = analyze(m, { months: ["2026-12"] });
   assert.equal(a.total, 157500);
-  assert.deepEqual(Object.fromEntries(Object.entries(a.sections).map(([k, rows]) => [k, rows.map((r) => r.id).sort()])), { repayments: ["A5", "A6", "A7"], transfers: ["A8", "A9"], income: ["A10"], review: ["A11"] });
+  assert.deepEqual(Object.fromEntries(Object.entries(a.sections).map(([k, rows]) => [k, rows.map((r) => r.id).sort()])), { repayments: ["A5", "A6", "A7"], transfers: ["A8", "A9"], income: ["A10"], review: [], ignored: ["A11"] });
   assert.deepEqual(m.transactions.map((r) => r.kind), ["purchase", "purchase", "refund", "fee", "repayment", "repayment", "reversal", "transfer", "investment", "income", "other"]);
   assert.equal(new Set(m.transactions.map(section)).size, 5);
-  // The page says the same, in separate collapsible sections.
+  // The page says the same: the overview holds spending only, and every
+  // other kind of record is one type filter away.
   const html = views.spending(ctx(m));
   assert.match(html, /<strong class="figure num">\$1,575\.00<\/strong>/);
-  for (const title of ["Spending and refunds", "Card repayments", "Money transfers", "Income", "Needs review"]) assert.match(html, new RegExp(`<h2>${title}</h2>`));
+  assert.doesNotMatch(html, /Red Card payment|Sent to family|payroll|Card adjustment/i);
+  const typed = (type) => views.spending(ctx(m, { spendTab: "transactions", tx: { type } }));
+  assert.match(typed("repayment"), /Red Card payment/); assert.match(typed("transfer"), /Sent to family/); assert.match(typed("income"), /Employer payroll/);
+  assert.match(typed("ignored"), /Card adjustment/);
+  assert.doesNotMatch(typed("review"), /Card adjustment/, "an unidentified record under $1 is not waiting for review");
+  assert.doesNotMatch(html, /needs? review/, "and raises no review flag");
   const list = views.transactionList(ctx(m));
   assert.doesNotMatch(list, /Red Card payment|Payment received|Sent to family|payroll|adjustment/i);
   assert.match(list, /Late fee/);
@@ -268,13 +274,13 @@ test("search looks through every transaction, then pages the result", () => {
   many[1199]["Date"] = "2026-12-01";
   const m = ledgerModel(many, { spending: [["Month", "Category", "Net USD", "Source"]] });
   const first = views.transactionList(ctx(m));
-  assert.equal((first.match(/<tr>/g) ?? []).length - 1, 100, "one page at a time");
+  assert.equal((first.match(/class="tx-row"/g) ?? []).length, 100, "one page at a time");
   assert.match(first, /1200 transactions in December 2026, showing the latest 100/);
   assert.doesNotMatch(first, /Needle Bakery/);
   const hit = views.transactionList(ctx(m, { tx: { q: "needle" } }));
   assert.match(hit, /Needle Bakery/);
   assert.match(hit, /1 match in December 2026/);
-  assert.equal((views.transactionList(ctx(m, { tx: { shown: 300 } })).match(/<tr>/g) ?? []).length - 1, 300);
+  assert.equal((views.transactionList(ctx(m, { tx: { shown: 300 } })).match(/class="tx-row"/g) ?? []).length, 300);
   assert.match(views.transactionList(ctx(m, { tx: { q: "no such store" } })), /Every transaction in this range was searched/);
   // The export holds every found row, not the page on screen.
   assert.equal(views.transactionExport(ctx(m)).rows.length, 1200);
