@@ -14,11 +14,12 @@ npx firebase-tools projects:list
 npx firebase-tools deploy --only firestore:rules,firestore:indexes --project YOUR_NEW_MONEYSPACE_PROJECT_ID
 ```
 
-5. After the Firebase sign-in UI has been implemented and tested, sign in with the intended Google account and obtain its Firebase UID from Authentication > Users. Using the console, create the document `owners/<UID>` with a boolean field `enabled: true`. The rules check document existence, not the field: to revoke access, delete that owner document. Do not allowlist any other account unless explicitly intended.
+5. After the Firebase sign-in UI has been implemented and tested, sign in with the intended Google account and obtain its Firebase UID from Authentication > Users. Using the console, create the document `owners/<UID>` with a boolean field `enabled: true`. The rules require `enabled` to be true: setting it to false revokes access.
+6. For the relay, enable the Email/Password provider, create one automation account, and create `automation/<its UID>` with `enabled: true` and `owner: <the owner's UID>`. Then turn off new sign-ups under Authentication > Settings > User actions. The automation account can reach finance data only; see `docs/FIREBASE-RELAY.md`.
 
 ## App integration still required
 - Implement Firebase Google sign-in and memory-only auth/Firestore caching to preserve the existing privacy model. Update the content security policy for only the necessary Firebase endpoints; keep the service worker from caching private responses.
-- Replace the Sheets reader with a Firestore data adapter preserving existing decoding and calculation semantics. Proposed paths: `users/<uid>/accounts/<id>`, `spending/<id>`, `deadlines/<id>`, `transfers/<id>`, `settings/<id>`, and `vault/<id>` (all beneath the user document).
+- Replace the Sheets reader with a Firestore data adapter preserving existing decoding and calculation semantics. Paths are listed in `docs/FIREBASE-RELAY.md`: finance collections, `months/<YYYY-MM>` for transactions, and `vault/<id>` (all beneath the user document).
 - Design the vault with client-side authenticated encryption and a separate passphrase/key recovery plan. Store ciphertext only; never store the passphrase or plaintext in Firestore, logs, browser persistent storage or Git. Validate document size against the 1 MiB Firestore limit; large file storage is not implemented. Do not use Cloud Storage or Cloud Functions because this project must remain Spark.
 - Existing daily finance refresh writes to Sheets. A direct Firestore writer must be implemented and authorized separately; browser sign-in does not grant an automation permission. Never commit service-account keys or grant broad unauthenticated write access.
 - Migrate existing rows privately, check counts and balances, verify sign-out and account isolation, and test restore before switching the live app and disabling Sheets refresh. Retain the old sheet as a private backup until migration is proven.
