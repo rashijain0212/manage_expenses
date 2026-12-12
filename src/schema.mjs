@@ -451,7 +451,12 @@ export function decode(byKey) {
       let rate = text(rawRate) === "" ? null : Number(String(rawRate).replace(/[^0-9.]/g, ""));
       // A fixed amount of money ("$7 statement credit") is not a rate: it is
       // never read as a percentage and never ranked against one.
-      const fixed = /\$|\busd\b|dollar|fixed|flat/i.test(unit) || /^\s*\$/.test(String(rawRate));
+      // "points / USD" is a rate per dollar spent, "%" is a percentage and
+      // "x" a multiple: none of those is a fixed amount, whatever else the
+      // unit says. A stated reward currency of points or cash back rules it out too.
+      const perDollar = /(\/|\bper\b|\bfor every\b)\s*(usd|\$|dollar)/i.test(unit);
+      const kind = norm(row.find(/^reward (currency|kind|type)$/));
+      const fixed = !perDollar && !/%|point|mile|^\s*[x×]\s*$/i.test(unit) && !/point|mile|cash ?back/.test(kind) && (/\$|\busd\b|dollar|fixed|flat/i.test(unit) || /^\s*\$/.test(String(rawRate)));
       if (rate !== null && !Number.isFinite(rate)) { rate = null; warnings.push(`${src.name} row ${row.line}: rate is not a number, shown as not recorded.`); }
       if (rate !== null && /^\s*[-−(]/.test(String(rawRate))) { rate = null; warnings.push(`${src.name} row ${row.line}: a reward rate cannot be negative, so this rule is not used.`); }
       // A cell formatted as a percentage arrives as a fraction (0.05 for 5%).

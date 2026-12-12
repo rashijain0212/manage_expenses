@@ -373,8 +373,14 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     }
     // The cashback match is a separate offer with its own conditions. It
     // counts towards the ranking only when every one of them is met.
-    const matchRule = active.find((r) => isMultiplier(r) && mine(r)) ?? null;
-    const matchOpen = matchRule ? [!matchConfirmed(matchRule) ? "the match is not confirmed" : "", needsActivation(matchRule) ? "the match needs activation" : "", (matchRule.cap || matchRule.capGroup) && !capKnown(matchRule) ? "how much of the match cap is used is not recorded" : "", matchRule.eligibility === "unknown" ? "eligibility for the match is not confirmed" : "", matchRule.membership && matchRule.membershipHeld !== true ? `the match needs ${matchRule.membership}` : ""].filter(Boolean) : [];
+    // A multiplier is its own offer with its own limits. It is used for a
+    // rate only when it fits how the purchase is paid, covers this kind of
+    // purchase when it names any, and is the same kind of reward. Otherwise
+    // it is left out rather than worked out wrongly.
+    const multipliers = active.filter((r) => isMultiplier(r) && mine(r));
+    const multKinds = new Map(multipliers.map((m) => [m, m.merchants?.length || m.types?.length || m.appliesTo === "merchants" || m.appliesTo === "types" ? match(m, names, category, service, exact) : "all"]));
+    const matchFor = (rule, how) => multipliers.find((m) => fits(m, how) && multKinds.get(m) && (m.currency ? !["points", "credit", "restricted"].includes(m.currency) : true)) ?? null;
+    const openOf = (matchRule) => (matchRule ? [!matchConfirmed(matchRule) ? "the match is not confirmed" : "", needsActivation(matchRule) ? "the match needs activation" : "", (matchRule.cap || matchRule.capGroup) && !capKnown(matchRule) ? "how much of the match cap is used is not recorded" : "", matchRule.eligibility === "unknown" ? "eligibility for the match is not confirmed" : "", matchRule.membership && matchRule.membershipHeld !== true ? `the match needs ${matchRule.membership}` : ""].filter(Boolean) : []);
     // A welcome offer this card still has open, when the sheet confirms it:
     // the purchase counts towards it. Said beside the rate, never added to it.
     const listed = household ? null : (model.accounts ?? []).find((a) => sameAccount(card, a));
@@ -384,6 +390,8 @@ export function recommend(model, today, query, amount = null, { masked = false, 
     const creditKinds = new Map(fixedRules.filter(mine).map((r) => [r, everyday(r) ? "everyday" : match(r, names, category, service, exact)]));
     const build = (rule, how = pay) => {
       const points = soft(rule);
+      const matchRule = points ? null : matchFor(rule, how);
+      const matchOpen = openOf(matchRule);
       const conditions = ruleConditions(rule, { masked, method: how });
       // A store matched only through its usual category may not code that way.
       const viaCategory = kinds.get(rule)?.kind === "category";
@@ -432,7 +440,18 @@ export function recommend(model, today, query, amount = null, { masked = false, 
         }
       }
       const crossed = Math.abs(blended - rule.rate) > 0.001;
-      if (extra) { blended += extra; if (cents !== null) cents += (amount * extra) / 100; }
+      // Each added rate is held to its own cap: only the part of the
+      // purchase that fits earns it.
+      if (extra && amount !== null && amount > 0) {
+        for (const r of extras) {
+          const own = capLeft(r);
+          const room = own === null ? amount : capUnit(r) === "reward" ? (own * 100) / r.rate : own;
+          const part = Math.min(amount, room);
+          cents += (part * r.rate) / 100;
+          if (part < amount) conditions.push(`Only ${money(Math.round(part))} of this purchase earns the +${trim(r.rate)}% from “${r.category}” before its cap is reached`);
+        }
+        blended = (cents / amount) * 100;
+      } else if (extra) blended += extra;
       const unitName = rule.currencyText && !/^restricted$/i.test(rule.currencyText) ? rule.currencyText : String(rule.unit ?? "").replace(/[%x×]/gi, "").trim() || "restricted credit";
       const reward = amount === null ? null : isRestricted(rule) ? (/x|×/i.test(rule.unit ?? "") ? null : `${money(Math.round(cents))} in ${unitName}`) : points ? `${Math.round((amount / 100) * rule.rate).toLocaleString("en-US")} points` : money(Math.round(cents));
       const matchedRate = factor ? blended * factor : null;
@@ -444,7 +463,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       const reason = isNamed ? `This card has a rate for ${query.trim()} itself` : viaCategory ? (kinds.get(rule).service ? `${query.trim()} taken as ${kinds.get(rule).label.toLowerCase()}, which “${rule.category}” covers` : `${query.trim()} usually counts as ${kinds.get(rule).label.toLowerCase()}`) : walletOnly(rule) ? "A pay-method rate that works at any store taking it" : "This card's everyday rate";
       // The rate shown is the one this purchase really earns: the blended
       // rate when it runs past a cap, the rule's own rate otherwise.
-      const rateText = crossed ? `${trim(blended)}% on this purchase` : extra ? `${trim(blended)}%` : formatRate(rule);
+      const rateText = crossed ? `${trim(blended)}% on this purchase` : extra ? `${trim(blended)}%${Math.abs(blended - rule.rate - extra) > 0.001 ? " on this purchase" : ""}` : formatRate(rule);
       return { card, rule, specific: isNamed || viaCategory, named: isNamed, viaCategory, conditional, points, rate: rule.rate, blended, crossed, effective: later?.sure && matchedRate !== null ? matchedRate : blended,
         // What the card could come to in the end if every condition holds,
         // match included, and whether all of that is confirmed.

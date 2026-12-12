@@ -128,6 +128,9 @@ Validation:
 - A negative or above-100 card fee, or a negative discount, is not used.
 - A merchant listed twice: the first row is used.
 - A store and its website listed as two rows (`Bulk Barn` and `Bulk Barn.com`) are two merchants: a rule naming one does not apply to the other, and the plain name is treated as the physical store.
+- Units as read: `Cashback %` is a percentage; `<name> points / USD` (or `per USD`) is points per dollar; `Restricted <name> Cash %` is a restricted currency earned as a percentage; `x` with `Stacking = Multiplies` is a multiple; `Statement credit USD` or `$` is a fixed amount. A `/ USD` unit, a `%`, or a `Reward currency` of points or cash back is never a fixed amount.
+- A multiplier applies only where it fits: the payment method it names, the purchase types or merchants it lists (none listed means all), cash back only, and not once its cap is used up.
+- An added rate with its own `Cap remaining` earns only on the part of the purchase that fits.
 - A fixed amount of money is not a rate. Give it `Unit` = `$` and `Reward currency` = `Statement credit`: `7` then means $7, is listed beside the card and is never ranked against a percentage.
 
 Examples:

@@ -660,3 +660,97 @@ test("the main answer is short: card, owner, how to pay, what it earns, backup, 
   for (const hidden of [/Best verified/, /Most back now/, /Without those conditions/]) { assert.doesNotMatch(main, hidden); assert.match(page, hidden); }
   assert.match(page, /Confirmed terms<\/span> <span class="meta">account standing not known|Partner’s Amber Card/);
 });
+
+// ---- Unit formats as the real sheet writes them (invented cards) -----------
+test("each unit format is read for what it is", () => {
+  const row = (unit, currency, rate = 5) => X("Red Card", `Rule ${unit}`, rate, { Unit: unit, "Reward currency": currency, "Applies to": "Everyday" });
+  const read = (unit, currency, rate) => { const m = world([row(unit, currency, rate)]); const b = m.benefits[0]; const o = recommend(m, TODAY, "Quiet Corner Books", 10000, {}).options[0] ?? null; return { fixed: b.fixed, rate: b.rate, o, warnings: m.warnings }; };
+  // Percentage cash back.
+  let got = read("Cashback %", "Cashback");
+  assert.deepEqual([got.fixed, got.o.points, got.o.restricted, got.o.rateText, got.o.reward], [false, false, false, "5%", "$5.00"]);
+  // Points per dollar, with a brand in the unit: points, not a fixed amount.
+  for (const unit of ["Harbor points / USD", "Club points / USD", "points per USD", "miles / $"]) for (const currency of ["Points", "Harbor points", ""]) {
+    got = read(unit, currency, 3);
+    assert.deepEqual([got.fixed, got.rate, got.o?.points, got.o?.restricted, got.o?.rateText, got.o?.reward], [false, 3, true, false, "3× points", "300 points"], `${unit} / ${currency}`);
+  }
+  // Even 12 points per dollar is not "above 100%" and not $12.
+  assert.deepEqual([read("Harbor points / USD", "Points", 120).rate, read("Harbor points / USD", "Points", 120).fixed], [120, false]);
+  // A fixed amount.
+  for (const [unit, currency] of [["Statement credit USD", "Statement credit"], ["$", "Statement credit"], ["USD", ""], ["Statement credit USD", ""]]) {
+    got = read(unit, currency, 7);
+    assert.deepEqual([got.fixed, got.rate, got.o], [true, 7, null], `${unit} / ${currency}: listed, never ranked`);
+  }
+  // A restricted currency earned as a percentage.
+  got = read("Restricted Club Cash %", "Restricted Club Cash", 2);
+  assert.deepEqual([got.fixed, got.o.restricted, got.o.rateText, got.o.reward], [false, true, "2% Restricted Club Cash", "$2.00 in Restricted Club Cash"]);
+  got = read("Restricted Club Cash %", "", 2);
+  assert.deepEqual([got.fixed, got.o.restricted], [false, true]);
+  // A bare "x" on a multiplier is a multiple of what was earned.
+  const m = world([X_BLUE, hx({ Card: "Blue Card", "Benefit / category": "Match", Rate: 2, Unit: "x", Status: "Verified", Stacking: "Multiplies", "Reward timing": "Deferred" })]);
+  assert.equal(m.benefits[1].fixed, false);
+  const o = recommend(m, TODAY, "Quiet Corner Books", 10000, {}).best;
+  assert.deepEqual([o.blended, o.match.rate, o.match.reward], [2, 4, "$4.00"]);
+});
+
+test("points per dollar on one card and cash back on another are compared, not dropped", () => {
+  const m = world([X("Green Card", "Hotels", 7, { Unit: "Harbor points / USD", "Reward currency": "Points", "Applies to": "Purchase types", "Purchase types": "Hotels" }), X_BLUE], [P("Amber Card", "Everyday", 1, { Unit: "Club points / USD", "Reward currency": "Points", "Applies to": "Everyday" })]);
+  const r = pick(m, "Marriott");
+  assert.deepEqual(r.options.map((o) => [o.card, o.points, o.rate]), [["Blue Card", false, 2], ["Green Card", true, 7], ["Amber Card", true, 1]]);
+  assert.deepEqual([r.best.card, r.points.card], ["Blue Card", "Green Card"]);
+});
+
+test("an added bonus is held to its own cap", () => {
+  const add = (o) => X("Blue Card", "Bonus", 3, { "Applies to": "Everyday", Stacking: "Adds", Cap: "$100 of spending", ...o });
+  const blue = (rule, amount) => pick(world([X_EVERY, X_BLUE, rule]), "Quiet Corner Books", { scope: "mine", amount }).options.find((o) => o.card === "Blue Card");
+  // $40 of the bonus's spending cap is left. On $100: 100 at 2% = $2.00, plus 40 at 3% = $1.20.
+  let o = blue(add({ "Cap remaining": "40" }), 10000);
+  assert.deepEqual([o.reward, Math.round(o.blended * 100) / 100, o.rateText], ["$3.20", 3.2, "3.2% on this purchase"]);
+  assert.match(o.conditions.join(" "), /Only \$40\.00 of this purchase earns the \+3% from “Bonus” before its cap is reached/);
+  // Inside the cap the whole purchase earns both.
+  o = blue(add({ "Cap remaining": "40" }), 3000);
+  assert.deepEqual([o.reward, o.blended], ["$1.50", 5]);
+  // A cap with nothing recorded as left: added, but the total is conditional.
+  o = blue(add({}), 10000);
+  assert.deepEqual([o.blended, o.conditional], [5, true]);
+});
+
+test("a multiplier is used only where it applies", () => {
+  const base = X("Red Card", "Restaurants", 5, { "Applies to": "Purchase types", "Purchase types": "Restaurants", Activation: "Activated" });
+  const mult = (o) => hx({ Card: "Red Card", "Benefit / category": "Match", Rate: 2, Unit: "x", Status: "Verified", Stacking: "Multiplies", "Reward timing": "Deferred", ...o });
+  const red = (m, q, opts = {}) => pick(world([base, X_EVERY, m]), q, { scope: "mine", ...opts }).options.find((o) => o.card === "Red Card");
+  assert.equal(red(mult({}), "Chipotle").match.rate, 10);
+  // Limited to a kind of purchase: used there, absent elsewhere.
+  const dining = mult({ "Applies to": "Purchase types", "Purchase types": "Restaurants" });
+  assert.equal(red(dining, "Chipotle").match.rate, 10);
+  assert.equal(red(dining, "Shell").match, null);
+  // Limited to a phone wallet: not counted when paying with the card.
+  const wallet = mult({ "Payment method": "Apple Pay" });
+  assert.equal(red(wallet, "Chipotle", { method: "card" }).match, null);
+  assert.equal(red(wallet, "Chipotle", { method: "wallet:apple pay" }).match.rate, 10);
+  // A multiplier of another currency does not multiply cash back.
+  assert.equal(red(mult({ "Reward currency": "Points" }), "Chipotle").match, null);
+  // Used up or not eligible: gone.
+  assert.equal(red(mult({ Cap: "$50", "Cap remaining": "0" }), "Chipotle").match, null);
+  assert.equal(red(mult({ "Eligibility state": "Not eligible" }), "Chipotle").match, null);
+  // Never applied to points.
+  const pts = pick(world([X("Red Card", "All", 3, { Unit: "Harbor points / USD", "Applies to": "Everyday" }), mult({})]), "Chipotle", { scope: "mine" }).options[0];
+  assert.equal(pts.match, null);
+});
+
+test("a reward that is only paid later says so on the primary and the backup card", () => {
+  const cert = (card, rate, make) => make(card, "Gas stations", rate, { "Applies to": "Purchase types", "Purchase types": "Gas", "Reward timing": "Annual certificate" });
+  const m = world([cert("Red Card", 3, X), X_EVERY], [cert("Amber Card", 5, P)]);
+  const main = mainOf(views.cardGuideResult(ctx(m, { cardQuery: "Shell" })));
+  const [first, second] = main.split('<span class="label">Backup</span>');
+  assert.match(first, /Partner’s Amber Card[\s\S]*Paid later, not with the purchase/);
+  assert.match(second, /Your Red Card/);
+  // The backup is that card's confirmed everyday rate, which is paid now.
+  const r = pick(m, "Shell");
+  assert.deepEqual([r.backup.card, r.backup.rate, r.backup.deferred], ["Red Card", 1, false]);
+  assert.doesNotMatch(second, /Paid later/);
+  // When the backup itself is paid later, its card says so too.
+  const all = (card, rate, make) => make(card, "All purchases", rate, { "Applies to": "Everyday", "Reward timing": "Deferred" });
+  const both = mainOf(views.cardGuideResult(ctx(world([all("Red Card", 3, X)], [all("Amber Card", 5, P)]), { cardQuery: "Quiet Corner Books" }))).split('<span class="label">Backup</span>');
+  assert.match(both[0], /Partner’s Amber Card[\s\S]*Paid later, not with the purchase/);
+  assert.match(both[1], /Your Red Card[\s\S]*Paid later, not with the purchase/);
+});

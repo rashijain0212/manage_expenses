@@ -86,6 +86,7 @@ export function cardGuideResult(ctx) {
       <div class="pick-head"><strong>${esc(whose(o))}${esc(o.card)}</strong><span class="rate">${o.conditional ? "up to " : ""}${esc(o.rateText)}</span></div>
       <p class="pick-pay">${esc(payWith(o))}${o.reward ? ` · earns about <strong class="num">${esc(o.reward)}</strong>` : ""}</p>
       <p class="pick-state">${state(o)} ${tag(o)}</p>
+      ${o.deferred ? '<p class="pick-pay">Paid later, not with the purchase</p>' : ""}
       ${o.crossed ? `<p class="pick-cond">${esc(o.fullRate)} until the cap is reached, less after it</p>` : ""}
       ${o.conditions.length ? `<p class="pick-cond">${o.confirmed ? "" : '<span class="tag check">Unconfirmed</span> '}${esc(o.conditions.slice(0, 3).join(" · "))}${o.conditions.length > 3 ? ` · and ${o.conditions.length - 3} more below` : ""}</p>` : ""}
       ${later(o)}
