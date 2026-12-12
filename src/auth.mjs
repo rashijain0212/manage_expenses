@@ -10,8 +10,8 @@ export const CLIENT_ID = "828978842767-490tv5kfam9qgmodvlan8f27gmog6vdn.apps.goo
 export const SCOPE_SHEETS = "https://www.googleapis.com/auth/spreadsheets.readonly";
 export const SCOPE_DRIVE_LOOKUP = "https://www.googleapis.com/auth/drive.metadata.readonly";
 
-// Asked for only when the vault is saved. It reaches files this app created
-// and nothing else in the account, so it cannot touch the finance sheet.
+// Asked for only when the vault is opened or saved. It reaches the files
+// this app created in Drive and nothing else in the account.
 export const SCOPE_VAULT = "https://www.googleapis.com/auth/drive.file";
 
 const STATE_KEY = "moneyspace.oauth.state";
@@ -27,7 +27,7 @@ const MESSAGES = {
   access_denied: "Google sign-in was cancelled or this account is not allowed.",
   missing_scope: "MoneySpace needs permission to read Google Sheets. Sign in again and keep that box ticked.",
   state_mismatch: "The sign-in response could not be verified. Please try again.",
-  missing_vault_scope: "Saving the vault needs permission to edit the files MoneySpace creates. Try again and allow it.",
+  missing_vault_scope: "The vault needs permission to see and edit the files MoneySpace creates in Drive. Try again and allow it.",
   failed: "Google sign-in failed.",
 };
 
@@ -68,8 +68,8 @@ export function signInWithPopup({ lookup = false, prompt = "select_account" } = 
   });
 }
 
-// A short-lived token for saving the vault, kept in memory only. It carries
-// the one permission above and none of those granted at sign-in.
+// A short-lived token for the app's own Drive files, kept in memory only.
+// It carries the one permission above and none of those granted at sign-in.
 export function requestVaultWrite(now = Date.now()) {
   return new Promise((resolve, reject) => {
     const gis = globalThis.google?.accounts?.oauth2;

@@ -17,7 +17,7 @@ const secret = (id, label, { hint = "", auto = "off" } = {}) => `<label class="f
 const alertBox = (ui) => `${ui.error ? `<div class="alert bad" role="alert"><strong>${esc(ui.error.title)}</strong><p>${esc(ui.error.text)}</p></div>` : ""}<p class="hint vault-note" id="vault-note" role="status">${esc(ui.notice ?? "")}</p>`;
 
 const RISK = `<ul class="plain">
-  <li>Everything is encrypted on this device with your passphrase before it is stored. The spreadsheet holds only scrambled text.</li>
+  <li>Everything is encrypted on this device with your passphrase before it is stored. The file in your Drive holds only scrambled text.</li>
   <li>A forgotten passphrase cannot be recovered by anyone. Without it the vault cannot be read. Keep a written copy somewhere safe.</li>
   <li>Do not store card security codes, PINs, one-time codes, passwords or recovery codes here. There is no field for them.</li>
 </ul>`;
@@ -32,18 +32,18 @@ const restoreBlock = (open) => `<details class="vault-more" data-keep="vault-res
 
 function setup(v) {
   return `<section class="panel vault"><header class="panel-head"><h2>Set up your encrypted vault</h2><span class="meta">${v.sample ? "Demonstration · nothing is saved" : "Not set up yet"}</span></header>
-    <p class="vault-lede"><strong>Your full account and card details, readable only with your passphrase.</strong> ${v.sample ? "This is sample mode: the vault lives in this tab only and disappears when it closes. Use invented details." : "MoneySpace creates a separate private spreadsheet in your Google Drive for the encrypted vault. Your finance spreadsheet is not touched."}</p>
+    <p class="vault-lede"><strong>Your full account and card details, readable only with your passphrase.</strong> ${v.sample ? "This is sample mode: the vault lives in this tab only and disappears when it closes. Use invented details." : "MoneySpace creates one encrypted file, vault.enc.json, in a MoneySpace folder in your Google Drive. Your finance data is not touched."}</p>
     ${alertBox(v.ui)}
     <form data-submit="vault-create" class="vault-form">
       ${secret("vault-new", "Choose a passphrase", { hint: `At least ${MIN_PASSPHRASE} characters. Four or five unrelated words are strong and easy to type.`, auto: "new-password" })}
       ${secret("vault-new2", "Type it again", { auto: "new-password" })}
       <label class="check"><input id="vault-ack" type="checkbox"><span>I understand that a forgotten passphrase cannot be recovered and the vault would be lost.</span></label>
       <div class="actions"><button type="submit" class="btn primary"${v.busy ? " disabled" : ""}>${v.busy ? "Working" : "Create encrypted vault"}</button></div>
-      ${v.sample ? "" : '<p class="hint">Google will ask once for permission to create and edit files that MoneySpace itself creates. That permission cannot reach your finance spreadsheet.</p>'}
+      ${v.sample ? "" : '<p class="hint">Google will ask for permission to see and edit only the files MoneySpace itself creates in your Drive. It cannot see the rest of your Drive.</p>'}
     </form>
-    ${v.sample ? "" : `<details class="vault-more" data-keep="vault-link"><summary>Already set up on another device</summary>
-      <form data-submit="vault-link" class="vault-form"><label class="field block"><span>Link to your MoneySpace Vault spreadsheet</span><input id="vault-link" type="url" inputmode="url" autocomplete="off" placeholder="https://docs.google.com/spreadsheets/d/..."></label>
-      <div class="actions"><button type="submit" class="btn">Use this vault</button></div></form></details>`}
+    ${v.sample ? "" : `<details class="vault-more" data-keep="vault-find"><summary>Already set up on another device</summary>
+      <p class="hint">MoneySpace looks for the vault file it created in this Google account's Drive.</p>
+      <div class="actions"><button type="button" class="btn" data-action="vault-find">Find my vault</button></div></details>`}
     ${restoreBlock(false)}
   </section>${panel("Before you start", RISK)}`;
 }
@@ -113,15 +113,15 @@ function unlocked(v, model) {
     <div class="tx-tools vault-tools"><label class="field search"><span class="sr">Search the vault</span><input id="merchant-search" type="search" placeholder="Search accounts and cards" data-input="search" autocomplete="off"></label>
       <button type="button" class="btn" data-action="vault-lock">Lock now</button></div>
     ${body}
-    <section class="vault-group"><h3><span>Other items</span><span class="meta">Not tied to an account in your sheet</span></h3>
+    <section class="vault-group"><h3><span>Other items</span><span class="meta">Not tied to one of your accounts</span></h3>
       <ul class="vault-list">${extra.map((i) => itemBlock(i, i.label || "Unnamed item", "Added by you", "", ui, true)).join("")}${adding ? `<li class="vault-item">${editor({ id: "new" }, "New item", ui, true)}</li>` : ""}</ul>
       ${adding ? "" : '<div class="actions"><button type="button" class="btn" data-action="vault-add">Add an item</button></div>'}</section>
     <p class="hint" id="search-empty" hidden>Nothing in the vault matches that search.</p>
     <p class="hint">Values stay hidden until you press Reveal, and hide again after 30 seconds. The vault locks after 5 minutes without use, when you leave this page and when you sign out.</p>
   </section>
   <section class="panel"><header class="panel-head"><h2>Backup and passphrase</h2></header>
-    <div class="actions"><button type="button" class="btn" data-action="vault-backup">Download encrypted backup</button>${v.link ? `<a class="btn quiet" href="${esc(v.link)}" target="_blank" rel="noopener noreferrer">Open the encrypted spreadsheet</a>` : ""}</div>
-    <p class="hint">The backup file holds the same scrambled text as the spreadsheet. It is useless without your passphrase, and it is the only way back if the spreadsheet is deleted or damaged. ${v.link ? "On another device, paste the encrypted spreadsheet's link once under Already set up on another device." : ""}</p>
+    <div class="actions"><button type="button" class="btn" data-action="vault-backup">Download encrypted backup</button>${v.link ? `<a class="btn quiet" href="${esc(v.link)}" target="_blank" rel="noopener noreferrer">Show the encrypted file in Drive</a>` : ""}</div>
+    <p class="hint">The backup file holds the same scrambled text as the file in your Drive. It is useless without your passphrase, and it is the way back if that file is deleted or damaged. Keep a copy outside Google Drive.</p>
     ${restoreBlock(false)}
     <details class="vault-more" data-keep="vault-change"><summary>Change passphrase</summary>
       <form data-submit="vault-change" class="vault-form">
@@ -138,7 +138,8 @@ export function vault(ctx) {
   const v = ctx.vault;
   if (!v) return panel("Vault", '<p class="hint">The vault is not available.</p>');
   if (v.status === "open") return unlocked(v, ctx.model);
-  if (v.status === "locked") return locked(v);
+  // A vault known on this device is shown locked before it has been read.
+  if (v.status === "locked" || (v.status === "idle" && v.known && !v.loading)) return locked(v);
   if (v.status === "idle" && v.loading) return `<section class="panel vault"><header class="panel-head"><h2>Vault</h2></header>${alertBox(v.ui)}<p class="hint">Looking for your encrypted vault.</p></section>`;
   return setup(v);
 }

@@ -1,13 +1,11 @@
 // Connects the vault to the page: what each button does, when the vault
-// locks, and which spreadsheet it is stored in. Passphrases are read from
+// locks, and which Drive file it is stored in. Passphrases are read from
 // their fields at the moment of use, cleared from the page, and never kept.
 
 import { requestVaultWrite } from "./auth.mjs";
-import { setting } from "./schema.mjs";
-import { parseSheetId } from "./sheets.mjs";
 import { createVault } from "./vault.mjs";
 import { VaultError, passphraseProblem } from "./vaultcrypto.mjs";
-import { createVaultSheet, memoryStorage, readVaultRows, writeVaultRows } from "./vaultstore.mjs";
+import { createVaultFile, driveVaultStorage, findVault, memoryStorage } from "./vaultstore.mjs";
 
 export const KEY_VAULT = "moneyspace.vault";
 // Without use, the vault locks. Hidden values hide again sooner.
@@ -21,23 +19,32 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   const onPage = () => state.page === "vault";
   const redraw = () => { if (onPage()) render(); };
 
-  // The vault's spreadsheet: remembered on this device, else named in the
-  // finance sheet's Settings tab ("Vault sheet"). Never the finance sheet.
+  // The vault's Drive file, remembered on this device. On a new device it
+  // is found by name among the files this app created.
   function vaultId() {
-    const id = parseSheetId(store.get(KEY_VAULT)) || (state.model ? parseSheetId(String(setting(state.model, "Vault sheet", "Vault sheet ID", "Vault sheet link", "Vault link") ?? "")) : "") || "";
-    return id && id !== state.sheetId ? id : "";
+    const id = store.get(KEY_VAULT);
+    return /^[\w-]{10,}$/.test(id) && id !== state.sheetId ? id : "";
   }
 
-  const liveStorage = (id) => ({
-    read: () => readVaultRows(state.session?.token ?? "", id),
-    write: (rows) => {
-      if (!write || now() >= write.expiresAt) throw new VaultError("write", "Permission to save ran out. Press the button again and allow access when Google asks.");
-      return writeVaultRows(write.token, id, rows, { never: state.sheetId });
-    },
-  });
+  const driveToken = async () => {
+    if (!write || now() >= write.expiresAt) throw new VaultError("write", "Access to Google Drive ran out. Press the button again and allow access when Google asks.");
+    return write.token;
+  };
+  // Drive's answers in the vault's own words: these are files, not the spreadsheet.
+  const DRIVE = {
+    not_found: "The vault file was not found in your Drive. It may have been deleted or moved to the Trash. Put it back from the Trash in Google Drive, or restore an encrypted backup here.",
+    forbidden: "This Google account cannot open the vault file. Sign in with the account that created it.",
+    api_disabled: "Google Drive is not switched on for MoneySpace yet. The Google Drive API has to be enabled once in the MoneySpace Cloud project.",
+  };
+  const drive = async (work) => {
+    try { return await work(); }
+    catch (error) { if (!(error instanceof VaultError) && DRIVE[error?.code]) throw new VaultError(error.code, DRIVE[error.code]); throw error; }
+  };
+  const liveStorage = (id) => { const inner = driveVaultStorage(driveToken, id); return { read: () => drive(inner.read), write: (rows) => drive(() => inner.write(rows)) }; };
 
-  // Asks Google for permission to edit files this app created. It must be
-  // the first thing a button does, or the browser blocks Google's window.
+  // Asks Google for access to the files this app created in Drive, and to
+  // nothing else there. It must be the first thing a button does, or the
+  // browser blocks Google's window. The finance data is out of reach.
   async function needWrite() {
     if (isSample() || (write && now() < write.expiresAt - 30_000)) return;
     write = await requestVaultWrite();
@@ -85,6 +92,9 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     if (!key) { vault.detach(); return; }
     if (isSample() && !sample) sample = memoryStorage();
     vault.attach(isSample() ? sample : liveStorage(key));
+    // Reading the stored vault needs Drive access, which is asked for when
+    // Unlock is pressed. Until then the page shows the locked form.
+    if (!isSample() && !(write && now() < write.expiresAt - 30_000)) return;
     ui.loading = true;
     queueMicrotask(async () => {
       try { await vault.load(); ui.error = null; }
@@ -103,14 +113,19 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     finally { ui.saving = false; armIdle(); redraw(); }
   }
 
-  // The stored spreadsheet for a first save: the known one, or a new one.
-  async function place() {
-    if (isSample()) return;
-    if (vaultId()) return;
-    const id = await createVaultSheet(write.token);
+  // The Drive file for a first save: the known one, one found by name, or a
+  // new one. A vault that already exists is never replaced by a new one.
+  async function place({ existingIsError = false } = {}) {
+    if (isSample() || vaultId()) return;
+    const found = await drive(() => findVault(write.token));
+    if (found.count > 1) throw new VaultError("several", "There is more than one vault.enc.json that MoneySpace created in your Drive. Move the one you do not use to the Trash in Google Drive, then try again.");
+    const id = found.id || await drive(() => createVaultFile(write.token));
     store.set(KEY_VAULT, id);
     attachedTo = id;
     vault.attach(liveStorage(id));
+    if (!found.id || !existingIsError) return;
+    // A file left empty by an interrupted first save is filled; a real vault is kept.
+    if (await vault.load() === "locked") throw new VaultError("exists", "You already have a vault in your Drive. Unlock it with its passphrase.");
   }
 
   const submits = {
@@ -118,17 +133,16 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
       const pass = take("vault-new"), again = take("vault-new2"), ack = $("vault-ack")?.checked;
       const problem = passphraseProblem(pass) || (pass !== again ? "The two passphrases are not the same. Type them again." : !ack ? "Tick the box to confirm that a forgotten passphrase cannot be recovered." : "");
       if (problem) { ui.error = { title: "The vault was not created", text: problem }; ui.notice = ""; redraw(); return; }
-      await run("The vault was not created", async () => { await needWrite(); await place(); await vault.create(pass); ui.notice = "Vault created and unlocked. Download an encrypted backup once you have added your details."; });
+      await run("The vault was not created", async () => { await needWrite(); await place({ existingIsError: true }); await vault.create(pass); ui.notice = "Vault created and unlocked. Download an encrypted backup once you have added your details."; });
     },
     "vault-unlock": async () => {
       const pass = take("vault-pass");
       if (!pass) return;
-      await run("The vault did not open", () => vault.unlock(pass));
-    },
-    "vault-link": async () => {
-      const id = parseSheetId($("vault-link")?.value ?? "");
-      if (!id || id === state.sheetId) { ui.error = { title: "That is not a vault link", text: id ? "That is your finance spreadsheet. The vault is kept in a separate one." : "Paste the full link to the MoneySpace Vault spreadsheet." }; redraw(); return; }
-      store.set(KEY_VAULT, id); ui.error = null; ensure(); redraw();
+      await run("The vault did not open", async () => {
+        await needWrite();
+        if (vault.status !== "locked" && await vault.load() === "none") throw new VaultError("none", "This vault file is empty. Create the vault below.");
+        await vault.unlock(pass);
+      });
     },
     "vault-save": async () => {
       const id = ui.editing, draft = ui.draft ?? {};
@@ -188,10 +202,23 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
       } catch { ui.notice = "Copy was blocked by the browser. Press Reveal and copy it by hand."; }
       armIdle(); redraw();
     },
-    "vault-backup": () => {
-      try { download(`moneyspace-vault-backup-${new Date().toISOString().slice(0, 10)}.json`, vault.backup()); ui.notice = "Encrypted backup saved as a file on this device."; ui.error = null; }
-      catch (error) { fail("No backup was made", error); }
-      redraw();
+    "vault-backup": async () => {
+      await run("No backup was made", async () => {
+        // A locked vault has not been read yet: fetch the stored form first.
+        if (vault.status !== "open" && !isSample()) { await needWrite(); await vault.load(); }
+        download(`moneyspace-vault-backup-${new Date().toISOString().slice(0, 10)}.json`, vault.backup());
+        ui.notice = "Encrypted backup saved as a file on this device.";
+      });
+    },
+    // On a new device: look for the vault among the files this app created.
+    "vault-find": async () => {
+      await run("No vault was found", async () => {
+        await needWrite();
+        const found = await drive(() => findVault(write.token));
+        if (found.count > 1) throw new VaultError("several", "There is more than one vault.enc.json that MoneySpace created in your Drive. Move the one you do not use to the Trash in Google Drive, then try again.");
+        if (!found.id) throw new VaultError("none", "MoneySpace has not created a vault in this Google account's Drive. Check that you signed in with the same account, or create a vault here.");
+        store.set(KEY_VAULT, found.id); ensure();
+      });
     },
   };
 
@@ -238,7 +265,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     context() {
       ensure();
       const id = isSample() ? "" : vaultId();
-      return { status: vault.status, items: vault.items, busy: vault.busy, loading: ui.loading, sample: isSample(), ui: { ...ui, reveal: new Set(ui.reveal.keys()) }, link: id && !state.masked ? `https://docs.google.com/spreadsheets/d/${id}` : "" };
+      return { status: vault.status, items: vault.items, busy: vault.busy, loading: ui.loading, sample: isSample(), known: Boolean(id), ui: { ...ui, reveal: new Set(ui.reveal.keys()) }, link: id && !state.masked ? `https://drive.google.com/file/d/${id}/view` : "" };
     },
     get status() { return vault.status; },
   };

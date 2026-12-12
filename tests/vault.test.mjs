@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CIPHER, FORMAT, ITERATIONS, KDF, MIN_PASSPHRASE, VaultError, checkSettings, deriveKey, fromBackup, fromBase64, fromRows, newSettings, open, passphraseProblem, seal, toBackup, toBase64, toRows } from "../src/vaultcrypto.mjs";
 import { FIELDS, cleanItem, createVault } from "../src/vault.mjs";
-import { VAULT_ROWS, createVaultSheet, memoryStorage, readVaultRows, writeVaultRows } from "../src/vaultstore.mjs";
+import { VAULT_FILE, createVaultFile, driveVaultStorage, findVault, memoryStorage } from "../src/vaultstore.mjs";
 
 const PASS = "plum kettle orbit seven lanterns", OTHER = "amber violin tundra forty walrus";
 const CARD = "4111 1111 1111 1111", ACCOUNT = "000123456789", ROUTING = "110000000";
@@ -107,7 +107,7 @@ test("rows: a vault survives the spreadsheet form; an empty sheet is empty; a fo
   const big = { items: Array.from({ length: 120 }, (_, i) => item(`a:acct-${i}`, { notes: "x".repeat(500) })) };
   const sealed = await seal(key, settings, big, 1);
   const rows = toRows(sealed);
-  assert.ok(rows.length > 2 && rows.length <= VAULT_ROWS, "long ciphertext is split across cells");
+  assert.ok(rows.length > 2, "long ciphertext is split into pieces");
   assert.ok(rows.every((r) => r[0].length <= 40_000));
   assert.deepEqual(await open(key, fromRows(rows)), big);
   assert.equal(fromRows([]), null);
@@ -259,29 +259,103 @@ test("backup and restore: the file is ciphertext, needs its passphrase, and repl
   assert.deepEqual(fromBackup(toBackup(fromRows(empty.peek()))).header.format, FORMAT);
 });
 
-test("storage requests: only the vault's own spreadsheet and tab, never the finance sheet", async () => {
-  const VAULT_ID = "vault_sheet_id_0123456789", FINANCE_ID = "finance_sheet_id_0123456789";
-  const calls = [];
-  const fake = async (url, init) => { calls.push({ url: String(url), method: init.method ?? "GET", auth: init.headers.Authorization, body: init.body ?? "" }); return new Response(JSON.stringify(String(url).endsWith("fields=spreadsheetId") ? { spreadsheetId: VAULT_ID } : { values: [] }), { status: 200 }); };
-  assert.equal(await createVaultSheet("write-token", fake), VAULT_ID);
-  const settings = newSettings(), sealed = await seal(await deriveKey(PASS, settings), settings, { items: [item()] }, 1);
-  await writeVaultRows("write-token", VAULT_ID, toRows(sealed), { never: FINANCE_ID, fetchImpl: fake });
-  await readVaultRows("read-token", VAULT_ID, fake);
-  assert.deepEqual(calls.map((c) => c.method), ["POST", "PUT", "GET"]);
-  assert.ok(calls.every((c) => !c.url.includes(FINANCE_ID)));
-  assert.ok(calls.slice(1).every((c) => c.url.includes(`/spreadsheets/${VAULT_ID}/values/Vault!A1%3AB${VAULT_ROWS}`)), "one fixed range on the Vault tab");
-  assert.match(calls[1].url, /valueInputOption=RAW/);
-  const sent = JSON.parse(calls[1].body);
-  assert.equal(sent.values.length, VAULT_ROWS, "the whole block is written, so no old rows remain");
-  assert.deepEqual(leaks(calls.map((c) => c.body)), []);
-  assert.deepEqual(leaks(calls.map((c) => c.url)), []);
-  assert.deepEqual([calls[1].auth, calls[2].auth], ["Bearer write-token", "Bearer read-token"]);
-  // Writing to the finance sheet is refused before any request is made.
-  const n = calls.length;
-  await assert.rejects(() => writeVaultRows("write-token", FINANCE_ID, toRows(sealed), { never: FINANCE_ID, fetchImpl: fake }), (e) => e.code === "forbidden");
-  await assert.rejects(() => writeVaultRows("write-token", "", toRows(sealed), { fetchImpl: fake }));
-  await assert.rejects(() => writeVaultRows("write-token", VAULT_ID, Array.from({ length: VAULT_ROWS + 1 }, () => ["x", ""]), { fetchImpl: fake }));
-  assert.equal(calls.length, n);
+// A stand-in for Google Drive: files by ID, the requests it received, and
+// the `drive.file` rule that an app sees only the files it created.
+function fakeDrive({ foreign = [] } = {}) {
+  const files = new Map(), calls = []; let n = 0;
+  for (const f of foreign) files.set(f.id, { ...f, foreign: true });
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+  const meta = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: false, parents: f.parents ?? [] });
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(String(input)), method = init.method ?? "GET", body = typeof init.body === "string" ? init.body : "";
+    calls.push({ method, url: String(input), auth: init.headers?.Authorization ?? "", body });
+    const id = url.pathname.split("/files/")[1];
+    if (method === "GET" && !id) {
+      const q = url.searchParams.get("q") ?? "", name = q.match(/name = '([^']*)'/)?.[1], folder = /mimeType = 'application\/vnd\.google-apps\.folder'/.test(q);
+      return json({ files: [...files.values()].filter((f) => !f.foreign && f.name === name && (f.mimeType === "application/vnd.google-apps.folder") === folder).map(meta) });
+    }
+    if (method === "POST" && url.pathname.startsWith("/upload/")) {
+      const parts = body.split(/--moneyspace-[0-9a-f]+(?:--)?\r?\n?/).filter((x) => x.trim());
+      const info = JSON.parse(parts[0].split("\r\n\r\n")[1]), text = parts[1] ? parts[1].split("\r\n\r\n").slice(1).join("\r\n\r\n").replace(/\r\n$/, "") : "";
+      const f = { id: `file_${++n}_abcdefghij`, ...info, text }; files.set(f.id, f); return json(meta(f));
+    }
+    if (method === "POST") { const info = JSON.parse(body); const f = { id: `folder_${++n}_abcdefghij`, ...info }; files.set(f.id, f); return json(meta(f)); }
+    const f = files.get(id);
+    // A file the app did not create does not exist as far as the app can tell.
+    if (!f || f.foreign) return json({ error: { status: "NOT_FOUND" } }, 404);
+    if (method === "GET") return url.searchParams.get("alt") === "media" ? new Response(f.text ?? "", { status: 200 }) : json(meta(f));
+    if (method === "PATCH") { f.text = body; return json(meta(f)); }
+    return json({ error: { status: "INVALID_ARGUMENT" } }, 400);
+  };
+  return { files, calls, fetchImpl };
+}
+
+test("Drive storage: one private file, ciphertext only, and only the app's own files", async () => {
+  const drive = fakeDrive({ foreign: [{ id: "finance_file_made_elsewhere", name: "finance.json", mimeType: "application/json", text: "{}" }] });
+  const token = async () => "drive-token";
+  assert.deepEqual(await findVault("drive-token", drive.fetchImpl), { id: "", count: 0 });
+  const id = await createVaultFile("drive-token", drive.fetchImpl);
+  const made = [...drive.files.values()].filter((f) => !f.foreign);
+  assert.deepEqual(made.map((f) => f.name).sort(), ["MoneySpace", VAULT_FILE]);
+  assert.deepEqual(drive.files.get(id).parents, [made.find((f) => f.name === "MoneySpace").id], "the vault file sits in the MoneySpace folder");
+  assert.deepEqual(await findVault("drive-token", drive.fetchImpl), { id, count: 1 });
+  // A second device creates nothing new: it finds the same file, and reuses the folder.
+  const folders = () => [...drive.files.values()].filter((f) => f.name === "MoneySpace").length;
+  await createVaultFile("drive-token", drive.fetchImpl);
+  assert.equal(folders(), 1);
+  assert.equal((await findVault("drive-token", drive.fetchImpl)).count, 2, "two vault files are reported, not chosen between");
+  drive.files.delete([...drive.files.keys()].at(-1));
+
+  const storage = driveVaultStorage(token, id, drive.fetchImpl);
+  assert.deepEqual(await storage.read(), [], "a new file is an empty vault");
+  const v = createVault();
+  v.attach(storage); await v.load(); await v.create(PASS);
+  await v.put(item());
+  assert.deepEqual(leaks(drive.calls.map((c) => c.body + c.url)), [], "nothing readable in any request body or address");
+  assert.deepEqual(leaks(drive.files.get(id).text), []);
+  assert.equal(JSON.parse(drive.files.get(id).text).backup, FORMAT);
+  assert.ok(drive.calls.every((c) => c.auth === "Bearer drive-token"));
+  assert.ok(drive.calls.every((c) => /^https:\/\/www\.googleapis\.com\/(upload\/)?drive\/v3\/files/.test(c.url)), "Drive only: no Sheets request");
+  assert.ok(drive.calls.every((c) => !/permissions/.test(c.url) && !/"role"|"type":"anyone"/.test(c.body)), "no sharing permission is ever added");
+  assert.ok(!drive.calls.some((c) => c.url.includes("finance_file_made_elsewhere")));
+  // Another device, same Drive: finds the file and opens it with the passphrase.
+  const second = createVault();
+  second.attach(driveVaultStorage(token, (await findVault("drive-token", drive.fetchImpl)).id, drive.fetchImpl));
+  await second.load(); await second.unlock(PASS);
+  assert.equal(second.items[0].fields.card, CARD);
+});
+
+test("Drive storage: a damaged, foreign or unreachable file is reported, never treated as empty", async () => {
+  const drive = fakeDrive({ foreign: [{ id: "someone_elses_file_id", name: VAULT_FILE, mimeType: "application/json", text: "{}" }] });
+  const token = async () => "drive-token";
+  const id = await createVaultFile("drive-token", drive.fetchImpl);
+  const v = createVault();
+  v.attach(driveVaultStorage(token, id, drive.fetchImpl)); await v.load(); await v.create(PASS); await v.put(item());
+  const good = drive.files.get(id).text;
+  for (const text of [good.slice(0, 200), "{}", '{"backup":"something-else"}', "not json at all", JSON.stringify([["Date", "Amount"]])]) {
+    drive.files.get(id).text = text;
+    const w = createVault(); w.attach(driveVaultStorage(token, id, drive.fetchImpl));
+    await assert.rejects(() => w.load(), (e) => e.code === "format", text.slice(0, 20));
+    await assert.rejects(() => w.create(OTHER), (e) => e.code === "format", "a damaged vault is not replaced by a new one");
+    assert.equal(drive.files.get(id).text, text);
+  }
+  drive.files.get(id).text = good;
+  // A file this app did not create cannot be read or written at all.
+  const foreign = createVault(); foreign.attach(driveVaultStorage(token, "someone_elses_file_id", drive.fetchImpl));
+  await assert.rejects(() => foreign.load(), (e) => e.code === "not_found");
+  // The file was deleted or moved out of reach.
+  drive.files.delete(id);
+  const gone = createVault(); gone.attach(driveVaultStorage(token, id, drive.fetchImpl));
+  await assert.rejects(() => gone.load(), (e) => e.code === "not_found");
+  assert.throws(() => driveVaultStorage(token, ""), (e) => e.code === "not_found");
+  // Drive access that ran out stops the save and keeps the open vault's data.
+  const drive2 = fakeDrive(); const id2 = await createVaultFile("t", drive2.fetchImpl);
+  let ok = true;
+  const x = createVault(); x.attach(driveVaultStorage(async () => { if (!ok) throw new VaultError("write", "ran out"); return "t"; }, id2, drive2.fetchImpl));
+  await x.load(); await x.create(PASS); await x.put(item());
+  ok = false;
+  await assert.rejects(() => x.put(item("a:second")), (e) => e.code === "write");
+  assert.deepEqual(x.items.map((i) => i.id), ["a:acct-1"]);
 });
 
 test("reading the finance sheet still only ever sends GET requests", async () => {
