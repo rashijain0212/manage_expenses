@@ -35,11 +35,17 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   // that comes back afterwards finds a different number and stops: it keeps
   // no passphrase, takes no Drive access, creates nothing and opens nothing.
   // `era` moves on only when the Google account may have changed.
-  let epoch = 0, era = 0;
+  let epoch = 0, era = 0, awayAt = 0;
   class Stale extends Error {}
-  const invalidate = () => { epoch += 1; ui.working = false; ui.saving = false; };
+  // A vault that is not open has nothing to keep, so its own waiting steps
+  // are ended as well: none of them can open it afterwards.
+  const invalidate = () => { epoch += 1; ui.working = false; ui.saving = false; if (vault.status !== "open") vault.lock(); };
+  // Past the time allowed in the background, by the clock. Asked when a
+  // step comes back and at every check inside the vault itself, so it holds
+  // even when the timer that enforces it has not fired.
+  const away = () => { if (!(awayAt && now() - awayAt >= LOCK_HIDDEN)) return false; awayAt = 0; lock("Locked while MoneySpace was in the background."); return true; };
   let ui = fresh(), write = null, idleTimer = null, hiddenTimer = null, clipTimer = null, sample = null, attachedTo = "", lastUse = now();
-  const vault = createVault();
+  const vault = createVault({ expired: () => away() });
   const isSample = () => state.mode === "sample";
   const onPage = () => state.page === "vault";
   const redraw = () => { if (onPage()) render(); };
@@ -183,31 +189,34 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   const take = (id) => { const el = $(id); const value = el?.value ?? ""; if (el) el.value = ""; return value; };
 
   // `work` is given `still`, which it calls after each wait and before each
-  // step that creates, opens or writes. If the stretch of use it started in
-  // has ended, the step stops there and says nothing.
+  // step that creates, opens or writes, and before it sets any notice. If
+  // the stretch of use it started in has ended, the step stops there. A
+  // stopped step changes nothing that belongs to what came after it: it
+  // does not lock the vault, set or clear a notice or an error, or restart
+  // the idle clock. The vault itself already refuses to be opened by it.
+  let runs = 0;
   async function run(title, work) {
-    const mine = epoch, wasOpen = vault.status === "open";
-    // The background limit is checked here too, by the clock: the timer
-    // that enforces it may not have fired yet on a device that slept.
-    const still = () => { if (mine === epoch && awayAt && now() - awayAt >= LOCK_HIDDEN) { lock("Locked while MoneySpace was in the background."); } if (mine !== epoch) throw new Stale(); };
+    const mine = epoch, shown = ui, turn = (runs += 1);
+    const still = () => { if (mine === epoch) away(); if (mine !== epoch) throw new Stale(); };
     ui.error = null; ui.notice = ""; ui.working = true; redraw();
     try { await work(still); still(); return true; }
     catch (error) {
       if (error instanceof Stale || mine !== epoch || error?.code === "stale") {
-        // The vault was opened by a step that no longer counts: close it.
-        if (mine !== epoch && !wasOpen && vault.status === "open") lock();
         // A save that had already been sent cannot be called off, and this
-        // is said: whether it was stored has to be checked.
-        if (error?.code === "unknown") { ui.error = { title: "A save may have gone through", text: error.message }; redraw(); }
+        // is said, unless something newer is already in use: a later step,
+        // another session, or a vault opened since, which shows what is
+        // stored for itself.
+        if (error?.code === "unknown" && shown === ui && turn === runs && vault.status !== "open") { ui.error = { title: "A save may have gone through", text: error.message }; redraw(); }
         return false;
       }
       fail(title, error); return false;
     }
     finally {
-      // A stopped step leaves the flags alone: ending its stretch cleared them.
-      if (mine === epoch) { ui.saving = false; ui.working = false; }
-      if (mine === epoch && vault.status === "open" && !ui.notice.startsWith("This is an older version")) noteRevision();
-      armIdle(); redraw();
+      if (mine === epoch) {
+        ui.saving = false; ui.working = false;
+        if (vault.status === "open" && !ui.notice.startsWith("This is an older version")) noteRevision();
+        armIdle(); redraw();
+      }
     }
   }
 
@@ -237,7 +246,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
       const pass = held ?? take("vault-new"), again = held ?? take("vault-new2"), ack = held ? true : $("vault-ack")?.checked;
       const problem = passphraseProblem(pass) || (pass !== again ? "The two passphrases are not the same. Type them again." : !ack ? "Tick the box to confirm that a forgotten passphrase cannot be recovered." : "");
       if (problem) { ui.error = { title: "The vault was not created", text: problem }; ui.notice = ""; redraw(); return; }
-      await run("The vault was not created", async (still) => { await gate("vault-create", pass, still); await place({ existingIsError: true, still }); still(); await vault.create(pass); ui.notice = "Vault created and unlocked. Download an encrypted backup once you have added your details."; });
+      await run("The vault was not created", async (still) => { await gate("vault-create", pass, still); await place({ existingIsError: true, still }); still(); await vault.create(pass); still(); ui.notice = "Vault created and unlocked. Download an encrypted backup once you have added your details."; });
     },
     "vault-unlock": async (held) => {
       if (ui.working) return;
@@ -248,6 +257,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
         if (vault.status !== "locked" && await vault.load() === "none") throw new VaultError("none", "This vault file is empty. Create the vault below.");
         still();
         await vault.unlock(pass);
+        still();
         noteRevision();
       });
     },
@@ -267,6 +277,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
         const empty = !Object.values(fields).some((x) => String(x ?? "").trim());
         if (empty && id.startsWith("a:")) { if (existing) await vault.remove(id); }
         else await vault.put(item);
+        still();
         clearSecrets(); ui.notice = "Encrypted and saved.";
       });
     },
@@ -280,14 +291,14 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
         if (vault.status !== "open") { try { await vault.load(); } catch (error) { if (error.code !== "format") throw error; damaged = true; } }
         if (damaged ? !window.confirm("The vault file stored in Drive is damaged and cannot be read.\n\nReplace it with this backup?") : vault.status !== "none" && !window.confirm("Replace the stored vault with this backup?\n\nWhat is stored now will be overwritten.")) return;
         still();
-        await vault.restore(text, pass); ui.notice = "Backup restored and unlocked.";
+        await vault.restore(text, pass); still(); ui.notice = "Backup restored and unlocked.";
       });
     },
     "vault-change": async () => {
       const current = take("vault-old"), next = take("vault-next"), again = take("vault-next2");
       const problem = passphraseProblem(next) || (next !== again ? "The two new passphrases are not the same." : "");
       if (problem) { ui.error = { title: "The passphrase was not changed", text: problem }; redraw(); return; }
-      await run("The passphrase was not changed", async (still) => { await needWrite(); still(); await vault.changePassphrase(current, next); ui.notice = "Passphrase changed. Download a new encrypted backup."; });
+      await run("The passphrase was not changed", async (still) => { await needWrite(); still(); await vault.changePassphrase(current, next); still(); ui.notice = "Passphrase changed. Download a new encrypted backup."; });
     },
   };
 
@@ -312,7 +323,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     "vault-add": () => { clearSecrets(); ui.editing = "new"; ui.draft = {}; ui.error = null; armIdle(); redraw(); $("vault-f-label")?.focus(); },
     "vault-cancel": () => { invalidate(); clearSecrets(); armIdle(); redraw(); },
     "vault-ask-delete": (el) => { ui.confirm = el.dataset.id; armIdle(); redraw(); },
-    "vault-delete": async (el) => { const id = el.dataset.id; await run("Nothing was deleted", async (still) => { await needWrite(); still(); await vault.remove(id); clearSecrets(); ui.notice = "Deleted."; }); },
+    "vault-delete": async (el) => { const id = el.dataset.id; await run("Nothing was deleted", async (still) => { await needWrite(); still(); await vault.remove(id); still(); clearSecrets(); ui.notice = "Deleted."; }); },
     "vault-reveal": (el) => {
       const ref = el.dataset.id;
       if (ui.reveal.has(ref)) { clearTimeout(ui.reveal.get(ref).timer); ui.reveal.delete(ref); }
@@ -386,7 +397,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     // The page is redrawn too, so no value stays in a field of the kept page.
     window.addEventListener("pagehide", () => { lock(); redraw(); });
   }
-  let lastHidden = 0, awayAt = 0;
+  let lastHidden = 0;
 
   const live = { ...actions, ...guarded(Object.fromEntries(["vault-edit", "vault-add", "vault-ask-delete", "vault-delete", "vault-reveal", "vault-copy"].map((n) => [n, actions[n]]))) };
   const liveSubmits = { ...submits, ...guarded({ "vault-save": submits["vault-save"], "vault-change": submits["vault-change"] }) };

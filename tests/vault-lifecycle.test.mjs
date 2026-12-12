@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createVault } from "../src/vault.mjs";
 import { memoryStorage } from "../src/vaultstore.mjs";
 import { fromRows } from "../src/vaultcrypto.mjs";
-import { wireVault } from "../src/vaultapp.mjs";
+import { LOCK_AFTER, wireVault } from "../src/vaultapp.mjs";
 import { fakeDrive } from "./fakedrive.mjs";
 
 const PASS = "amber violin tundra forty walrus", NEXT = "copper lantern orbit seven meadow";
@@ -218,6 +218,7 @@ function harness({ withDocument = false } = {}) {
     press: (name) => app.submit({ target: { dataset: { submit: name } }, preventDefault() {} }),
     grant: () => waiting.shift().callback({ access_token: "tok", scope: "https://www.googleapis.com/auth/drive.file", expires_in: 3600 }),
     advance: (ms) => { clock += ms; },
+    grantLast: () => waiting.pop().callback({ access_token: "tok", scope: "https://www.googleapis.com/auth/drive.file", expires_in: 3600 }),
     holdWrite: () => (holdWrite = stop()),
     open: async function () { this.fill(); this.press("vault-create"); await settle(); this.grant(); for (let i = 0; i < 400 && app.status !== "open"; i += 1) await new Promise((r) => setTimeout(r, 10)); assert.equal(app.status, "open"); },
     done: () => { app.end(); delete globalThis.document; delete globalThis.window; },
@@ -271,4 +272,104 @@ test("leaving while a save is being sent does not say nothing changed", async ()
   assert.doesNotMatch(`${ui.error.text} ${ui.notice}`, /Encrypted and saved|Nothing was/);
   assert.notEqual(h.app.status, "open", "and the vault stays locked");
   h.done();
+});
+
+test("a step that comes back late leaves a newer open session exactly as it was", async () => {
+  const h = harness();
+  await h.open();
+  // Lock, let the Drive access run out, and start an unlock that waits on Google.
+  h.app.actions["vault-lock"]();
+  h.advance(2 * 3_600_000);
+  h.fields.get("vault-pass").value = PASS; h.press("vault-unlock");
+  await h.settle();
+  assert.equal(h.asked(), 2);
+  // Start over, then unlock again. The second request is answered first.
+  h.app.actions["vault-cancel"]();
+  h.fields.get("vault-pass").value = PASS; h.press("vault-unlock");
+  await h.settle();
+  assert.equal(h.asked(), 3);
+  h.grantLast();
+  for (let i = 0; i < 400 && h.app.status !== "open"; i += 1) await new Promise((r) => setTimeout(r, 10));
+  await h.settle();
+  assert.equal(h.app.status, "open", "the newer session is open");
+  const before = h.app.context().ui;
+  // Almost five minutes pass with no use. Then the first request is answered.
+  h.advance(LOCK_AFTER - 1000);
+  h.grant();
+  await h.settle(); await h.settle();
+  const after = h.app.context().ui;
+  assert.equal(h.app.status, "open", "the late step did not lock the newer session");
+  assert.deepEqual([after.notice, after.error, after.working], [before.notice, before.error, before.working], "nor touch its notice or error");
+  // The idle clock was not restarted by it: two seconds later the five
+  // minutes are up, and the next use finds the vault locked.
+  h.advance(2000);
+  h.app.actions["vault-add"]();
+  assert.equal(h.app.status, "locked");
+  assert.match(h.app.context().ui.notice, /Locked after 5 minutes without use/);
+  h.done();
+});
+
+test("inside the vault, a background limit that ran out during key derivation or encryption stops the step", async () => {
+  let out = false;
+  const storage = heldStorage(), vault = createVault({ expired: () => out });
+  vault.attach(storage);
+  await vault.create(PASS); await vault.put(ITEM);
+  vault.lock();
+  // During key derivation.
+  let h = holdCrypto("deriveKey"), step = vault.unlock(PASS);
+  await h.reached; out = true; h.go();
+  await failsWith(step, "stale");
+  assert.deepEqual([vault.status, vault.items.length], ["locked", 0]);
+  out = false;
+  await vault.unlock(PASS);
+  // During encryption: checked again immediately before the write.
+  h = holdCrypto("encrypt"); step = vault.put({ id: "x:2", label: "Second", fields: { notes: "n" } });
+  await h.reached; out = true; h.go();
+  await failsWith(step, "stale");
+  assert.equal(storage.rev(), 2, "the write was never started");
+  assert.deepEqual([vault.status, vault.items.length], ["locked", 0], "and the vault is locked");
+  // Run out while the write is on its way: possibly stored, and said so.
+  out = false;
+  await vault.unlock(PASS);
+  h = storage.hold("write"); step = vault.put({ id: "x:2", label: "Second", fields: { notes: "n" } });
+  await h.reached; out = true; h.go();
+  assert.match((await failsWith(step, "unknown")).message, /may have been stored/);
+  assert.equal(vault.status, "locked");
+});
+
+test("on the page, the limit running out during encryption or key derivation stops the step though no timer fired", async () => {
+  // Saving: the page goes to the background while the item is encrypted.
+  const h = harness({ withDocument: true });
+  await h.open();
+  const file = () => [...h.drive.files.values()].find((f) => f.name === "vault.enc.json");
+  const stored = String(file().text);
+  h.app.actions["vault-add"]();
+  h.app.input({ dataset: { input: "vault-draft", field: "label" }, value: "Test item" });
+  h.app.input({ dataset: { input: "vault-draft", field: "notes" }, value: "invented note" });
+  let c = holdCrypto("encrypt");
+  h.press("vault-save");
+  await c.reached;
+  document.hidden = true; h.handlers.visibilitychange();
+  h.advance(2 * 60_000 + 1);
+  c.go();
+  await h.settle(); await h.settle();
+  assert.equal(String(file().text), stored, "nothing was written to Drive");
+  assert.equal(h.app.status, "locked");
+  assert.match(h.app.context().ui.notice, /Locked while MoneySpace was in the background/);
+  h.done();
+  // Creating: the limit runs out while the key is derived.
+  const g = harness({ withDocument: true });
+  g.fill(); g.press("vault-create");
+  await g.settle();
+  c = holdCrypto("deriveKey");
+  g.grant();
+  await c.reached;
+  const empty = String([...g.drive.files.values()].find((f) => f.name === "vault.enc.json")?.text ?? "");
+  document.hidden = true; g.handlers.visibilitychange();
+  g.advance(2 * 60_000 + 1);
+  c.go();
+  await g.settle(); await g.settle();
+  assert.notEqual(g.app.status, "open", "no vault was opened");
+  assert.equal(String([...g.drive.files.values()].find((f) => f.name === "vault.enc.json")?.text ?? ""), empty, "and no vault was written");
+  g.done();
 });

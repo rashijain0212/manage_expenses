@@ -39,12 +39,17 @@ const stale = () => new VaultError("stale", "That step was stopped because the v
 const sentThenStale = () => new VaultError("unknown", "A save was already on its way when the vault was locked or the session changed. It may have been stored. Unlock the vault again and check what is stored before changing anything.");
 const busy = () => new VaultError("busy", "Another change to the vault is still being saved. Wait for it to finish, then try again.");
 
-export function createVault({ now = () => new Date().toISOString(), onChange = () => {} } = {}) {
+// `expired()` is asked at every such check whether the time allowed in the
+// background has run out. It is answered by the clock, so a limit that
+// passed while the device slept counts even though no timer has fired. An
+// expired step locks the vault and stops like any other stale one.
+export function createVault({ now = () => new Date().toISOString(), onChange = () => {}, expired = () => false } = {}) {
   let storage = null, key = null, settings = null, envelope = null, data = null;
   let stretch = 0, writing = 0, changing = null;
   // What a step holds on to: the stretch and the storage it began with.
   const begin = () => ({ stretch, storage });
-  const current = (t) => t.stretch === stretch && t.storage === storage;
+  const same = (t) => t.stretch === stretch && t.storage === storage;
+  const current = (t) => { if (same(t) && expired()) v.lock(); return same(t); };
   const check = (t) => { if (!current(t)) throw stale(); };
   const v = {
     // idle: nothing loaded. none: storage is empty. locked / open: a vault exists.
