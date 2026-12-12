@@ -15,6 +15,7 @@ import { esc, formatters, icon } from "./src/ui/html.mjs";
 import * as views from "./src/ui/views.mjs";
 import { wireVault } from "./src/vaultapp.mjs";
 import { openTest, writeTest } from "./src/drivetest.mjs";
+import { MOVE_ENABLED } from "./src/flags.mjs";
 import { StoreError } from "./src/datastore.mjs";
 import { driveAccount } from "./src/drive.mjs";
 import { addManual, compareWithDrive, loadData, locate, migrate, preview } from "./src/drivedata.mjs";
@@ -284,7 +285,7 @@ function inView() {
 
 function context() {
   const model = inView();
-  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes(), source: state.source, dataInfo: state.dataInfo, driveAccount: state.driveAccount, vault: state.page === "vault" ? vaultApp.context() : null };
+  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes(), moveEnabled: MOVE_ENABLED, source: state.source, dataInfo: state.dataInfo, driveAccount: state.driveAccount, vault: state.page === "vault" ? vaultApp.context() : null };
 }
 
 function navLinks(withLabels, list = NAV) {
@@ -437,7 +438,7 @@ const actions = {
     state.ui.move = { plan: { rows: plan.rows, identical: plan.identical, bytes: plan.bytes } }; render();
   },
   "move-create": async () => {
-    if (state.source !== "sheet" || !lastByKey || !state.ui.move?.plan?.identical || state.ui.move.busy) return;
+    if (!MOVE_ENABLED || state.source !== "sheet" || !lastByKey || !state.ui.move?.plan?.identical || state.ui.move.busy) return;
     const plan = state.ui.move.plan;
     state.ui.move = { plan, busy: true }; render();
     try {

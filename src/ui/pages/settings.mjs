@@ -67,8 +67,8 @@ export function settings(ctx) {
     ${m.plan ? `<div class="table-wrap"><table><thead><tr><th scope="col">Table</th><th scope="col" class="r">Sheet</th><th scope="col" class="r">File</th></tr></thead>
       <tbody>${m.plan.rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="r num">${r.sheet}</td><td class="r num${r.sheet === r.file ? "" : " bad-text"}">${r.file}</td></tr>`).join("")}</tbody></table></div>
       <p class="hint ${m.plan.identical ? "" : "bad-text"}">${m.plan.identical ? `Every row is carried over, and the file reads back as exactly the same data. Size: ${Math.max(1, Math.round(m.plan.bytes / 1024))} KB.` : "The file would not read back as the same data, so it cannot be created. Nothing was changed."}</p>
-      ${m.plan.identical && !m.done ? `<div class="actions"><button type="button" class="btn" data-action="move-create"${m.busy ? " disabled" : ""}>Create the files in Drive</button></div>
-      <p class="hint">Google will ask which account to use. Choose the account your automatic refresh is connected to. Nothing is replaced: if that account already has a finance.json from MoneySpace, the move stops.</p>` : ""}` : ""}
+      ${m.plan.identical && !m.done ? (ctx.moveEnabled ? `<div class="actions"><button type="button" class="btn" data-action="move-create"${m.busy ? " disabled" : ""}>Create the files in Drive</button></div>
+      <p class="hint">Google will ask which account to use. Choose the account your automatic refresh is connected to. Nothing is replaced: if that account already has a finance.json from MoneySpace, the move stops.</p>` : '<p class="hint">Creating the files is switched off in this release. This preview changes nothing.</p>') : ""}` : ""}
     ${m.busy ? '<p class="hint">Working with Google Drive.</p>' : ""}
     ${m.error ? `<p class="hint bad-text">${esc(m.error)}</p>` : ""}
     ${m.done ? `<p class="hint">Files created and read back.</p><dl class="facts wide">
