@@ -43,14 +43,14 @@ async function failure(response) {
 // A request that never answers is given up on, so a refresh cannot hang.
 export const REQUEST_TIMEOUT = 20_000;
 
-async function get(url, token, fetchImpl, timeout = REQUEST_TIMEOUT) {
+async function get(url, token, fetchImpl, timeout = REQUEST_TIMEOUT, init = null) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
   const slow = () => new SheetsError("network", "Google Sheets did not answer in time. MoneySpace will try again.");
   try {
     let response;
     try {
-      response = await fetchImpl(url, { headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit", signal: controller?.signal });
+      response = await fetchImpl(url, { ...init, headers: { Authorization: "Bearer " + token, ...init?.headers }, cache: "no-store", credentials: "omit", signal: controller?.signal });
     } catch {
       throw controller?.signal.aborted ? slow() : new SheetsError("network", MESSAGES.network);
     }
@@ -60,6 +60,10 @@ async function get(url, token, fetchImpl, timeout = REQUEST_TIMEOUT) {
     clearTimeout(timer);
   }
 }
+
+// The same guarded request for other modules. Reading the finance sheet
+// never passes `init`, so it can only ever send a GET.
+export const request = get;
 
 function batchUrl(sheetId, tabs) {
   const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet`);

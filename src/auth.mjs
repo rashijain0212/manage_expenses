@@ -10,6 +10,10 @@ export const CLIENT_ID = "828978842767-490tv5kfam9qgmodvlan8f27gmog6vdn.apps.goo
 export const SCOPE_SHEETS = "https://www.googleapis.com/auth/spreadsheets.readonly";
 export const SCOPE_DRIVE_LOOKUP = "https://www.googleapis.com/auth/drive.metadata.readonly";
 
+// Asked for only when the vault is saved. It reaches files this app created
+// and nothing else in the account, so it cannot touch the finance sheet.
+export const SCOPE_VAULT = "https://www.googleapis.com/auth/drive.file";
+
 const STATE_KEY = "moneyspace.oauth.state";
 
 export class AuthError extends Error {
@@ -23,6 +27,7 @@ const MESSAGES = {
   access_denied: "Google sign-in was cancelled or this account is not allowed.",
   missing_scope: "MoneySpace needs permission to read Google Sheets. Sign in again and keep that box ticked.",
   state_mismatch: "The sign-in response could not be verified. Please try again.",
+  missing_vault_scope: "Saving the vault needs permission to edit the files MoneySpace creates. Try again and allow it.",
   failed: "Google sign-in failed.",
 };
 
@@ -60,6 +65,27 @@ export function signInWithPopup({ lookup = false, prompt = "select_account" } = 
       error_callback: (error) => reject(authError(error?.type === "popup_failed_to_open" ? "popup_blocked" : error?.type === "popup_closed" ? "popup_closed" : "failed")),
     });
     client.requestAccessToken({ prompt });
+  });
+}
+
+// A short-lived token for saving the vault, kept in memory only. It carries
+// the one permission above and none of those granted at sign-in.
+export function requestVaultWrite(now = Date.now()) {
+  return new Promise((resolve, reject) => {
+    const gis = globalThis.google?.accounts?.oauth2;
+    if (!gis) return reject(authError("gis_missing"));
+    const client = gis.initTokenClient({
+      client_id: CLIENT_ID,
+      scope: SCOPE_VAULT,
+      include_granted_scopes: false,
+      callback: (response) => {
+        if (!response || response.error || !response.access_token) return reject(authError(response?.error === "access_denied" ? "access_denied" : "failed"));
+        if (!String(response.scope ?? "").split(/\s+/).includes(SCOPE_VAULT)) return reject(authError("missing_vault_scope"));
+        resolve({ token: response.access_token, expiresAt: now + Math.max(60, (Number(response.expires_in) || 3600) - 60) * 1000 });
+      },
+      error_callback: (error) => reject(authError(error?.type === "popup_failed_to_open" ? "popup_blocked" : error?.type === "popup_closed" ? "popup_closed" : "failed")),
+    });
+    client.requestAccessToken({ prompt: "" });
   });
 }
 

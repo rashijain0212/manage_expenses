@@ -1018,3 +1018,35 @@ html[data-cover] #view, html[data-cover] #banner, html[data-cover] #freshness, h
   .tx-search { grid-template-columns: minmax(0, 1fr); }
   .rank-row > summary, div.rank-row { min-height: 52px; }
 }
+
+/* Encrypted vault */
+.vault-form { display: grid; gap: 4px; max-width: 440px; }
+.vault-form .field input, .vault-form .field textarea { width: 100%; }
+.vault-form .check { margin-top: 12px; align-items: flex-start; }
+.vault-form .check input { flex: none; margin-top: 1px; }
+.vault-note { min-height: 20px; margin: 0 0 8px; color: var(--ink-2); }
+.vault-note:empty { display: none; }
+.vault .alert { margin-bottom: 12px; }
+.vault-tools .btn { flex: none; }
+.vault-item { padding: 12px 0; border-top: 1px solid var(--line); }
+.vault-item:first-child { border-top: 0; }
+.vault-head { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 16px; align-items: center; font-size: 14px; }
+.vault-buttons { display: inline-flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.vault-fields { display: grid; gap: 4px; margin-top: 8px; padding: 8px 12px; border-radius: var(--r-tile); background: var(--bg); }
+.vault-field { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; gap: 12px; align-items: center; min-height: 40px; }
+.vault-value { font-size: 14px; overflow-wrap: anywhere; letter-spacing: 0.02em; user-select: all; }
+.vault-value.notes { white-space: pre-wrap; letter-spacing: 0; }
+.vault-none { margin-top: 4px; }
+.vault-edit { max-width: 440px; padding: 12px 16px 16px; border-radius: var(--r-tile); background: var(--bg); }
+.vault-more { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 4px; }
+.vault-more > summary { position: relative; display: inline-flex; align-items: center; min-height: 40px; padding-right: 28px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--accent); }
+.vault-item .alert { margin: 8px 0 0; }
+@media (max-width: 860px) {
+  .vault-head { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
+  .vault-head .vault-buttons { grid-column: 1 / -1; justify-content: flex-start; }
+  .vault-field { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; padding: 4px 0; }
+  .vault-field .meta { grid-column: 1 / -1; }
+  .vault .btn, .vault-more > summary { min-height: 44px; }
+  .vault-form, .vault-edit { max-width: none; }
+  .vault-item .alert { flex-direction: column; align-items: flex-start; }
+}

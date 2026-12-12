@@ -185,32 +185,27 @@ test("fees marked Included count; detail above the summary is shown, not capped;
   assert.match(views.spending(ctx({ tx: { period: "y2024" } })), /\$30\.00/);
 });
 
-test("the Vault lists where details are kept and never the details", async () => {
+test("the sheet's own account columns still show last four only, and a locked Vault shows nothing", async () => {
   const views = await import("../src/ui/views.mjs");
   const { formatters } = await import("../src/ui/html.mjs");
   const v = values();
   v.accounts[0].push("Account number", "Vault item");
   v.accounts[1].push("123456789012", "Alpha checking entry");
   v.accounts[5].push("3782 822463 10005", "https://vault.example/item/abc");
-  v.accounts[2].push("", "https://my.1password.com/vaults/abc/allitems/def");
   v.accounts[3].push("", "https://1password.com.evil.example/login");
-  v.accounts[6].push("", "javascript:alert(1)");
   const m = decode(v);
-  const ctx = (masked) => ({ model: m, today: TODAY, f: formatters(masked, "USD"), ui: {}, mode: "live", checkedAt: 0, standalone: false });
-  const html = views.vault(ctx(false));
-  assert.match(html, /••••9012/);
-  assert.match(html, /••••0005/, "a 15-digit card number shows its last four only");
-  assert.doesNotMatch(html, /123456789012|3782|822463/);
-  assert.match(html, /Alpha checking entry/);
-  // A link opens only when it points to a recognised password manager.
-  assert.match(html, /<a href="https:\/\/my\.1password\.com\/vaults\/abc\/allitems\/def" target="_blank" rel="noopener noreferrer">Open in 1password\.com<\/a>/);
-  assert.doesNotMatch(html, /vault\.example|evil\.example/, "an unknown or look-alike address is neither linked nor shown");
-  assert.equal((html.match(/Link not opened/g) ?? []).length, 2);
-  assert.equal(m.warnings.filter((w) => /does not point to a recognised password manager/.test(w)).length, 2);
-  assert.doesNotMatch(html, /href="javascript/, "only https links become links");
+  const ui = { reveal: new Set(), error: null, notice: "" };
+  const ctx = (vault) => ({ model: m, today: TODAY, f: formatters(false, "USD"), ui: {}, mode: "live", checkedAt: 0, standalone: false, vault });
+  const open = views.vault(ctx({ status: "open", items: [], ui }));
+  assert.match(open, /••••9012/);
+  assert.match(open, /••••0005/, "a 15-digit card number shows its last four only");
+  assert.doesNotMatch(open, /123456789012|3782|822463|vault\.example|evil\.example/);
   assert.ok(m.warnings.some((w) => /full account number is in the sheet/.test(w)));
-  const hidden = views.vault(ctx(true));
-  assert.doesNotMatch(hidden, /••••\d|Alpha checking entry|vault\.example|1password/);
+  for (const status of ["locked", "none", "idle"]) {
+    const html = views.vault(ctx({ status, items: [], ui }));
+    assert.doesNotMatch(html, /••••\d|Alpha|checking/i, `${status}: no account is listed before unlocking`);
+    assert.match(html, /type="password"/);
+  }
 });
 
 test("the Spending page: one filter set, drill-down, coverage, privacy and country separation", async () => {

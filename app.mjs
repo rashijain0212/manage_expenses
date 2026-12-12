@@ -13,8 +13,9 @@ import { setting } from "./src/schema.mjs";
 import { HOLDINGS_HEADER, LEDGER_HEADER, flagDuplicates, holdingsToSheetRows, ledgerRow, looksLikeHoldings, parseHoldings, parseImport, summarize, toCsv, toLedgerRows } from "./src/importer.mjs";
 import { esc, formatters, icon } from "./src/ui/html.mjs";
 import * as views from "./src/ui/views.mjs";
+import { wireVault } from "./src/vaultapp.mjs";
 
-const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault directory", settings: "Settings" };
+const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit"];
 // The sidebar has room for the Vault; the phone tab bar keeps five items
 // and reaches the Vault from Accounts and Settings.
@@ -40,6 +41,10 @@ const state = {
 let timer = null, expiryTimer = null, lastError = null, idleTimer = null, lastActive = Date.now();
 // Minutes without use before signing out by itself. 0 is off. A preference only.
 const lockMinutes = () => { const n = Number(store.get(KEY_LOCK)); return [5, 15, 30].includes(n) ? n : 0; };
+
+// The encrypted vault. Its key and decrypted items live inside this object
+// only; the app state above never holds them.
+const vaultApp = wireVault({ state, render: () => render(), store, $, download: (name, text) => download(name, text), explain: (error) => explain(error) });
 
 // ---- Errors in plain language ----------------------------------------------
 
@@ -98,6 +103,8 @@ let lastTools = null;
 function endSession() {
   clearTimeout(timer); clearTimeout(expiryTimer); clearTimeout(idleTimer);
   refresher.reset();
+  // The vault locks and forgets its storage with the session.
+  vaultApp.end();
   // What was typed or filtered belongs to the session that is ending.
   Object.assign(state.ui, { tx: {}, importDraft: null, cardQuery: "", cardAmount: "" });
   Object.assign(state, { mode: "out", session: null, model: null, checkedAt: null, busy: false, expired: false, loadProblem: null, candidates: null, needLink: false, importRows: null });
@@ -125,6 +132,7 @@ async function startLive(session) {
   // earlier one stays on screen or in memory while the new one loads, and
   // an answer still on its way for the earlier one is thrown away.
   refresher.reset();
+  vaultApp.end();
   state.model = null; state.checkedAt = null; state.importRows = null; state.loadProblem = null;
   state.session = session; state.mode = "live"; state.expired = false; state.authProblem = null; state.busy = true;
   armIdle();
@@ -220,7 +228,7 @@ function inView() {
 
 function context() {
   const model = inView();
-  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes() };
+  return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes(), vault: state.page === "vault" ? vaultApp.context() : null };
 }
 
 function navLinks(withLabels, list = NAV) {
@@ -291,6 +299,8 @@ function render() {
   const keyOf = (d, i) => d.dataset.keep || `${d.querySelector("summary")?.textContent.trim().slice(0, 48)}#${i}`;
   const opened = new Map(samePage ? [...view.querySelectorAll("details")].map((d, i) => [keyOf(d, i), d.open]) : []);
   const scrollY = window.scrollY;
+  // A passphrase being typed survives a redraw. It is held for this call only.
+  const held = [...view.querySelectorAll("input[data-hold]")].map((el) => [el.id, el.value]);
   if (state.mode === "out" || state.mode === "choose") {
     view.innerHTML = views.signIn({ busy: state.busy, error: state.authProblem, candidates: state.candidates, needLink: state.needLink, standalone });
     document.title = "MoneySpace";
@@ -304,6 +314,7 @@ function render() {
     if (state.page === "settings" && state.importRows) renderImport();
     [...view.querySelectorAll("details")].forEach((d, i) => { const was = opened.get(keyOf(d, i)); if (was !== undefined) d.open = was; });
     if (samePage && window.scrollY !== scrollY) window.scrollTo(0, scrollY);
+    for (const [id, value] of held) { const el = $(id); if (el && value) el.value = value; }
   }
   if (state.mode === "out" || state.mode === "choose" || !state.model) delete view.dataset.page;
   if (focusId && $(focusId) && document.activeElement !== $(focusId)) $(focusId).focus({ preventScroll: true });
@@ -319,6 +330,7 @@ function route() {
   const next = match && PAGES[match[1]] ? match[1] : "home";
   const changed = next !== state.page;
   state.page = next;
+  vaultApp.route(next);
   render();
   if (changed) { window.scrollTo(0, 0); $("view").focus({ preventScroll: true }); }
 }
@@ -326,6 +338,7 @@ function route() {
 // ---- Events ----------------------------------------------------------------
 
 const actions = {
+  ...vaultApp.actions,
   signin: signIn,
   "card-pick": (el) => { state.ui.cardQuery = el.dataset.value; render(); },
   "card-method": (el) => { state.ui.cardMethod = el.dataset.value; render(); },
@@ -417,6 +430,7 @@ document.addEventListener("change", (event) => {
 let searchTimer = null;
 document.addEventListener("input", (event) => {
   const el = event.target;
+  vaultApp.input(el);
   if (el.dataset.input === "calc") {
     const out = $(el.dataset.out);
     const payment = toCents(el.value);
@@ -447,6 +461,7 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (vaultApp.submit(event)) return;
   if (event.target.dataset.submit !== "sheet-link") return;
   event.preventDefault();
   const id = parseSheetId($("sheet-link").value);

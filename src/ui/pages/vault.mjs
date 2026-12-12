@@ -1,34 +1,144 @@
-// Vault directory: where the full details of each account are kept.
+// Vault: full account and card details, encrypted in the browser.
+//
+// This page only draws what the vault's state holds. Nothing confidential
+// is placed in the page unless the vault is open, and even then each value
+// is drawn as dots until its own Reveal is pressed.
 
-import { avatar, esc, panel, empty } from "../html.mjs";
+import { avatar, esc, panel } from "../html.mjs";
+import { FIELDS } from "../../vault.mjs";
+import { MIN_PASSPHRASE } from "../../vaultcrypto.mjs";
 
-// A directory, not a store. It lists each account with the last four
-// characters the sheet holds and the name of the password-manager entry
-// that keeps the full details. Nothing confidential is read, kept or
-// shown here, so there is nothing for this page to lock or leak.
-export function vault(ctx) {
-  const { model, f } = ctx;
-  const KIND = { bank: "Bank accounts", credit: "Credit cards", investment: "Investment accounts", loan: "Loans" };
+const KIND = { bank: "Bank accounts", credit: "Credit cards", investment: "Investment accounts", loan: "Loans" };
+const DOTS = "••••••••";
+// The key an account's item is stored under: its stable ID, else its name.
+export const accountKey = (a) => `a:${a.id || a.name}`;
+
+const secret = (id, label, { hint = "", auto = "off" } = {}) => `<label class="field block"><span>${label}</span><input id="${id}" type="password" data-hold="1" autocomplete="${auto}" autocapitalize="off" autocorrect="off" spellcheck="false">${hint ? `<span class="meta">${hint}</span>` : ""}</label>`;
+const alertBox = (ui) => `${ui.error ? `<div class="alert bad" role="alert"><strong>${esc(ui.error.title)}</strong><p>${esc(ui.error.text)}</p></div>` : ""}<p class="hint vault-note" id="vault-note" role="status">${esc(ui.notice ?? "")}</p>`;
+
+const RISK = `<ul class="plain">
+  <li>Everything is encrypted on this device with your passphrase before it is stored. The spreadsheet holds only scrambled text.</li>
+  <li>A forgotten passphrase cannot be recovered by anyone. Without it the vault cannot be read. Keep a written copy somewhere safe.</li>
+  <li>Do not store card security codes, PINs, one-time codes, passwords or recovery codes here. There is no field for them.</li>
+</ul>`;
+
+const restoreBlock = (open) => `<details class="vault-more" data-keep="vault-restore"${open ? " open" : ""}><summary>Restore from an encrypted backup file</summary>
+  <form data-submit="vault-restore" class="vault-form">
+    <label class="field block"><span>Backup file</span><input id="vault-file" type="file" accept=".json,application/json"></label>
+    ${secret("vault-restore-pass", "Passphrase the backup was made with")}
+    <p class="hint">The backup replaces what is stored now. It is only written once it opens with this passphrase.</p>
+    <div class="actions"><button type="submit" class="btn">Restore backup</button></div>
+  </form></details>`;
+
+function setup(v) {
+  return `<section class="panel vault"><header class="panel-head"><h2>Set up your encrypted vault</h2><span class="meta">${v.sample ? "Demonstration · nothing is saved" : "Not set up yet"}</span></header>
+    <p class="vault-lede"><strong>Your full account and card details, readable only with your passphrase.</strong> ${v.sample ? "This is sample mode: the vault lives in this tab only and disappears when it closes. Use invented details." : "MoneySpace creates a separate private spreadsheet in your Google Drive for the encrypted vault. Your finance spreadsheet is not touched."}</p>
+    ${alertBox(v.ui)}
+    <form data-submit="vault-create" class="vault-form">
+      ${secret("vault-new", "Choose a passphrase", { hint: `At least ${MIN_PASSPHRASE} characters. Four or five unrelated words are strong and easy to type.`, auto: "new-password" })}
+      ${secret("vault-new2", "Type it again", { auto: "new-password" })}
+      <label class="check"><input id="vault-ack" type="checkbox"><span>I understand that a forgotten passphrase cannot be recovered and the vault would be lost.</span></label>
+      <div class="actions"><button type="submit" class="btn primary"${v.busy ? " disabled" : ""}>${v.busy ? "Working" : "Create encrypted vault"}</button></div>
+      ${v.sample ? "" : '<p class="hint">Google will ask once for permission to create and edit files that MoneySpace itself creates. That permission cannot reach your finance spreadsheet.</p>'}
+    </form>
+    ${v.sample ? "" : `<details class="vault-more" data-keep="vault-link"><summary>Already set up on another device</summary>
+      <form data-submit="vault-link" class="vault-form"><label class="field block"><span>Link to your MoneySpace Vault spreadsheet</span><input id="vault-link" type="url" inputmode="url" autocomplete="off" placeholder="https://docs.google.com/spreadsheets/d/..."></label>
+      <div class="actions"><button type="submit" class="btn">Use this vault</button></div></form></details>`}
+    ${restoreBlock(false)}
+  </section>${panel("Before you start", RISK)}`;
+}
+
+function locked(v) {
+  return `<section class="panel vault"><header class="panel-head"><h2>Vault locked</h2><span class="meta">Encrypted</span></header>
+    <p class="vault-lede"><strong>Your details are encrypted.</strong> Enter your passphrase to read them on this device. It is not sent anywhere and not saved.</p>
+    ${alertBox(v.ui)}
+    <form data-submit="vault-unlock" class="vault-form">
+      ${secret("vault-pass", "Passphrase", { auto: "current-password" })}
+      <div class="actions"><button type="submit" class="btn primary"${v.busy ? " disabled" : ""}>${v.busy ? "Unlocking" : "Unlock"}</button></div>
+    </form>
+    <div class="actions"><button type="button" class="btn quiet" data-action="vault-backup">Download encrypted backup</button>${v.sample ? "" : '<button type="button" class="btn quiet" data-action="vault-forget">Use a different vault</button>'}</div>
+    ${restoreBlock(false)}
+  </section>`;
+}
+
+function fieldRow(item, [key, label], ui) {
+  const value = item.fields[key];
+  if (!value) return "";
+  const id = `${item.id}|${key}`, shown = ui.reveal?.has(id);
+  return `<div class="vault-field"><span class="meta">${esc(label.replace(/ \(.*/, ""))}</span><span class="vault-value num${key === "notes" ? " notes" : ""}">${shown ? esc(value) : DOTS}</span>
+    <span class="vault-buttons"><button type="button" class="btn quiet" data-action="vault-reveal" data-id="${esc(id)}" aria-pressed="${shown ? "true" : "false"}">${shown ? "Hide" : "Reveal"}</button><button type="button" class="btn quiet" data-action="vault-copy" data-id="${esc(id)}">Copy</button></span></div>`;
+}
+
+function editor(item, title, ui, custom) {
+  const d = ui.draft ?? {};
+  return `<form data-submit="vault-save" class="vault-form vault-edit" data-id="${esc(item.id)}">
+    <strong>${esc(title)}</strong>
+    ${custom ? `<label class="field block"><span>Name</span><input id="vault-f-label" type="text" data-input="vault-draft" data-field="label" maxlength="80" autocomplete="off" value="${esc(d.label ?? "")}"></label>` : ""}
+    ${FIELDS.map(([key, label, max]) => key === "notes"
+      ? `<label class="field block"><span>${label}</span><textarea id="vault-f-${key}" rows="3" data-input="vault-draft" data-field="${key}" maxlength="${max}" autocomplete="off" spellcheck="false">${esc(d[key] ?? "")}</textarea></label>`
+      : `<label class="field block"><span>${label}</span><input id="vault-f-${key}" type="text" data-input="vault-draft" data-field="${key}" maxlength="${max}" inputmode="${key === "expiry" ? "text" : "numeric"}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(d[key] ?? "")}"></label>`).join("")}
+    <p class="hint">Leave out the card's security code, PINs and passwords. Get the security code from the card or the issuer when you need it.</p>
+    <div class="actions"><button type="submit" class="btn primary"${ui.saving ? " disabled" : ""}>${ui.saving ? "Encrypting and saving" : "Encrypt and save"}</button><button type="button" class="btn" data-action="vault-cancel">Cancel</button></div>
+  </form>`;
+}
+
+function itemBlock(item, title, sub, last4, ui, custom) {
+  if (ui.editing === item.id) return `<li class="vault-item">${editor(item, title, ui, custom)}</li>`;
+  const rows = FIELDS.map((f) => fieldRow(item, f, ui)).join("");
+  const asking = ui.confirm === item.id;
+  return `<li class="vault-item" data-search="${esc(`${title} ${sub}`.toLowerCase())}">
+    <div class="vault-head"><div class="vault-main"><strong>${esc(title)}</strong><span class="meta">${esc(sub)}</span></div>
+      <div class="vault-num num">${last4 ? esc(last4) : ""}</div>
+      <div class="vault-buttons"><button type="button" class="btn" data-action="vault-edit" data-id="${esc(item.id)}">${rows ? "Edit" : "Add details"}</button>${rows || custom ? `<button type="button" class="btn quiet" data-action="vault-ask-delete" data-id="${esc(item.id)}">Delete</button>` : ""}</div></div>
+    ${asking ? `<div class="alert warn" role="alert"><div><strong>Delete the stored details for ${esc(title)}?</strong><p>This cannot be undone except from a backup.</p></div><span class="vault-buttons"><button type="button" class="btn" data-action="vault-delete" data-id="${esc(item.id)}">Delete</button><button type="button" class="btn quiet" data-action="vault-cancel">Keep</button></span></div>` : ""}
+    ${rows ? `<div class="vault-fields">${rows}</div>` : '<p class="meta vault-none">No details stored yet</p>'}
+  </li>`;
+}
+
+function unlocked(v, model) {
+  const ui = v.ui;
+  const byId = new Map(v.items.map((i) => [i.id, i]));
   const list = (model.accounts ?? []).filter((a) => !a.derived);
-  if (!list.length) return panel("Vault directory", empty("No accounts listed", "Accounts from your sheet appear here once it has an Accounts tab."));
   const groups = new Map();
   for (const a of list) { const key = a.institution || a.name; groups.set(key, [...(groups.get(key) ?? []), a]); }
-  const linked = list.filter((a) => a.vault).length;
-  // A link is offered only when it points to a recognised password manager.
-  const ref = (a) => (!a.vault ? '<span class="meta">No entry named yet</span>' : f.masked ? "Hidden" : a.vaultUrl ? `<a href="${esc(a.vaultUrl)}" target="_blank" rel="noopener noreferrer">Open in ${esc(new URL(a.vaultUrl).hostname.replace(/^(www|my|app|start|vault)\./, ""))}</a>` : a.vaultBlocked ? '<span class="warn-text">Link not opened: it is not a recognised password manager address</span>' : esc(a.vault));
-  const row = (a) => `<li class="vault-row" data-search="${esc(`${a.name} ${a.institution} ${a.typeLabel}`.toLowerCase())}">
-      <div class="vault-main"><strong>${esc(a.name)}</strong><span class="meta">${esc(a.typeLabel)}${a.network ? ` · ${esc(a.network[0].toUpperCase() + a.network.slice(1))}` : ""}</span></div>
-      <div class="vault-num num">${a.number ? (f.masked ? "Hidden" : esc(a.number)) : '<span class="meta">Last 4 not recorded</span>'}${a.cardRef ? `<span class="meta">Virtual card ${f.masked ? "hidden" : esc(a.cardRef)}</span>` : ""}</div>
-      <div class="vault-ref"><span class="meta">Full details</span>${ref(a)}</div></li>`;
-  const body = [...groups].sort((a, b) => a[0].localeCompare(b[0])).map(([name, rows]) => `<section class="vault-group"><h3>${avatar(name)}<span>${esc(name)}</span><span class="meta">${esc(rows.map((a) => KIND[a.type] ?? a.typeLabel).filter((v, i, all) => all.indexOf(v) === i).join(", "))}</span></h3><ul class="vault-list">${rows.map(row).join("")}</ul></section>`).join("");
-  return `<section class="panel vault"><header class="panel-head"><h2>Where your full details are kept</h2><span class="meta">${linked} of ${list.length} linked to an entry</span></header>
-    <p class="vault-lede"><strong>A directory, not a vault of its own.</strong> MoneySpace holds the last four characters and the name of the password-manager entry. The full numbers, codes and passwords are only in your password manager.</p>
-    <div class="tx-tools"><label class="field search"><span class="sr">Search accounts</span><input id="merchant-search" type="search" placeholder="Search accounts and cards" data-input="search" autocomplete="off"></label></div>
-    ${body}<p class="hint" id="search-empty" hidden>No account matches that search.</p></section>
-  ${panel("What is kept where", `<ul class="plain">
-      <li>Full card numbers, expiry dates, security codes, account and routing numbers and passwords stay in your password manager. MoneySpace never reads, stores or shows them.</li>
-      <li>This page shows only the last four characters from your sheet and the name of, or link to, the entry that holds the rest.</li>
-      <li>Revealing, copying, adding, editing, deleting, locking, backup and recovery all happen in the password manager, behind its own sign-in. A 15-digit card number and a four-digit security code fit in any of them.</li>
-      <li>To link an account, put the entry's name in the Vault item column of the Accounts tab, or its https link at a recognised password manager. Any other link is shown as not opened. Never put the number itself there.</li>
-    </ul>`)}`;
+  const blank = (id, account) => ({ id, account, label: "", fields: {} });
+  const body = [...groups].sort((a, b) => a[0].localeCompare(b[0])).map(([name, rows]) => `<section class="vault-group"><h3>${avatar(name)}<span>${esc(name)}</span><span class="meta">${esc(rows.map((a) => KIND[a.type] ?? a.typeLabel).filter((x, i, all) => all.indexOf(x) === i).join(", "))}</span></h3>
+    <ul class="vault-list">${rows.map((a) => itemBlock(byId.get(accountKey(a)) ?? blank(accountKey(a), a.id || a.name), a.name, a.typeLabel, a.number, ui, false)).join("")}</ul></section>`).join("");
+  const known = new Set(list.map(accountKey));
+  const extra = v.items.filter((i) => !known.has(i.id));
+  const adding = ui.editing === "new";
+  const stored = v.items.filter((i) => Object.keys(i.fields).length).length;
+  return `<section class="panel vault"><header class="panel-head"><h2>Vault</h2><span class="meta">Unlocked · ${stored} item${stored === 1 ? "" : "s"} stored${v.sample ? " · demonstration" : ""}</span></header>
+    ${alertBox(ui)}
+    <div class="tx-tools vault-tools"><label class="field search"><span class="sr">Search the vault</span><input id="merchant-search" type="search" placeholder="Search accounts and cards" data-input="search" autocomplete="off"></label>
+      <button type="button" class="btn" data-action="vault-lock">Lock now</button></div>
+    ${body}
+    <section class="vault-group"><h3><span>Other items</span><span class="meta">Not tied to an account in your sheet</span></h3>
+      <ul class="vault-list">${extra.map((i) => itemBlock(i, i.label || "Unnamed item", "Added by you", "", ui, true)).join("")}${adding ? `<li class="vault-item">${editor({ id: "new" }, "New item", ui, true)}</li>` : ""}</ul>
+      ${adding ? "" : '<div class="actions"><button type="button" class="btn" data-action="vault-add">Add an item</button></div>'}</section>
+    <p class="hint" id="search-empty" hidden>Nothing in the vault matches that search.</p>
+    <p class="hint">Values stay hidden until you press Reveal, and hide again after 30 seconds. The vault locks after 5 minutes without use, when you leave this page and when you sign out.</p>
+  </section>
+  <section class="panel"><header class="panel-head"><h2>Backup and passphrase</h2></header>
+    <div class="actions"><button type="button" class="btn" data-action="vault-backup">Download encrypted backup</button>${v.link ? `<a class="btn quiet" href="${esc(v.link)}" target="_blank" rel="noopener noreferrer">Open the encrypted spreadsheet</a>` : ""}</div>
+    <p class="hint">The backup file holds the same scrambled text as the spreadsheet. It is useless without your passphrase, and it is the only way back if the spreadsheet is deleted or damaged. ${v.link ? "On another device, paste the encrypted spreadsheet's link once under Already set up on another device." : ""}</p>
+    ${restoreBlock(false)}
+    <details class="vault-more" data-keep="vault-change"><summary>Change passphrase</summary>
+      <form data-submit="vault-change" class="vault-form">
+        ${secret("vault-old", "Current passphrase", { auto: "current-password" })}
+        ${secret("vault-next", "New passphrase", { hint: `At least ${MIN_PASSPHRASE} characters.`, auto: "new-password" })}
+        ${secret("vault-next2", "New passphrase again", { auto: "new-password" })}
+        <p class="hint">Backups made before the change still need the old passphrase.</p>
+        <div class="actions"><button type="submit" class="btn">Change passphrase</button></div>
+      </form></details>
+  </section>${panel("What to keep in mind", RISK)}`;
+}
+
+export function vault(ctx) {
+  const v = ctx.vault;
+  if (!v) return panel("Vault", '<p class="hint">The vault is not available.</p>');
+  if (v.status === "open") return unlocked(v, ctx.model);
+  if (v.status === "locked") return locked(v);
+  if (v.status === "idle" && v.loading) return `<section class="panel vault"><header class="panel-head"><h2>Vault</h2></header>${alertBox(v.ui)}<p class="hint">Looking for your encrypted vault.</p></section>`;
+  return setup(v);
 }

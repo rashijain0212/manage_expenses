@@ -2,12 +2,12 @@
 // opens quickly and can show its own offline message. It never touches Google
 // requests, so no token, API response or financial data is ever cached.
 
-const CACHE = "moneyspace-shell-v22";
+const CACHE = "moneyspace-shell-v23";
 const SHELL = [
-  "./", "./index.html", "./styles.css?v=22", "./app.mjs?v=22", "./manifest.webmanifest",
+  "./", "./index.html", "./styles.css?v=23", "./app.mjs?v=23", "./manifest.webmanifest",
   "./src/analytics.mjs", "./src/auth.mjs", "./src/calc.mjs", "./src/benefits.mjs", "./src/dates.mjs", "./src/importer.mjs", "./src/money.mjs",
   "./src/planner.mjs", "./src/refresh.mjs", "./src/sample.mjs", "./src/schema.mjs", "./src/sheets.mjs",
-  "./src/ledger.mjs", "./src/ui/html.mjs", "./src/ui/views.mjs",
+  "./src/ledger.mjs", "./src/ui/html.mjs", "./src/ui/views.mjs", "./src/vault.mjs", "./src/vaultapp.mjs", "./src/vaultcrypto.mjs", "./src/vaultstore.mjs",
   "./src/ui/pages/shared.mjs", "./src/ui/pages/home.mjs", "./src/ui/pages/spending.mjs", "./src/ui/pages/accounts.mjs", "./src/ui/pages/credit.mjs", "./src/ui/pages/vault.mjs", "./src/ui/pages/settings.mjs", "./src/ui/pages/signin.mjs",
   "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png",
 ];
