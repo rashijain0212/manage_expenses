@@ -73,13 +73,21 @@ Nothing below has been done. Each step needs the one before it.
 | --- | --- | --- |
 | Unattended scheduled write shown on the synthetic test file | ChatGPT | Pending: second run scheduled |
 | App reads back the scheduled write | Owner, one button | Pending |
-| iPhone Safari and installed app tested on the branch build | Owner | Not started |
-| Owner approves the move | Owner | Not given |
+| Owner approves deployment of the build (the spreadsheet stays the source) | Owner | Not given |
 | Branch reviewed and merged, production deployed | Claude, after approval | Not started |
+| iPhone checklist run on the deployed build (`docs/IPHONE-CHECKLIST.md`) | Owner | Not started |
+| Owner approves the move | Owner | Not given |
 | Move run in production: preview, then create the files | Owner presses, Claude verifies counts | Not started |
-| Refresh writes `finance.json` and the spreadsheet for some days | ChatGPT | Not started |
-| Daily comparison of file and spreadsheet: counts and totals agree | Claude and ChatGPT | Not started |
+| Refresh writes `finance.json` and the spreadsheet, at least three days running, each run successful | ChatGPT | Not started |
+| Each of those days: Settings, Compare the spreadsheet with the Drive files, says "The same data in both" | Owner presses, Claude and ChatGPT review | Not started |
+| Any difference is explained before going on. An unexplained one stops the switch | All | Standing rule |
 | Devices switched to Drive | Owner | Not started |
 | Spreadsheet refresh stopped; spreadsheet kept as a private backup | Owner decides | Not started |
 
 Rollback at any point: each device has "Go back to the spreadsheet on this device". The spreadsheet is never written by the app and stays current while the refresh still writes it.
+
+## The comparison
+
+In spreadsheet mode, Settings has "Compare the spreadsheet with the Drive files". It reads `finance.json` and the spreadsheet through the app's own reader and compares every record: accounts and balances, transactions, spending, payment deadlines, transfers, card benefits, account offers and investments, plus four totals. It shows counts and names, never amounts, and writes nothing. Hand-entered records in `manual.json` are left out, since the spreadsheet does not have them.
+
+The two are written at slightly different moments by the same run. Compare after the run has finished both.

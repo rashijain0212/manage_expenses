@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeDrive } from "./fakedrive.mjs";
-import { MANUAL_FILE, addManual, emptyManual, loadData, locate, mergeManual, migrate, parseManual, preview } from "../src/drivedata.mjs";
+import { compareSources, compareWithDrive, MANUAL_FILE, addManual, emptyManual, loadData, locate, mergeManual, migrate, parseManual, preview } from "../src/drivedata.mjs";
 import { FINANCE_FILE, parseStore } from "../src/datastore.mjs";
 import { decode } from "../src/schema.mjs";
 import { sampleValues } from "../src/sample.mjs";
@@ -133,4 +133,33 @@ test("manual records: built-in names are not tables, and oversized files are ref
   const n = drive.calls.length;
   await assert.rejects(() => loadData("t", where, null, { today: TODAY, fetchImpl: big.fetchImpl }), (e) => e.code === "invalid" && /larger than it should be/.test(e.message));
   assert.ok(drive.calls.slice(n).every((c) => !/alt=media/.test(c.url)), "nothing was downloaded");
+});
+
+test("compare: identical after the move; each kind of drift is counted and named, without amounts", async () => {
+  const { drive, where } = await setup();
+  const same = await compareWithDrive("t", sheet(), { fetchImpl: drive.fetchImpl });
+  assert.equal(same.same, true, JSON.stringify(same.rows.filter((r) => !r.same)));
+  assert.ok(same.rows.find((r) => r.name === "Transactions").sheet > 0);
+  assert.deepEqual([same.revision, same.account], [1, "owner@example.test"]);
+  // The refresh wrote one more transaction to Drive than to the sheet.
+  edit(drive, where.financeId, (d) => { d.revision = 2; d.tables.transactions.push({ ...d.tables.transactions[0], "Transaction ID": "only-in-drive", Merchant: "Drift Test Shop", Description: "Drift Test Shop" }); });
+  const extra = await compareWithDrive("t", sheet(), { fetchImpl: drive.fetchImpl });
+  const tx = extra.rows.find((r) => r.name === "Transactions");
+  assert.equal(extra.same, false);
+  assert.deepEqual([tx.same, tx.drive - tx.sheet, tx.onlyDrive, tx.onlySheet], [false, 1, 1, 0]);
+  assert.ok(tx.examples.some((e) => /Drift Test Shop/.test(e)));
+  assert.ok(!JSON.stringify(extra).match(/"amount"|"balance"/), "no amounts in the result");
+  // A balance that differs: same count, one record differs on each side, the total differs.
+  const { drive: d2, where: w2 } = await setup();
+  edit(d2, w2.financeId, (d) => { const key = Object.keys(d.tables.accounts[0]).find((k) => /balance/i.test(k)); d.tables.accounts[0][key] = Number(d.tables.accounts[0][key]) + 1; });
+  const bal = await compareWithDrive("t", sheet(), { fetchImpl: d2.fetchImpl });
+  const acc = bal.rows.find((r) => r.name === "Accounts and balances");
+  assert.deepEqual([acc.same, acc.sheet === acc.drive, acc.onlySheet, acc.onlyDrive], [false, true, 1, 1]);
+  assert.equal(bal.totals.find((t) => t.name === "Total of all balances").same, false);
+  // Hand-entered records are not counted as a difference.
+  const { drive: d3, where: w3 } = await setup();
+  await addManual("t", w3.manualId, [manualTx("m-1")], { fetchImpl: d3.fetchImpl });
+  assert.equal((await compareWithDrive("t", sheet(), { fetchImpl: d3.fetchImpl })).same, true);
+  assert.equal(compareSources(sheet(), sheet()).same, true);
+  await assert.rejects(() => compareWithDrive("t", sheet(), { fetchImpl: fakeDrive().fetchImpl }), (e) => e.code === "missing");
 });

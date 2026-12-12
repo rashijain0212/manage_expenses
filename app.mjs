@@ -17,7 +17,7 @@ import { wireVault } from "./src/vaultapp.mjs";
 import { openTest, writeTest } from "./src/drivetest.mjs";
 import { StoreError } from "./src/datastore.mjs";
 import { driveAccount } from "./src/drive.mjs";
-import { addManual, loadData, locate, migrate, preview } from "./src/drivedata.mjs";
+import { addManual, compareWithDrive, loadData, locate, migrate, preview } from "./src/drivedata.mjs";
 
 // MoneySpace never runs inside another page's frame, where clicks could be steered.
 if (window.top !== window.self) { document.documentElement.textContent = ""; throw new Error("MoneySpace does not run inside a frame."); }
@@ -134,7 +134,7 @@ function endSession() {
   refresher.reset();
   // The vault locks and forgets its storage with the session.
   vaultApp.end();
-  driveAccess = null; state.ui.driveTest = null; state.ui.move = null;
+  driveAccess = null; state.ui.driveTest = null; state.ui.move = null; state.ui.compare = null;
   driveWhere = null; driveCache = null; lastByKey = null; state.dataInfo = null; state.driveAccount = "";
   // What was typed or filtered belongs to the session that is ending.
   Object.assign(state.ui, { tx: {}, importDraft: null, cardQuery: "", cardAmount: "" });
@@ -310,10 +310,11 @@ const isAppleTouch = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navi
 
 function freshnessLine() {
   if (state.mode === "sample") return "Sample data, not your finances";
-  if (!state.model) return state.busy ? "Reading your sheet" : "";
+  const drive = state.source === "drive";
+  if (!state.model) return state.busy ? (drive ? "Reading your Drive files" : "Reading your sheet") : "";
   const fresh = freshness(state.model, todayISO());
   const time = state.checkedAt ? new Date(state.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  return `${!REGIONS.india ? "Balances" : state.region === "india" && state.model.india ? "India balances" : state.model.india ? "US balances" : "Balances"} last updated ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · Sheet read ${time}` : ""}`;
+  return `${!REGIONS.india ? "Balances" : state.region === "india" && state.model.india ? "India balances" : state.model.india ? "US balances" : "Balances"} last updated ${fresh.snapshot ? formatDate(fresh.snapshot) : "an unknown date"}${time ? ` · ${drive ? "Drive checked" : "Sheet read"} ${time}` : ""}`;
 }
 
 // Header, navigation and banners. Cheap, so it also runs on unchanged refreshes.
@@ -339,7 +340,7 @@ function renderChrome() {
   const refresh = $("refresh");
   refresh.hidden = state.mode !== "live";
   refresh.disabled = state.busy || state.expired;
-  refresh.innerHTML = `${icon("refresh")}<span>${state.busy ? "Reading sheet" : "Refresh"}</span>`;
+  refresh.innerHTML = `${icon("refresh")}<span>${state.busy ? (state.source === "drive" ? "Reading Drive" : "Reading sheet") : "Refresh"}</span>`;
   $("banner").innerHTML = banners();
 }
 
@@ -444,6 +445,18 @@ const actions = {
       state.ui.move = { plan, done: await migrate(driveAccess.token, lastByKey) };
     } catch (error) {
       state.ui.move = { plan, error: error instanceof StoreError ? error.message : DRIVE_TEXT[error?.code] ?? (explain(error).text || "Try again in a moment.") };
+    }
+    render();
+  },
+  // During the days both are written: is finance.json the same data as the sheet?
+  "compare-sources": async () => {
+    if (state.source !== "sheet" || !lastByKey || state.ui.compare?.busy) return;
+    state.ui.compare = { busy: true }; render();
+    try {
+      if (!driveAccess || Date.now() >= driveAccess.expiresAt - 30_000) driveAccess = await requestVaultWrite(Date.now(), { choose: !driveAccess });
+      state.ui.compare = { result: await compareWithDrive(driveAccess.token, lastByKey), at: Date.now() };
+    } catch (error) {
+      state.ui.compare = { error: error instanceof StoreError ? error.message : DRIVE_TEXT[error?.code] ?? (explain(error).text || "Try again in a moment.") };
     }
     render();
   },

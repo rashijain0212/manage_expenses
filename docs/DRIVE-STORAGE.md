@@ -12,17 +12,18 @@ Status on 2026-12-11, branch `feature/drive-storage` (built on `feature/secure-v
 | App reads back ChatGPT's change | Not yet confirmed | The owner presses Read the test file again |
 | Vault stored as one encrypted file in Drive | Implemented | 28 unit tests, 60 browser checks against a faked Google |
 | Finance file format, validation, sheet conversion | Implemented | 9 unit tests |
-| App reads finance data from Drive, with last-good handling | Implemented, behind a per-device switch | 8 unit tests, 44 browser checks against a faked Google |
+| App reads finance data from Drive, with last-good handling | Implemented, behind a per-device switch | 10 unit tests, 49 browser checks against a faked Google |
 | Move screen (preview, create, switch, switch back) | Implemented | Same 44 browser checks |
 | `manual.json` and saving imported rows to it | Implemented | Same tests |
 | Spreadsheet mode | Unchanged and still the default | 39 browser checks |
 | ChatGPT running unattended on a schedule: start, sign-in, read, build, validate | Shown | Real Google, scheduled run, reported by ChatGPT |
 | ChatGPT writing unattended on a schedule | Not shown: the first run stopped before the write, because the test forbade a staging file and the connector needs one | Second prompt below |
 | The real data moved | Not done; needs the owner's approval | none |
-| iPhone Safari and installed app | Not tested | none |
+| Comparison of the spreadsheet with the Drive files, for the parallel period | Implemented | Unit and browser, faked Google |
+| iPhone Safari and installed app | Not tested. Needs the build on the live site: see `docs/IPHONE-CHECKLIST.md` | none |
 | Independent security review of the Vault and Drive code | Done once, by a separate reviewer with no part in writing it; findings below | Review plus tests for each fix |
 
-Unit tests: 167. All browser checks use a faked Google and invented data.
+Unit tests: 168. All browser checks use a faked Google and invented data.
 
 ## Which Google account
 

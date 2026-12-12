@@ -148,3 +148,51 @@ export async function migrate(token, byKey, { fetchImpl = fetch, now = () => new
   const info = await fileInfo(token, financeId, fetchImpl);
   return { financeId, manualId, folderId, rows: plan.rows, bytes: plan.bytes, account: await driveAccount(token, fetchImpl), private: info.shared === false && info.ownedByMe !== false };
 }
+
+// ---- Comparing the two sources ---------------------------------------------------
+
+// For the days when the refresh writes both the spreadsheet and finance.json:
+// are they the same data? Both sides go through the app's own reader, then
+// every record is compared whole. Only counts and names are returned, never amounts.
+const SECTIONS = [
+  ["Accounts and balances", "accounts", (r) => r.name],
+  ["Transactions", "transactions", (r) => `${r.date} ${r.merchant || r.description || ""}`.trim()],
+  ["Spending by month and category", "spending", (r) => `${r.month} ${r.category}`],
+  ["Payment deadlines", "deadlines", (r) => r.account],
+  ["Transfers", "transfers", (r) => `${r.date} ${r.description}`],
+  ["Card benefits", "benefits", (r) => `${r.card} ${r.category}`],
+  ["Account offers", "offers", (r) => `${r.account} ${r.offer}`],
+  ["Investments", "holdings", (r) => String(r.name ?? r.symbol ?? "")],
+];
+const sum = (rows, pick) => rows.reduce((total, r) => total + (pick(r) ?? 0), 0);
+
+export function compareSources(sheetByKey, driveByKey) {
+  const a = decode(sheetByKey), b = decode(driveByKey);
+  const rows = SECTIONS.map(([name, key, label]) => {
+    const left = Array.isArray(a[key]) ? a[key] : [], right = Array.isArray(b[key]) ? b[key] : [];
+    // Records are matched whole, and a record that appears twice must appear twice on the other side.
+    const pool = new Map();
+    for (const r of right) { const k = JSON.stringify(r); pool.set(k, (pool.get(k) ?? 0) + 1); }
+    const onlySheet = [];
+    for (const r of left) { const k = JSON.stringify(r); const n = pool.get(k) ?? 0; if (n) pool.set(k, n - 1); else onlySheet.push(r); }
+    const leftover = new Map(pool), onlyDrive = [];
+    for (const r of right) { const k = JSON.stringify(r); if (leftover.get(k)) { leftover.set(k, leftover.get(k) - 1); onlyDrive.push(r); } }
+    return { name, sheet: left.length, drive: right.length, onlySheet: onlySheet.length, onlyDrive: onlyDrive.length, same: !onlySheet.length && !onlyDrive.length, examples: [...onlySheet, ...onlyDrive].slice(0, 3).map((r) => String(label(r)).slice(0, 80)) };
+  });
+  const totals = [
+    ["Total of all balances", (m) => sum(m.accounts ?? [], (r) => r.balance)],
+    ["Total of recorded spending", (m) => sum(m.spending ?? [], (r) => r.amount)],
+    ["Total of counted transactions", (m) => sum((m.transactions ?? []).filter((r) => r.status === "included"), (r) => r.amount)],
+    ["Data checks raised", (m) => m.warnings?.length ?? 0],
+  ].map(([name, total]) => ({ name, same: total(a) === total(b) }));
+  return { rows, totals, same: rows.every((r) => r.same) && totals.every((t) => t.same) };
+}
+
+// Reads finance.json as it is (hand-entered records left out: the
+// spreadsheet does not have them) and compares it with the sheet's rows.
+export async function compareWithDrive(token, sheetByKey, { fetchImpl = fetch } = {}) {
+  const where = await locate(token, fetchImpl);
+  if (!where.financeId) throw new StoreError("missing", "This Drive account has no finance.json from MoneySpace to compare with.");
+  const doc = parseStore(await readText(token, where.financeId, fetchImpl));
+  return { ...compareSources(sheetByKey, toByKey(doc).byKey), revision: doc.revision, updatedAt: doc.updatedAt, source: String(doc.source ?? ""), account: await driveAccount(token, fetchImpl) };
+}

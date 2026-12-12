@@ -95,6 +95,7 @@ Branch `feature/drive-storage` lets MoneySpace keep its data as private files in
 
 - `docs/DRIVE-STORAGE.md`: design, what is tested and how, security review.
 - `docs/REFRESH-SPEC.md`: the contract for the automation that writes `finance.json`, and the switch checklist.
+- `docs/IPHONE-CHECKLIST.md`: what to check on the phone, and when that is possible.
 
 ## Releases
 

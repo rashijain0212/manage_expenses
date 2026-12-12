@@ -11,7 +11,11 @@ export function settings(ctx) {
   const onDrive = ctx.source === "drive" && mode === "live";
   const fresh = freshness(model, today);
   const time = checkedAt ? new Date(checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "Not yet";
+  const stamp = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Not recorded" : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
   const data = panel("Data and freshness", `<dl class="facts wide">
+      ${mode === "live" ? `<div><dt>Data source</dt><dd>${onDrive ? "Google Drive files" : "Google Sheets"}</dd></div>` : ""}
+      ${onDrive ? `<div><dt>Google account</dt><dd class="wrap-any">${f.masked ? "Hidden" : esc(ctx.driveAccount || "Not reported")}</dd></div>
+      <div><dt>Last refresh written</dt><dd>${ctx.dataInfo ? `${esc(stamp(ctx.dataInfo.updatedAt))}${ctx.dataInfo.source ? `, by ${esc(ctx.dataInfo.source)}` : ""}` : "Not read yet"}</dd></div>` : ""}
       <div><dt>${onDrive ? "Drive last checked" : "Sheet last read"}</dt><dd>${mode === "sample" ? "Sample data, no sheet" : esc(time)}</dd></div>
       <div><dt>Bank data snapshot</dt><dd class="${fresh.level === "stale" || fresh.level === "unknown" ? "warn-text" : ""}">${fresh.snapshot ? `${esc(formatDate(fresh.snapshot, { year: true }))}, ${esc(relativeDays(-fresh.age))}` : "Not recorded"}</dd></div>
       <div><dt>Source of records</dt><dd>${esc(fresh.source || "Not recorded")}</dd></div>
@@ -47,7 +51,7 @@ export function settings(ctx) {
 
   const when = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Not recorded" : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" }); };
   // Where the finance data is kept, and the move from the spreadsheet to Drive.
-  const m = ui.move ?? {}, info = ctx.dataInfo;
+  const m = ui.move ?? {}, info = ctx.dataInfo, c = ui.compare ?? {};
   const storage = mode !== "live" ? "" : onDrive ? panel("Where your data is kept", `<dl class="facts wide">
       <div><dt>Storage</dt><dd>Google Drive, MoneySpace folder</dd></div>
       <div><dt>Google account</dt><dd class="wrap-any">${f.masked ? "Hidden" : esc(ctx.driveAccount || "Not reported")}</dd></div>
@@ -76,7 +80,18 @@ export function settings(ctx) {
     <p class="hint">This device still reads the spreadsheet. Switch when the refresh is writing finance.json. You can switch back at any time.</p>
     <div class="actions"><button type="button" class="btn" data-action="source-drive">Use Drive on this device</button></div>` : `<details class="vault-more" data-keep="source-drive"><summary>Files already created</summary>
       <p class="hint">If the files were created before, on this or another device, this device can read them. You will sign in again, with the account that holds them.</p>
-      <div class="actions"><button type="button" class="btn quiet" data-action="source-drive">Use Drive on this device</button></div></details>`}</div>`);
+      <div class="actions"><button type="button" class="btn quiet" data-action="source-drive">Use Drive on this device</button></div></details>`}</div>
+    <details class="vault-more" data-keep="compare-sources"><summary>Compare the spreadsheet with the Drive files</summary>
+      <p class="hint">For the days when the refresh writes both. Every record in finance.json is compared with the spreadsheet as it was last read. Only counts and names are shown.</p>
+      <div class="actions"><button type="button" class="btn quiet" data-action="compare-sources"${c.busy ? " disabled" : ""}>${c.result ? "Compare again" : "Compare now"}</button></div>
+      <div role="status" aria-live="polite">
+      ${c.busy ? '<p class="hint">Reading finance.json from Google Drive.</p>' : ""}
+      ${c.error ? `<p class="hint bad-text">${esc(c.error)}</p>` : ""}
+      ${c.result ? `<p class="lede ${c.result.same ? "" : "bad-text"}">${c.result.same ? "The same data in both." : "The two differ."}</p>
+      <p class="hint">Compared ${esc(stamp(c.at))} with finance.json revision ${esc(String(c.result.revision))}, written ${esc(stamp(c.result.updatedAt))}${c.result.source ? ` by ${esc(c.result.source)}` : ""}${f.masked ? "" : `, in ${esc(c.result.account || "an unnamed account")}`}.</p>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Records</th><th scope="col" class="r">Sheet</th><th scope="col" class="r">Drive</th><th scope="col">Result</th></tr></thead>
+      <tbody>${c.result.rows.map((r) => `<tr><td>${esc(r.name)}${!r.same && r.examples.length && !f.masked ? `<span class="meta block">${esc(r.examples.join("; "))}</span>` : ""}</td><td class="r num">${r.sheet}</td><td class="r num">${r.drive}</td><td class="${r.same ? "" : "bad-text"}">${r.same ? "Same" : `${r.onlySheet + r.onlyDrive} differ`}</td></tr>`).join("")}
+      ${c.result.totals.map((t) => `<tr><td>${esc(t.name)}</td><td></td><td></td><td class="${t.same ? "" : "bad-text"}">${t.same ? "Same" : "Differs"}</td></tr>`).join("")}</tbody></table></div>` : ""}</div></details>`);
 
   // Shows that this app can keep a private file in Drive. Invented data only.
   const t = ui.driveTest ?? {};
