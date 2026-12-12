@@ -1,20 +1,93 @@
 rules_version = '2';
+
+// MoneySpace Firestore rules.
+//
+// Two identities, and nothing else, can reach any data:
+//
+// - The owner: a Google sign-in whose UID has `owners/<uid>` with
+//   `enabled == true`. Reads the finance data. Is the only identity that
+//   can read or write the Vault.
+// - The automation: an email-and-password sign-in whose UID has
+//   `automation/<uid>` with `enabled == true` and `owner == <owner uid>`.
+//   Reads and writes that owner's finance data. Has no rule that matches
+//   the Vault, so it cannot get, list, create, update or delete there.
+//
+// `owners` and `automation` are edited in the Firebase console only.
+// Everything not matched below is denied.
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Owners are provisioned manually in the Firebase console, never by a browser.
+
+    function ownersDoc(uid) { return /databases/$(database)/documents/owners/$(uid); }
+    function automationDoc(uid) { return /databases/$(database)/documents/automation/$(uid); }
+
     function isOwner(uid) {
       return request.auth != null
         && request.auth.uid == uid
         && request.auth.token.email_verified == true
         && request.auth.token.firebase.sign_in_provider == 'google.com'
-        && exists(/databases/$(database)/documents/owners/$(uid));
+        && exists(ownersDoc(uid))
+        && get(ownersDoc(uid)).data.enabled == true;
     }
-    match /owners/{uid} {
-      allow read, write: if false;
+
+    // The automation acts for exactly one owner, named in its own record.
+    function isAutomation(uid) {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && exists(automationDoc(request.auth.uid))
+        && get(automationDoc(request.auth.uid)).data.enabled == true
+        && get(automationDoc(request.auth.uid)).data.owner == uid;
     }
-    // No access by default, including for newly registered Google accounts.
-    match /users/{uid}/{document=**} {
-      allow read, write: if isOwner(uid);
+
+    // Finance collections under users/<uid>. The Vault is not one of them.
+    function isFinance(collection) {
+      return collection in ['accounts', 'months', 'spending', 'deadlines', 'transfers', 'benefits', 'offers', 'holdings', 'cashflow', 'coverage', 'settings', 'archive', 'meta'];
+    }
+
+    // Every finance document carries its schema version and stays small.
+    function validFinance() {
+      return request.resource.data.schema == 1
+        && request.resource.data.keys().size() <= 60;
+    }
+
+    // A month of transactions: the document is named after its month.
+    function validMonth(id) {
+      return request.resource.data.month == id
+        && id.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && request.resource.data.rows is list
+        && request.resource.data.rows.size() <= 2000;
+    }
+
+    match /owners/{uid} { allow read, write: if false; }
+    match /automation/{uid} { allow read, write: if false; }
+
+    match /users/{uid}/{collection}/{id} {
+      allow get, list: if isFinance(collection) && (isOwner(uid) || isAutomation(uid));
+      allow create, update: if isFinance(collection) && isAutomation(uid) && validFinance()
+        && (collection != 'months' || validMonth(id));
+      allow delete: if isFinance(collection) && isAutomation(uid);
+    }
+
+    // One record per applied batch. Written once, never changed or removed
+    // by the automation, so the same batch cannot be applied twice and the
+    // history of what was applied cannot be rewritten.
+    match /users/{uid}/imports/{batch} {
+      allow get, list: if isOwner(uid) || isAutomation(uid);
+      allow create: if isAutomation(uid)
+        && request.resource.data.schema == 1
+        && request.resource.data.batch == batch
+        && request.resource.data.keys().hasOnly(['schema', 'batch', 'appliedAt', 'ops', 'digest', 'undo', 'undoes']);
+      allow update, delete: if false;
+    }
+
+    // The Vault: ciphertext written by the owner's browser. Owner only.
+    match /users/{uid}/vault/{id} {
+      allow get, list, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['format', 'header', 'body', 'rev'])
+        && request.resource.data.format == 'moneyspace-vault'
+        && request.resource.data.header is string && request.resource.data.header.size() <= 2000
+        && request.resource.data.body is string && request.resource.data.body.size() <= 900000
+        && request.resource.data.rev is int && request.resource.data.rev >= 1;
     }
   }
 }
