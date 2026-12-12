@@ -10,7 +10,7 @@ Status on 2026-12-11, branch `feature/drive-storage` (built on `feature/secure-v
 | App creates, reads and updates a private Drive file across sessions | Shown | Real Google, synthetic file, reported by the owner |
 | ChatGPT reads and replaces the file the app created, same file ID | Shown | Real Google, interactive, reported by ChatGPT |
 | App reads back ChatGPT's change | Not yet confirmed | The owner presses Read the test file again |
-| Vault stored as one encrypted file in Drive | Implemented | 24 unit tests, 56 browser checks against a faked Google |
+| Vault stored as one encrypted file in Drive | Implemented | 28 unit tests, 60 browser checks against a faked Google |
 | Finance file format, validation, sheet conversion | Implemented | 9 unit tests |
 | App reads finance data from Drive, with last-good handling | Implemented, behind a per-device switch | 8 unit tests, 44 browser checks against a faked Google |
 | Move screen (preview, create, switch, switch back) | Implemented | Same 44 browser checks |
@@ -19,9 +19,9 @@ Status on 2026-12-11, branch `feature/drive-storage` (built on `feature/secure-v
 | ChatGPT writing unattended on a schedule | Not shown | Prompt below |
 | The real data moved | Not done; needs the owner's approval | none |
 | iPhone Safari and installed app | Not tested | none |
-| Independent security review of the Vault | Not done | none |
+| Independent security review of the Vault and Drive code | Done once, by a separate reviewer with no part in writing it; findings below | Review plus tests for each fix |
 
-Unit tests: 160. All browser checks use a faked Google and invented data.
+Unit tests: 167. All browser checks use a faked Google and invented data.
 
 ## Which Google account
 
@@ -124,6 +124,36 @@ The encryption is the code from `feature/secure-vault`, unchanged: AES-256-GCM, 
 - Unlocking now needs Drive access, so Google may show its consent window on Unlock.
 - A second device finds the vault by name among the app's own files (Find my vault), or by pressing Create, which refuses to replace a vault that exists.
 - CVVs, card PINs and bank passwords are not stored, and there are no fields for them. A stored CVV turns a leaked vault into usable cards, and card rules forbid merchants from storing it for the same reason. Read the CVV from the card or the issuer's app when needed.
+
+## Security review, 2026-12-11
+
+A separate reviewer read the vault, Drive and finance-file code against four attackers: one who can change the files in Drive, one who supplies a malicious finance file, one with brief access to the device, and one who reads the browser's storage afterwards. No critical or high finding. The encryption, key handling, escaping of everything shown on screen, token handling and the service worker were found sound.
+
+| Finding | Severity | State |
+| --- | --- | --- |
+| A damaged vault file blocked restoring a backup | Medium | Fixed, tested |
+| A small crafted finance or manual file could exhaust memory | Medium | Fixed: limits on columns, names and file size; tested |
+| The idle lock could be skipped by the first click after a late timer | Medium | Fixed: the time limit is checked on every action |
+| A save that could not be confirmed was reported as "not saved" | Medium | Fixed: the vault locks and says the outcome is unknown; tested |
+| A failed restore left the backup's contents open | Low | Fixed, tested |
+| Restore did not ask before replacing a vault not yet read | Low | Fixed: the stored vault is read first, then the question is asked |
+| The stored vault can be swapped for an older copy of itself | Low | Partly: this device warns when the version is older than it last saw. A new device cannot tell |
+| Values could stay in a page kept for the Back button | Low | Fixed: the page is redrawn when it is hidden for good |
+| Built-in names accepted as page or table names | Low | Fixed, tested |
+| A copied value stayed on the clipboard after sign-out; extra Drive tokens not revoked | Low | Fixed |
+| Passphrase fields invited the browser to save the passphrase | Low | Fixed: fields ask not to be saved, and are emptied on lock and when the tab is hidden. Browsers may still offer |
+| Vault items follow an account ID that the finance file controls | Low | Partly: the account's name is saved inside the encrypted item and shown if it differs |
+| The Drive test could write to a real file renamed into its place | Note | Fixed, tested |
+| Stored settings could demand a very slow unlock; no frame protection | Note | Fixed: lower cap, size checked first, the app refuses to run inside a frame |
+
+Limits that remain, inherent to the design:
+
+- Anyone who obtains the ciphertext (Drive access, Drive's version history, a backup file) can guess passphrases offline. The strength is the passphrase. Changing the passphrase does not protect copies made under the old one.
+- Someone who can write to the Drive can delete, damage or roll back the vault. The app detects this only in part. Recovery depends on an encrypted backup kept outside Drive.
+- Two devices saving in the same moment can cross. Reading before and after each save narrows this and reports it; it does not remove it.
+- A browser cannot wipe memory. Clipboard clearing is best effort.
+- The app's code is served fresh on every load. A compromised deployment, or Google's sign-in script, could read the passphrase as it is typed.
+- A backup downloaded while the vault is locked is whatever is stored, not checked to open.
 
 ## One-time set-up needed from the owner
 

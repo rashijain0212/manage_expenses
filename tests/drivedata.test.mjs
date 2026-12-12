@@ -123,3 +123,14 @@ test("locate: two finance files are reported, neither is chosen; an empty Drive 
   drive.files.set("second_finance_file_id", { ...drive.files.get(where.financeId), id: "second_finance_file_id" });
   await assert.rejects(() => locate("t", drive.fetchImpl), (e) => e.code === "several");
 });
+
+test("manual records: built-in names are not tables, and oversized files are refused before download", async () => {
+  const { drive, where } = await setup();
+  for (const table of ["constructor", "toString", "__proto__", "accounts"]) assert.throws(() => parseManual(JSON.stringify({ ...emptyManual(at()), records: [{ id: "x", table, data: {} }] })), (e) => e.code === "invalid", table);
+  assert.throws(() => parseManual(JSON.stringify({ ...emptyManual(at()), records: [{ id: "x", table: "transactions", data: Object.fromEntries(Array.from({ length: 81 }, (_, i) => [`f${i}`, 1])) }] })), (e) => e.code === "invalid");
+  assert.deepEqual(await addManual("t", where.manualId, [{ id: "x", table: "constructor", data: {} }], { fetchImpl: drive.fetchImpl }), { added: 0, total: 0, revision: 1 });
+  const big = { ...drive, fetchImpl: async (u, init) => { const r = await drive.fetchImpl(u, init); if (String(u).includes("alt=media") || !String(u).includes(where.financeId)) return r; const body = await r.json(); return new Response(JSON.stringify({ ...body, size: "50000000" }), { status: 200 }); } };
+  const n = drive.calls.length;
+  await assert.rejects(() => loadData("t", where, null, { today: TODAY, fetchImpl: big.fetchImpl }), (e) => e.code === "invalid" && /larger than it should be/.test(e.message));
+  assert.ok(drive.calls.slice(n).every((c) => !/alt=media/.test(c.url)), "nothing was downloaded");
+});

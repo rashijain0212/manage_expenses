@@ -34,7 +34,7 @@ export function driveVaultStorage(getToken, id, fetchImpl = fetch) {
   if (!ID.test(id ?? "")) throw new SheetsError("not_found", "The vault file is not set.");
   return {
     async read() {
-      const text = await readText(await getToken(), id, fetchImpl);
+      const text = await readText(await getToken(), id, fetchImpl, 3_000_000);
       return text.trim() ? toRows(fromBackup(text)) : [];
     },
     async write(rows) {

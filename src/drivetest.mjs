@@ -41,6 +41,8 @@ export async function openTest(token, { fetchImpl = fetch, now = () => new Date(
 // ID, then reads it again and checks that what is stored is what was sent.
 export async function writeTest(token, id, { fetchImpl = fetch, now = () => new Date().toISOString() } = {}) {
   const before = parseStore(await readText(token, id, fetchImpl));
+  // Only ever the test file: its one invented account says so.
+  if (before.tables.accounts.length !== 1 || before.tables.accounts[0].Account !== "Test Checking") throw new StoreError("not_test", "This is not the MoneySpace test file, so it was not changed.");
   const revision = before.revision + 1;
   const next = { ...before, revision, updatedAt: now(), source: "MoneySpace app", tables: { ...before.tables, transactions: [...(before.tables.transactions ?? []), { "Transaction ID": `app-${revision}`, Date: "2026-12-02", "Amount USD": revision, Merchant: "Test Cafe", "Spending status": "Included" }] } };
   const text = JSON.stringify(next, null, 1);

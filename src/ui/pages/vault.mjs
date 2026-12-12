@@ -35,8 +35,8 @@ function setup(v) {
     <p class="vault-lede"><strong>Your full account and card details, readable only with your passphrase.</strong> ${v.sample ? "This is sample mode: the vault lives in this tab only and disappears when it closes. Use invented details." : "MoneySpace creates one encrypted file, vault.enc.json, in a MoneySpace folder in your Google Drive. Your finance data is not touched."}</p>
     ${alertBox(v.ui)}
     <form data-submit="vault-create" class="vault-form">
-      ${secret("vault-new", "Choose a passphrase", { hint: `At least ${MIN_PASSPHRASE} characters. Four or five unrelated words are strong and easy to type.`, auto: "new-password" })}
-      ${secret("vault-new2", "Type it again", { auto: "new-password" })}
+      ${secret("vault-new", "Choose a passphrase", { hint: `At least ${MIN_PASSPHRASE} characters. Four or five unrelated words are strong and easy to type.`, auto: "off" })}
+      ${secret("vault-new2", "Type it again", { auto: "off" })}
       <label class="check"><input id="vault-ack" type="checkbox"><span>I understand that a forgotten passphrase cannot be recovered and the vault would be lost.</span></label>
       <div class="actions"><button type="submit" class="btn primary"${v.busy ? " disabled" : ""}>${v.busy ? "Working" : "Create encrypted vault"}</button></div>
       ${v.sample ? "" : '<p class="hint">Google will ask for permission to see and edit only the files MoneySpace itself creates in your Drive. It cannot see the rest of your Drive.</p>'}
@@ -53,7 +53,7 @@ function locked(v) {
     <p class="vault-lede"><strong>Your details are encrypted.</strong> Enter your passphrase to read them on this device. It is not sent anywhere and not saved.</p>
     ${alertBox(v.ui)}
     <form data-submit="vault-unlock" class="vault-form">
-      ${secret("vault-pass", "Passphrase", { auto: "current-password" })}
+      ${secret("vault-pass", "Passphrase", { auto: "off" })}
       <div class="actions"><button type="submit" class="btn primary"${v.busy ? " disabled" : ""}>${v.busy ? "Unlocking" : "Unlock"}</button></div>
     </form>
     <div class="actions"><button type="button" class="btn quiet" data-action="vault-backup">Download encrypted backup</button>${v.sample ? "" : '<button type="button" class="btn quiet" data-action="vault-forget">Use a different vault</button>'}</div>
@@ -95,6 +95,10 @@ function itemBlock(item, title, sub, last4, ui, custom) {
   </li>`;
 }
 
+// The details were saved under an account name. If the account now carries
+// another name, both are shown: the numbers may belong to the earlier one.
+const savedFor = (item, a) => (item?.label && item.label !== a.name ? `${a.typeLabel} · saved when this account was named ${item.label}` : a.typeLabel);
+
 function unlocked(v, model) {
   const ui = v.ui;
   const byId = new Map(v.items.map((i) => [i.id, i]));
@@ -103,7 +107,7 @@ function unlocked(v, model) {
   for (const a of list) { const key = a.institution || a.name; groups.set(key, [...(groups.get(key) ?? []), a]); }
   const blank = (id, account) => ({ id, account, label: "", fields: {} });
   const body = [...groups].sort((a, b) => a[0].localeCompare(b[0])).map(([name, rows]) => `<section class="vault-group"><h3>${avatar(name)}<span>${esc(name)}</span><span class="meta">${esc(rows.map((a) => KIND[a.type] ?? a.typeLabel).filter((x, i, all) => all.indexOf(x) === i).join(", "))}</span></h3>
-    <ul class="vault-list">${rows.map((a) => itemBlock(byId.get(accountKey(a)) ?? blank(accountKey(a), a.id || a.name), a.name, a.typeLabel, a.number, ui, false)).join("")}</ul></section>`).join("");
+    <ul class="vault-list">${rows.map((a) => itemBlock(byId.get(accountKey(a)) ?? blank(accountKey(a), a.id || a.name), a.name, savedFor(byId.get(accountKey(a)), a), a.number, ui, false)).join("")}</ul></section>`).join("");
   const known = new Set(list.map(accountKey));
   const extra = v.items.filter((i) => !known.has(i.id));
   const adding = ui.editing === "new";
@@ -125,9 +129,9 @@ function unlocked(v, model) {
     ${restoreBlock(false)}
     <details class="vault-more" data-keep="vault-change"><summary>Change passphrase</summary>
       <form data-submit="vault-change" class="vault-form">
-        ${secret("vault-old", "Current passphrase", { auto: "current-password" })}
-        ${secret("vault-next", "New passphrase", { hint: `At least ${MIN_PASSPHRASE} characters.`, auto: "new-password" })}
-        ${secret("vault-next2", "New passphrase again", { auto: "new-password" })}
+        ${secret("vault-old", "Current passphrase", { auto: "off" })}
+        ${secret("vault-next", "New passphrase", { hint: `At least ${MIN_PASSPHRASE} characters.`, auto: "off" })}
+        ${secret("vault-next2", "New passphrase again", { auto: "off" })}
         <p class="hint">Backups made before the change still need the old passphrase.</p>
         <div class="actions"><button type="submit" class="btn">Change passphrase</button></div>
       </form></details>

@@ -23,7 +23,7 @@ const notOpen = () => new VaultError("locked", "The vault is locked.");
 export function cleanItem(item) {
   const fields = {};
   for (const [key, , max] of FIELDS) { const v = String(item?.fields?.[key] ?? "").trim().slice(0, max); if (v) fields[key] = v; }
-  return { id: String(item?.id ?? "").slice(0, 80), account: String(item?.account ?? "").slice(0, 80), label: String(item?.label ?? "").trim().slice(0, 80), fields };
+  return { id: String(item?.id ?? "").slice(0, 200), account: String(item?.account ?? "").slice(0, 200), label: String(item?.label ?? "").trim().slice(0, 80), fields };
 }
 
 export function createVault({ now = () => new Date().toISOString(), onChange = () => {} } = {}) {
@@ -102,7 +102,8 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
       await open(await deriveKey(current, envelope.header), envelope);
       const before = { key, settings };
       settings = newSettings(); key = await deriveKey(next, settings);
-      try { await commit(data); } catch (error) { key = before.key; settings = before.settings; throw error; }
+      // If the outcome is unknown the vault is already locked: nothing is put back.
+      try { await commit(data); } catch (error) { if (error.code !== "unknown") { key = before.key; settings = before.settings; } throw error; }
     },
 
     // The stored ciphertext, for the user to keep as a file. Works when locked.
@@ -119,12 +120,18 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
       const k = await deriveKey(passphrase, incoming.header);
       const plain = await open(k, incoming);
       if (!plain || !Array.isArray(plain.items)) throw vaultError("format");
-      const stored = fromRows(await storage.read());
+      // A stored file too damaged to read does not block the way back from
+      // it. The caller asks before replacing anything that is stored.
+      let stored = null;
+      try { stored = fromRows(await storage.read()); } catch (error) { if (error.code !== "format") throw error; }
+      const before = { key, settings, data, envelope };
       key = k; settings = pick(incoming.header);
       data = { items: plain.items.slice(0, MAX_ITEMS).map((i) => ({ ...cleanItem(i), updated: String(i.updated ?? "") })) };
       envelope = stored;
       // Numbered after whichever copy is newer, so other devices notice.
-      await write(Math.max(stored?.header.rev ?? 0, incoming.header.rev) + 1);
+      // A restore that did not reach storage leaves this device as it was.
+      try { await write(Math.max(stored?.header.rev ?? 0, incoming.header.rev) + 1); }
+      catch (error) { if (error.code !== "unknown") ({ key, settings, data, envelope } = before); throw error; }
       v.status = "open"; onChange();
     },
   };
@@ -138,7 +145,7 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
     if (!stored || stored.header.rev !== envelope.header.rev || stored.header.nonce !== envelope.header.nonce) throw conflict();
     const before = data;
     data = next;
-    try { await write(envelope.header.rev + 1); } catch (error) { data = before; throw error; }
+    try { await write(envelope.header.rev + 1); } catch (error) { if (error.code !== "unknown") data = before; throw error; }
     onChange();
   }
 
@@ -147,7 +154,12 @@ export function createVault({ now = () => new Date().toISOString(), onChange = (
     try {
       const sealed = await seal(key, settings, data, rev);
       await storage.write(toRows(sealed));
-      const back = fromRows(await storage.read());
+      // From here the new version may be what is stored. If it cannot be
+      // read back, the outcome is unknown: saying "not saved" would be a
+      // guess, so the vault locks and the next unlock reads what is there.
+      let back;
+      try { back = fromRows(await storage.read()); }
+      catch { v.lock(); envelope = null; v.status = "locked"; throw new VaultError("unknown", "The vault was sent, but MoneySpace could not confirm that it was stored. It is locked now. Unlock it again to see what is stored. If you were changing the passphrase, the new one may already be in effect: try it first, then the old one."); }
       if (!back || back.body !== sealed.body || back.header.nonce !== sealed.header.nonce) throw new VaultError("verify", "The vault was sent but what is stored does not match. Nothing was lost on this device: try saving again.");
       envelope = sealed;
     } finally { v.busy = false; onChange(); }

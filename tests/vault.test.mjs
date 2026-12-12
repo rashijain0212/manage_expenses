@@ -361,3 +361,66 @@ test("the page: locked shows nothing; unlocked shows dots until a field is revea
   assert.ok(editing.includes("5555 5555 5555 4444") && !editing.includes(CARD), "only the item being edited is shown in full");
   assert.doesNotMatch(closed + editing, /name="cvv"|security code<\/span>|data-field="(cvv|pin|password)"/i);
 });
+
+// ---- Found by the security review ------------------------------------------------
+
+test("restore works over a stored file that is too damaged to read", async () => {
+  const { v } = await opened();
+  await v.put(item());
+  const file = v.backup();
+  const drive = fakeDrive(); const id = await createVaultFile("t", drive.fetchImpl);
+  drive.files.get(id).text = "garbage that is not a vault";
+  const w = createVault(); w.attach(driveVaultStorage(async () => "t", id, drive.fetchImpl));
+  await assert.rejects(() => w.load(), (e) => e.code === "format");
+  await assert.rejects(() => w.restore(file, OTHER), (e) => e.code === "wrong");
+  assert.equal(drive.files.get(id).text, "garbage that is not a vault", "a backup that does not open still changes nothing");
+  await w.restore(file, PASS);
+  assert.equal(w.status, "open");
+  assert.equal(w.items[0].fields.card, CARD);
+  assert.deepEqual(leaks(drive.files.get(id).text), []);
+});
+
+test("a restore that does not reach storage leaves the open vault exactly as it was", async () => {
+  const other = createVault(); other.attach(memoryStorage()); await other.load(); await other.create(OTHER); await other.put(item("a:from-backup"));
+  const file = other.backup();
+  let fail = false; const inner = memoryStorage();
+  const storage = { read: () => inner.read(), write: async (rows) => { if (fail) throw new VaultError("write", "offline"); return inner.write(rows); }, peek: inner.peek };
+  const v = createVault(); v.attach(storage); await v.load(); await v.create(PASS); await v.put(item());
+  const stored = JSON.stringify(inner.peek());
+  fail = true;
+  await assert.rejects(() => v.restore(file, OTHER), (e) => e.code === "write");
+  assert.deepEqual(v.items.map((i) => i.id), ["a:acct-1"], "the backup's items are not left in view");
+  fail = false;
+  await v.put(item("a:second"));
+  const again = createVault(); again.attach(storage); await again.load();
+  await again.unlock(PASS);
+  assert.deepEqual(again.items.map((i) => i.id).sort(), ["a:acct-1", "a:second"], "still the original vault under the original passphrase");
+  await assert.rejects(() => createVault().restore(file, OTHER));
+  assert.notEqual(JSON.stringify(inner.peek()), stored);
+});
+
+test("when a save cannot be confirmed the vault locks and says the outcome is unknown", async () => {
+  let failRead = false; const inner = memoryStorage();
+  const storage = { read: async () => { if (failRead) throw new VaultError("network", "offline"); return inner.read(); }, write: async (rows) => { await inner.write(rows); failRead = true; } };
+  const v = createVault(); v.attach(memoryStorage()); await v.load(); await v.create(PASS);
+  // Move the vault onto the storage whose read fails right after a write.
+  await inner.write(toRows(fromBackup(v.backup())));
+  const w = createVault(); w.attach(storage); await w.load(); await w.unlock(PASS);
+  await assert.rejects(() => w.changePassphrase(PASS, OTHER), (e) => e.code === "unknown" && /new one may already be in effect/.test(e.message));
+  assert.equal(w.status, "locked");
+  assert.deepEqual(w.items, [], "nothing decrypted stays in memory");
+  await assert.rejects(() => w.put(item()), (e) => e.code === "locked");
+  failRead = false;
+  await assert.rejects(() => w.unlock(PASS), (e) => e.code === "wrong");
+  storage.write = inner.write;
+  await w.unlock(OTHER);
+  assert.equal(w.status, "open", "the new passphrase is the one in effect, as the message said it might be");
+});
+
+test("stored settings cannot demand an absurd amount of key work, and an oversized body is refused first", async () => {
+  const { v } = await opened();
+  const good = JSON.parse(v.backup());
+  for (const iterations of [2_000_001, 10_000_000, 599_999, 1]) assert.throws(() => fromBackup(JSON.stringify({ ...good, header: { ...good.header, iterations } })), (e) => e.code === "format");
+  assert.throws(() => fromBackup(JSON.stringify({ ...good, body: "A".repeat(2_000_001) })), (e) => e.code === "format");
+  assert.doesNotThrow(() => fromBackup(JSON.stringify(good)));
+});

@@ -70,3 +70,13 @@ test("a damaged, missing, shared or duplicated test file is reported and never o
   drive.files.delete(copy.id); drive.files.delete(fileId);
   await assert.rejects(() => writeTest("t", fileId, opts(drive)), (e) => e.code === "not_found");
 });
+
+test("the test only ever writes its own test file, never a real finance file moved into its place", async () => {
+  const drive = fakeDrive();
+  const { fileId } = await openTest("t", opts(drive));
+  const doc = JSON.parse(drive.files.get(fileId).text);
+  doc.tables.accounts = [{ Account: "Everyday Checking", Type: "Bank", "Balance USD": 10 }];
+  const real = JSON.stringify(doc); drive.files.get(fileId).text = real;
+  await assert.rejects(() => writeTest("t", fileId, opts(drive)), (e) => e.code === "not_test");
+  assert.equal(drive.files.get(fileId).text, real);
+});

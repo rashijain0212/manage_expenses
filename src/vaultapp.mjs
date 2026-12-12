@@ -8,6 +8,9 @@ import { VaultError, passphraseProblem } from "./vaultcrypto.mjs";
 import { createVaultFile, driveVaultStorage, findVault, memoryStorage } from "./vaultstore.mjs";
 
 export const KEY_VAULT = "moneyspace.vault";
+// The highest version of the vault this device has opened. Not secret: it
+// lets the device notice when the stored file was swapped for an older one.
+export const KEY_VAULT_REV = "moneyspace.vault.rev";
 // Without use, the vault locks. Hidden values hide again sooner.
 export const LOCK_AFTER = 5 * 60_000, LOCK_HIDDEN = 2 * 60_000, REVEAL_FOR = 30_000, CLIPBOARD_FOR = 60_000;
 
@@ -60,8 +63,10 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   }
 
   function clearSecrets() {
-    for (const t of ui.reveal.values()) clearTimeout(t);
+    for (const r of ui.reveal.values()) clearTimeout(r.timer);
     ui.reveal = new Map(); ui.editing = null; ui.draft = null; ui.confirm = null; ui.saving = false;
+    // A passphrase typed but not sent does not wait in its field.
+    if (typeof document !== "undefined") for (const el of document.querySelectorAll("input[data-hold]")) el.value = "";
   }
 
   function lock(notice = "") {
@@ -71,6 +76,26 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     vault.lock();
     if (was && notice) ui.notice = notice;
     return was;
+  }
+
+  // The time limit is checked when something is done, not only when a timer
+  // fires: a timer can run late after the device slept.
+  function overdue() {
+    if (vault.status !== "open" || now() - lastUse < LOCK_AFTER) return false;
+    lock("Locked after 5 minutes without use."); redraw();
+    return true;
+  }
+  const guarded = (table) => Object.fromEntries(Object.entries(table).map(([name, fn]) => [name, (...args) => (overdue() ? undefined : fn(...args))]));
+
+  // Remembers the newest version this device has seen of this vault, and
+  // says so when what is stored is older than that.
+  function noteRevision() {
+    const id = vaultId(), rev = vault.rev;
+    if (isSample() || !id || !rev) return;
+    const [seenId, seenRev] = String(store.get(KEY_VAULT_REV)).split(":");
+    const seen = seenId === id ? Number(seenRev) || 0 : 0;
+    if (rev < seen) ui.notice = `This is an older version of the vault (${rev}) than this device last opened (${seen}). If you did not restore a backup, the file in Drive may have been replaced. Check your items before saving anything.`;
+    else store.set(KEY_VAULT_REV, `${id}:${rev}`);
   }
 
   function armIdle() {
@@ -114,7 +139,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     ui.error = null; ui.notice = "";
     try { await work(); return true; }
     catch (error) { fail(title, error); return false; }
-    finally { ui.saving = false; armIdle(); redraw(); }
+    finally { ui.saving = false; if (vault.status === "open" && !ui.notice.startsWith("This is an older version")) noteRevision(); armIdle(); redraw(); }
   }
 
   // The Drive file for a first save: the known one, one found by name, or a
@@ -146,6 +171,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
         await needWrite();
         if (vault.status !== "locked" && await vault.load() === "none") throw new VaultError("none", "This vault file is empty. Create the vault below.");
         await vault.unlock(pass);
+        noteRevision();
       });
     },
     "vault-save": async () => {
@@ -158,7 +184,9 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
         const fields = Object.fromEntries(Object.entries(draft).filter(([k]) => k !== "label"));
         const item = id === "new"
           ? { id: `x:${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`, account: "", label: draft.label ?? "", fields }
-          : { id, account: id.startsWith("a:") ? id.slice(2) : "", label: id.startsWith("a:") ? "" : draft.label ?? existing?.label ?? "", fields };
+          // An account's item also records the account's name as it is now,
+          // inside the encrypted vault, so a later mix-up of accounts shows.
+          : { id, account: id.startsWith("a:") ? id.slice(2) : "", label: id.startsWith("a:") ? (state.model?.accounts ?? []).find((a) => `a:${a.id || a.name}` === id)?.name ?? existing?.label ?? "" : draft.label ?? existing?.label ?? "", fields };
         const empty = !Object.values(fields).some((x) => String(x ?? "").trim());
         if (empty && id.startsWith("a:")) { if (existing) await vault.remove(id); }
         else await vault.put(item);
@@ -168,8 +196,14 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     "vault-restore": async () => {
       const pass = take("vault-restore-pass"), file = $("vault-file")?.files?.[0];
       if (!file || !pass) { ui.error = { title: "The backup was not restored", text: "Choose the backup file and type its passphrase." }; redraw(); return; }
-      if (vault.status !== "none" && vault.status !== "idle" && !window.confirm("Replace the stored vault with this backup?\n\nWhat is stored now will be overwritten.")) return;
-      await run("The backup was not restored", async () => { await needWrite(); const text = await file.text(); await place(); await vault.restore(text, pass); ui.notice = "Backup restored and unlocked."; });
+      await run("The backup was not restored", async () => {
+        await needWrite(); const text = await file.text(); await place();
+        // What is stored is looked at first, so nothing is replaced unasked.
+        let damaged = false;
+        if (vault.status !== "open") { try { await vault.load(); } catch (error) { if (error.code !== "format") throw error; damaged = true; } }
+        if (damaged ? !window.confirm("The vault file stored in Drive is damaged and cannot be read.\n\nReplace it with this backup?") : vault.status !== "none" && !window.confirm("Replace the stored vault with this backup?\n\nWhat is stored now will be overwritten.")) return;
+        await vault.restore(text, pass); ui.notice = "Backup restored and unlocked.";
+      });
     },
     "vault-change": async () => {
       const current = take("vault-old"), next = take("vault-next"), again = take("vault-next2");
@@ -191,8 +225,8 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     "vault-delete": async (el) => { const id = el.dataset.id; await run("Nothing was deleted", async () => { await needWrite(); await vault.remove(id); clearSecrets(); ui.notice = "Deleted."; }); },
     "vault-reveal": (el) => {
       const ref = el.dataset.id;
-      if (ui.reveal.has(ref)) { clearTimeout(ui.reveal.get(ref)); ui.reveal.delete(ref); }
-      else if (find(ref)) ui.reveal.set(ref, setTimeout(() => { ui.reveal.delete(ref); redraw(); }, REVEAL_FOR));
+      if (ui.reveal.has(ref)) { clearTimeout(ui.reveal.get(ref).timer); ui.reveal.delete(ref); }
+      else if (find(ref)) ui.reveal.set(ref, { until: now() + REVEAL_FOR, timer: setTimeout(() => { ui.reveal.delete(ref); redraw(); }, REVEAL_FOR) });
       armIdle(); redraw();
     },
     "vault-copy": async (el) => {
@@ -202,7 +236,7 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
         await navigator.clipboard.writeText(value);
         ui.notice = "Copied. MoneySpace will try to clear the clipboard in a minute; clear it yourself if you paste elsewhere first.";
         clearTimeout(clipTimer);
-        clipTimer = setTimeout(() => { navigator.clipboard.writeText("").catch(() => {}); }, CLIPBOARD_FOR);
+        clipTimer = setTimeout(() => { clipTimer = null; navigator.clipboard.writeText("").catch(() => {}); }, CLIPBOARD_FOR);
       } catch { ui.notice = "Copy was blocked by the browser. Press Reveal and copy it by hand."; }
       armIdle(); redraw();
     },
@@ -227,12 +261,14 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   };
 
   if (typeof document !== "undefined") {
-    for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { lastUse = now(); }, { passive: true, capture: true });
+    for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { if (!overdue()) lastUse = now(); }, { passive: true, capture: true });
     document.addEventListener("visibilitychange", () => {
+      // A passphrase typed but not sent does not wait in a hidden tab.
+      if (document.hidden) for (const el of document.querySelectorAll("input[data-hold]")) el.value = "";
       if (vault.status !== "open") return;
       if (document.hidden) {
-        // Revealed values and half-typed edits do not wait in a hidden tab.
-        for (const t of ui.reveal.values()) clearTimeout(t);
+        // Revealed values do not wait in a hidden tab.
+        for (const r of ui.reveal.values()) clearTimeout(r.timer);
         ui.reveal = new Map();
         redraw();
         clearTimeout(hiddenTimer);
@@ -245,14 +281,20 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
       }
     });
     // A page kept by the browser for the Back button holds no open vault.
-    window.addEventListener("pagehide", () => { lock(); });
+    // The page is redrawn too, so no value stays in a field of the kept page.
+    window.addEventListener("pagehide", () => { lock(); redraw(); });
   }
   let lastHidden = 0;
 
+  const live = { ...actions, ...guarded(Object.fromEntries(["vault-edit", "vault-add", "vault-ask-delete", "vault-delete", "vault-reveal", "vault-copy"].map((n) => [n, actions[n]]))) };
+  const liveSubmits = { ...submits, ...guarded({ "vault-save": submits["vault-save"], "vault-change": submits["vault-change"] }) };
+
   return {
-    actions,
+    actions: live,
+    // The Drive token the vault holds apart from the session's, if any.
+    get token() { return write?.token ?? ""; },
     submit(event) {
-      const handler = submits[event.target?.dataset?.submit];
+      const handler = liveSubmits[event.target?.dataset?.submit];
       if (!handler) return false;
       event.preventDefault();
       handler();
@@ -265,11 +307,16 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
     // Leaving the Vault page locks it.
     route(page) { if (page !== "vault") { if (lock()) ui.notice = ""; ui.error = null; } },
     // The session ended or the account changed: nothing of the vault stays.
-    end() { lock(); clearTimeout(clipTimer); vault.detach(); write = null; sample = null; attachedTo = ""; ui = fresh(); },
+    end() {
+      lock();
+      // A copied value does not outlive the session on the clipboard.
+      if (clipTimer) { clearTimeout(clipTimer); clipTimer = null; globalThis.navigator?.clipboard?.writeText("").catch(() => {}); }
+      vault.detach(); write = null; sample = null; attachedTo = ""; ui = fresh();
+    },
     context() {
       ensure();
       const id = isSample() ? "" : vaultId();
-      return { status: vault.status, items: vault.items, busy: vault.busy, loading: ui.loading, sample: isSample(), known: Boolean(id), ui: { ...ui, reveal: new Set(ui.reveal.keys()) }, link: id && !state.masked ? `https://drive.google.com/file/d/${id}/view` : "" };
+      return { status: vault.status, items: vault.items, busy: vault.busy, loading: ui.loading, sample: isSample(), known: Boolean(id), ui: { ...ui, reveal: new Set([...ui.reveal].filter(([, r]) => r.until > now()).map(([ref]) => ref)) }, link: id && !state.masked ? `https://drive.google.com/file/d/${id}/view` : "" };
     },
     get status() { return vault.status; },
   };

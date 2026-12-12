@@ -117,4 +117,4 @@ export function spendingChart(spend, f, colorKey, limit = 0) {
   </div>`;
 }
 
-export const VAULT_LINK = `<p class="vault-link"><a class="btn" href="#/vault">${icon("vault")}<span>Vault directory: where full account and card details are kept</span></a></p>`;
+export const VAULT_LINK = `<p class="vault-link"><a class="btn" href="#/vault">${icon("vault")}<span>Vault: full account and card details, encrypted</span></a></p>`;

@@ -18,7 +18,7 @@ export const CIPHER = "AES-256-GCM";
 export const ITERATIONS = 600_000;
 // Stored settings outside these bounds are refused: fewer rounds would make
 // guessing cheap, and an absurd number would freeze the device.
-export const MIN_ITERATIONS = 600_000, MAX_ITERATIONS = 10_000_000;
+export const MIN_ITERATIONS = 600_000, MAX_ITERATIONS = 2_000_000;
 export const MIN_PASSPHRASE = 14;
 const BLOCK = 4096, CHUNK = 40_000, MAX_BYTES = 1_000_000;
 
@@ -150,7 +150,8 @@ export const toBackup = (envelope) => JSON.stringify({ backup: FORMAT, header: e
 export function fromBackup(textValue) {
   let parsed;
   try { parsed = JSON.parse(String(textValue ?? "")); } catch { throw vaultError("format"); }
-  if (parsed?.backup !== FORMAT || typeof parsed.body !== "string") throw vaultError("format");
+  // The size is checked before any key work or decoding is done.
+  if (parsed?.backup !== FORMAT || typeof parsed.body !== "string" || parsed.body.length > MAX_BYTES * 2) throw vaultError("format");
   checkSettings(parsed.header);
   return { header: parsed.header, body: parsed.body };
 }

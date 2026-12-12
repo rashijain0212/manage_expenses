@@ -19,6 +19,9 @@ import { StoreError } from "./src/datastore.mjs";
 import { driveAccount } from "./src/drive.mjs";
 import { addManual, loadData, locate, migrate, preview } from "./src/drivedata.mjs";
 
+// MoneySpace never runs inside another page's frame, where clicks could be steered.
+if (window.top !== window.self) { document.documentElement.textContent = ""; throw new Error("MoneySpace does not run inside a frame."); }
+
 const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit"];
 // The sidebar has room for the Vault; the phone tab bar keeps five items
@@ -256,9 +259,10 @@ function idleCheck() {
 for (const type of ["pointerdown", "keydown", "scroll"]) document.addEventListener(type, () => { lastActive = Date.now(); }, { passive: true, capture: true });
 
 function signOut({ forget = false } = {}) {
-  const token = state.session?.token;
+  // Every Google token held in memory is revoked, not only the session's.
+  const tokens = new Set([state.session?.token, driveAccess?.token, vaultApp.token].filter(Boolean));
   endSession();
-  if (token) revoke(token);
+  for (const token of tokens) revoke(token);
   if (forget) { store.remove(KEY_SHEET); state.sheetId = ""; }
   state.authProblem = null;
   location.hash = "";
@@ -379,7 +383,7 @@ function renderImport() {
 
 function route() {
   const match = location.hash.match(/^#\/(\w+)/);
-  const next = match && PAGES[match[1]] ? match[1] : "home";
+  const next = match && Object.hasOwn(PAGES, match[1]) ? match[1] : "home";
   const changed = next !== state.page;
   state.page = next;
   vaultApp.route(next);

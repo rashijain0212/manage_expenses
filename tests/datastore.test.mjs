@@ -97,3 +97,17 @@ test("a large history stays readable: 20,000 transactions", () => {
   assert.ok(Date.now() - started < 5000, `read in ${Date.now() - started} ms`);
   assert.ok(text.length < 4_000_000, `${text.length} bytes`);
 });
+
+test("a small file cannot describe a table too wide to hold in memory", () => {
+  const wide = Array.from({ length: 60 }, (_, r) => Object.fromEntries(Array.from({ length: 80 }, (_, c) => [`k${r}_${c}`, 1])));
+  const crafted = doc({ transactions: [...wide, ...Array.from({ length: 40_000 }, () => ({}))] });
+  const started = Date.now();
+  assert.match(checkStore(crafted).join(" "), /too many different fields/);
+  assert.throws(() => parseStore(JSON.stringify(crafted)), (e) => e.code === "invalid");
+  assert.ok(Date.now() - started < 3000);
+  assert.match(checkStore(doc({ transactions: [{ ["n".repeat(81)]: 1 }] })).join(" "), /field name is too long/);
+  assert.deepEqual(checkStore(doc({ transactions: [Object.fromEntries(Array.from({ length: 80 }, (_, c) => [`c${c}`, c]))] })), []);
+  // Names that exist on every object are data here, nothing more.
+  const odd = toByKey(doc({ transactions: [{ constructor: "a", toString: "b", Date: "2026-12-01" }, { Date: "2026-12-02" }] })).byKey.transactions;
+  assert.deepEqual(odd, [["constructor", "toString", "Date"], ["a", "b", "2026-12-01"], ["", "", "2026-12-02"]]);
+});

@@ -72,11 +72,19 @@ export async function fileInfo(token, id, fetchImpl = fetch) {
 
 // The file's content as text. `request` parses JSON, so the text is
 // fetched with a reader of its own that keeps the same error handling.
-export async function readText(token, id, fetchImpl = fetch) {
+export async function readText(token, id, fetchImpl = fetch, maxBytes = 25_000_000) {
   const url = new URL(`${API}/${encodeURIComponent(checkId(id))}`);
   url.searchParams.set("alt", "media");
   let text = null;
-  const capture = async (u, init) => { const response = await fetchImpl(u, init); if (!response.ok) return response; text = await response.text(); return new Response("{}", { status: 200 }); };
+  const capture = async (u, init) => {
+    const response = await fetchImpl(u, init);
+    if (!response.ok) return response;
+    // Nothing this app stores comes near the limit: more is not ours to read.
+    if (Number(response.headers?.get?.("content-length")) > maxBytes) throw bad("The file in Drive is far larger than a MoneySpace file.");
+    text = await response.text();
+    if (text.length > maxBytes) throw bad("The file in Drive is far larger than a MoneySpace file.");
+    return new Response("{}", { status: 200 });
+  };
   await request(url, token, capture);
   if (text === null) throw bad("Google returned no file content.");
   return text;

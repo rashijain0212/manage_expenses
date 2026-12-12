@@ -10,7 +10,7 @@
 // written from two places.
 
 import { createFile, createFolder, driveAccount, fileInfo, findFiles, readText, writeText, FOLDER_NAME } from "./drive.mjs";
-import { FINANCE_FILE, StoreError, fromSheet, parseStore, regressions, toByKey } from "./datastore.mjs";
+import { FINANCE_FILE, MAX_FILE_BYTES, StoreError, fromSheet, parseStore, regressions, toByKey } from "./datastore.mjs";
 import { TABS, decode } from "./schema.mjs";
 
 export const MANUAL_FILE = "manual.json", MANUAL_FORMAT = "moneyspace-manual", MANUAL_SCHEMA = 1;
@@ -39,6 +39,7 @@ export const emptyManual = (at) => ({ format: MANUAL_FORMAT, schema: MANUAL_SCHE
 
 export function parseManual(text) {
   if (typeof text !== "string" || !text.trim()) throw new StoreError("empty", "The manual records file is empty.");
+  if (text.length > MAX_FILE_BYTES) throw new StoreError("invalid", "The manual records file is too large to be a MoneySpace file.");
   let doc;
   try { doc = JSON.parse(text); } catch { throw new StoreError("corrupt", "The manual records file is not valid JSON. It may have been cut off while being written."); }
   const bad = (why) => new StoreError("invalid", `The manual records file is not in the expected form: ${why}`);
@@ -47,7 +48,8 @@ export function parseManual(text) {
   if (!Number.isSafeInteger(doc.revision) || doc.revision < 1) throw bad("revision must be a whole number, 1 or more.");
   if (!Array.isArray(doc.records) || doc.records.length > MAX_MANUAL) throw bad("records must be a list.");
   doc.records.forEach((r, i) => {
-    if (!plain(r) || typeof r.id !== "string" || !r.id || !MANUAL_TABLES[r.table] || !plain(r.data) || !Object.values(r.data).every(scalar)) throw bad(`record ${i + 1} is malformed.`);
+    const names = plain(r?.data) ? Object.keys(r.data) : null;
+    if (!plain(r) || typeof r.id !== "string" || !r.id || r.id.length > 200 || !Object.hasOwn(MANUAL_TABLES, r.table) || !names || names.length > 80 || names.some((n) => n.length > 80) || !Object.values(r.data).every(scalar)) throw bad(`record ${i + 1} is malformed.`);
   });
   return doc;
 }
@@ -78,7 +80,7 @@ export async function addManual(token, id, records, { fetchImpl = fetch, now = (
   const fresh = [];
   for (const r of records) {
     const key = `${r.table}|${r.id}`;
-    if (!r.id || !MANUAL_TABLES[r.table] || have.has(key)) continue;
+    if (!r.id || !Object.hasOwn(MANUAL_TABLES, r.table) || have.has(key)) continue;
     have.add(key); fresh.push({ id: String(r.id), table: r.table, addedAt: now(), data: r.data });
   }
   if (!fresh.length) return { added: 0, total: current.records.length, revision: current.revision };
@@ -99,6 +101,8 @@ export async function loadData(token, where, cache, { today, fetchImpl = fetch }
   if (!where?.financeId) throw new StoreError("missing", "No finance file was found in this Drive account.");
   const [fi, mi] = await Promise.all([fileInfo(token, where.financeId, fetchImpl), where.manualId ? fileInfo(token, where.manualId, fetchImpl) : null]);
   if (fi?.trashed) throw new StoreError("trashed", "finance.json is in the Trash in Google Drive. Put it back to keep using it.");
+  // An oversized file is refused before it is downloaded.
+  if (Number(fi?.size) > MAX_FILE_BYTES || Number(mi?.size) > MAX_FILE_BYTES) throw new StoreError("invalid", "A MoneySpace file in Drive is far larger than it should be, so it was not read.");
   const mark = (i) => (i && !i.trashed ? `${i.md5Checksum ?? ""}:${i.version ?? ""}:${i.modifiedTime ?? ""}` : "");
   const stamp = `${where.financeId}|${mark(fi)}|${mark(mi)}`;
   if (cache?.stamp === stamp) return cache;

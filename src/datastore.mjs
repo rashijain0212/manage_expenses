@@ -18,6 +18,10 @@ export const FINANCE_FILE = "finance.json";
 export const FORMAT = "moneyspace-finance";
 export const SCHEMA = 1;
 const MAX_RECORDS = 50_000, MAX_FIELDS = 80, MAX_TEXT = 4_000;
+// Column names across one table, and the length of a name. Without these a
+// small file could describe a table too wide to hold in memory.
+const MAX_COLUMNS = 200, MAX_NAME = 80;
+export const MAX_FILE_BYTES = 20_000_000;
 const KEYS = TABS.map((t) => t.key);
 const REQUIRED = TABS.filter((t) => !t.optional).map((t) => t.key);
 
@@ -31,6 +35,7 @@ const scalar = (v) => v === null || typeof v === "boolean" || (typeof v === "num
 // Parses the file's text. Malformed JSON is reported as such, never read as empty.
 export function parseStore(text) {
   if (typeof text !== "string" || !text.trim()) throw new StoreError("empty", "The finance file is empty.");
+  if (text.length > MAX_FILE_BYTES) throw new StoreError("invalid", "The finance file is too large to be a MoneySpace file.");
   let doc;
   try { doc = JSON.parse(text); } catch { throw new StoreError("corrupt", "The finance file is not valid JSON. It may have been cut off while being written."); }
   const problems = checkStore(doc);
@@ -53,6 +58,7 @@ export function checkStore(doc) {
   for (const [key, records] of Object.entries(doc.tables)) {
     if (!Array.isArray(records)) { if (!REQUIRED.includes(key)) out.push(`Table "${key.slice(0, 40)}" must be a list.`); continue; }
     total += records.length;
+    const columns = new Set();
     records.some((record, i) => {
       const where = `${key} record ${i + 1}`;
       if (!plain(record)) { out.push(`${where}: not an object.`); return true; }
@@ -60,6 +66,8 @@ export function checkStore(doc) {
       if (names.length > MAX_FIELDS) { out.push(`${where}: too many fields.`); return true; }
       const wrong = names.find((n) => !scalar(record[n]));
       if (wrong !== undefined) { out.push(`${where}: field "${wrong.slice(0, 40)}" must be text, a number, true, false or null.`); return true; }
+      for (const n of names) { if (n.length > MAX_NAME) { out.push(`${where}: a field name is too long.`); return true; } columns.add(n); }
+      if (columns.size > MAX_COLUMNS) { out.push(`Table "${key.slice(0, 40)}" has too many different fields.`); return true; }
       return false;
     });
   }
@@ -69,10 +77,11 @@ export function checkStore(doc) {
 
 // Records back to a header row and value rows, in first-seen column order.
 function toRows(records) {
-  const header = [];
-  for (const record of records) for (const name of Object.keys(record)) if (!header.includes(name)) header.push(name);
+  const seen = new Set();
+  for (const record of records) for (const name of Object.keys(record)) seen.add(name);
+  const header = [...seen];
   if (!header.length) return [];
-  return [header, ...records.map((record) => header.map((name) => record[name] ?? ""))];
+  return [header, ...records.map((record) => header.map((name) => (Object.hasOwn(record, name) ? record[name] ?? "" : "")))];
 }
 
 // The form the decoder reads. Reward rates in the file are the numbers as
