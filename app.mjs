@@ -23,7 +23,7 @@ import { addManual, compareWithDrive, loadData, locate, migrate, preview } from 
 // MoneySpace never runs inside another page's frame, where clicks could be steered.
 if (window.top !== window.self) { document.documentElement.textContent = ""; throw new Error("MoneySpace does not run inside a frame."); }
 
-const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Credit & Bills", vault: "Vault", settings: "Settings" };
+const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit: "Cards", vault: "Vault", settings: "Settings" };
 const NAV = ["home", "spending", "accounts", "credit", "vault"];
 // The Vault is a primary destination on every device; Settings is in the header on mobile.
 const SIDE_NAV = NAV;
@@ -332,7 +332,7 @@ function renderChrome() {
   const tools = (REGIONS.india && state.model?.india && !["settings", "vault"].includes(state.page) ? views.regionPicker(state.region) : "") + (state.page === "spending" && state.model ? views.monthPicker(context()) : "");
   if (tools !== lastTools) { $("page-tools").innerHTML = tools; lastTools = tools; }
   $("side-nav").innerHTML = navLinks(PAGES, SIDE_NAV);
-  $("tabbar").innerHTML = navLinks({ ...PAGES, credit: "Cards" });
+  $("tabbar").innerHTML = navLinks(PAGES);
   for (const el of document.querySelectorAll('[data-nav="settings"]')) state.page === "settings" ? el.setAttribute("aria-current", "page") : el.removeAttribute("aria-current");
   const hide = $("hide");
   hide.innerHTML = `${icon(state.masked ? "eyeOff" : "eye")}<span>${state.masked ? "Show amounts" : "Hide amounts"}</span>`;

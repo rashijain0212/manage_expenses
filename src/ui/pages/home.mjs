@@ -2,9 +2,9 @@
 
 import { esc, rich, panel, empty, icon } from "../html.mjs";
 import { formatDate, formatMonth } from "../../dates.mjs";
-import { deadlines as buildDeadlines, isCardPayment, isRemittance, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
+import { cards as buildCards, deadlines as buildDeadlines, isCardPayment, isRemittance, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
 import { insights, paymentPlan } from "../../planner.mjs";
-import { benefitActions } from "../../benefits.mjs";
+import { assignOffers, benefitActions, offerState } from "../../benefits.mjs";
 import { accountFinder, accountNamer, accountTitle } from "../../accountnames.mjs";
 import { moneyMoved, section } from "../../ledger.mjs";
 import { analyze } from "../../analytics.mjs";
@@ -184,8 +184,13 @@ export function home(ctx) {
 
   const spending = `<details class="panel fold area-spending" data-keep="home-spending"><summary><h2>Spending overview</h2><span class="meta">Optional detail</span></summary><div class="fold-body">${overview(ctx)}<p><a class="more" href="#/spending">All spending and transactions</a></p></div></details>`;
 
-  // At most three things to do: the next payment first, then what the data flags.
-  const next = plan[0];
+  // At most three things to do: the next payment first, then what the data
+  // flags. A payment that Upcoming payments already lists beside this panel
+  // is not named a second time; its place goes to the next thing flagged.
+  const shown = dl.slice(0, 3);
+  const paying = plan[0] && !plan[0].optional && plan[0].payBy ? buildCards(model, today).find((c) => c.name === plan[0].account)?.deadline : null;
+  const listed = Boolean(paying) && shown.some((d) => d.account === paying.account && d.due === paying.due && d.payBy === paying.payBy);
+  const next = listed ? null : plan[0];
   const todo = [
     ...(next ? [{ tone: next.tone, title: next.title, action: next.why, page: "credit/payments" }] : []),
     // Not the same advice twice: skip a tip about the card the payment step covers.
@@ -195,7 +200,25 @@ export function home(ctx) {
     ? `<ul class="insights todo">${todo.map((t) => `<li class="insight ${t.tone}"><a href="#/${esc(t.page === "credit" ? "credit/health" : t.page || "credit/payments")}"><strong>${esc(t.title)}</strong><p>${esc(t.action)}</p></a></li>`).join("")}</ul>`
     : empty("Nothing needs attention", "No rule flagged anything in the current data."), { cls: "area-insights" });
 
-  const perks = benefitActions(model, today);
+  // Home names only the benefits with a date or an action due: a fee that is
+  // not being avoided, an offer with a deadline, a reward rate that starts,
+  // ends or needs switching on. An open offer with no deadline stays with its
+  // account. Each card benefit links to the card under My cards.
+  const placed = assignOffers(model);
+  const offerFacts = new Map();
+  for (const [account, list] of [...placed.byAccount, [null, placed.unplaced]]) {
+    for (const o of list) {
+      const state = offerState(o, today);
+      if (state !== "fee" && state !== "open") continue;
+      const title = state === "fee" ? `${o.account}: avoid the maintenance fee` : `${o.account}: ${o.offer || "offer"}`;
+      const due = state === "fee" || Boolean(o.deadline);
+      offerFacts.set(title, { due: due || Boolean(offerFacts.get(title)?.due), card: account?.type === "credit" });
+    }
+  }
+  const perks = benefitActions(model, today, Infinity)
+    .filter((p) => p.page === "credit" || offerFacts.get(p.title)?.due !== false)
+    .slice(0, 3)
+    .map((p) => ({ ...p, page: p.page === "credit" || offerFacts.get(p.title)?.card ? "credit/cards" : p.page }));
   const perkPanel = perks.length ? panel("Don't miss your benefits", `<ul class="insights">${perks.map((p) => `<li class="insight mint-tone ${p.tone}"><a href="#/${p.page}"><strong>${esc(p.title)}</strong><p>${f.masked ? "Details hidden" : esc(p.text)}</p></a></li>`).join("")}</ul>`) : "";
 
   // Refunds being waited for, as the sheet's Settings tab records them by

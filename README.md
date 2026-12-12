@@ -2,7 +2,7 @@
 
 A personal finance dashboard for one person. It reads a private Google Sheet and shows where things stand, what to pay, when to pay it, and how the credit cards look. It runs entirely in the browser on GitHub Pages. There is no backend, no paid service and no bank login.
 
-Four screens: Home, Spending, Accounts, Credit & Bills. Settings sits behind the gear icon.
+Four screens: Home, Spending, Accounts, Cards. Settings sits behind the gear icon.
 
 Spending is shown for this month by default, or for the last 3 or last 6 completed months. The month in progress is left out of those two ranges. Full history, single years and custom dates are under Filters on the Spending page. Balances, payment dates and refund follow-ups do not depend on the range chosen.
 

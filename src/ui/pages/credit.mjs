@@ -1,4 +1,4 @@
-// Credit & Bills: the card guide, payments, each card and the credit report.
+// Cards: the card guide, payments, each card and the credit report.
 
 import { accountNamer } from "../../accountnames.mjs";
 import { esc, panel, ring, empty } from "../html.mjs";
@@ -11,7 +11,7 @@ import { PURCHASES, assignOffers, cardBenefits, isMultiplier, formatRate, isConf
 import { serviceOf } from "../../merchants.mjs";
 import { STATE_TONE, CARD_TONES, billRow, planKind, insightItem, offerList, note , ageText } from "./shared.mjs";
 
-// ---- Credit & Bills ---------------------------------------------------------
+// ---- Cards ------------------------------------------------------------------
 
 // The next few weeks as a strip of days: filled is your own pay-by date,
 // outlined is the issuer's official due date.
