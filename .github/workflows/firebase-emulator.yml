@@ -22,4 +22,4 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Rules and relay tests
-        run: npx -y firebase-tools@13 emulators:exec --only auth,firestore --project demo-moneyspace "node --test tests-firebase/"
+        run: npx -y firebase-tools@13 emulators:exec --only auth,firestore --project demo-moneyspace "node --test --test-concurrency=1 tests-firebase/rules.test.mjs tests-firebase/relay.test.mjs"

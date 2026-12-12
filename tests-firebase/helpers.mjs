@@ -1,5 +1,5 @@
 // Helpers for tests that run against the Firebase emulators. Run with:
-//   npx firebase-tools emulators:exec --only auth,firestore --project demo-moneyspace "node --test tests-firebase/"
+//   npx firebase-tools emulators:exec --only auth,firestore --project demo-moneyspace "node --test --test-concurrency=1 tests-firebase/rules.test.mjs tests-firebase/relay.test.mjs"
 // "demo-" projects exist only in the emulator. Every value is invented.
 
 import { toFields } from "../relay/firestore.mjs";
