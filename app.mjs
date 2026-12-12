@@ -352,7 +352,9 @@ async function driveTest(work, choose = false) {
   const kept = state.ui.driveTest?.result ?? null;
   state.ui.driveTest = { busy: true, result: kept }; render();
   try {
-    if (choose || !driveAccess || Date.now() >= driveAccess.expiresAt - 30_000) driveAccess = await requestVaultWrite(Date.now(), { choose });
+    // The first request of a session always shows Google's account list, so
+    // the Drive account is chosen on purpose, never assumed.
+    if (choose || !driveAccess || Date.now() >= driveAccess.expiresAt - 30_000) driveAccess = await requestVaultWrite(Date.now(), { choose: choose || !driveAccess });
     state.ui.driveTest = { result: await work(driveAccess.token, kept) };
   } catch (error) {
     state.ui.driveTest = { result: kept, error: error instanceof StoreError ? error.message : DRIVE_TEXT[error?.code] ?? (explain(error).text || "Try again in a moment.") };

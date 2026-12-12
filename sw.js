@@ -2,9 +2,9 @@
 // opens quickly and can show its own offline message. It never touches Google
 // requests, so no token, API response or financial data is ever cached.
 
-const CACHE = "moneyspace-shell-v26";
+const CACHE = "moneyspace-shell-v27";
 const SHELL = [
-  "./", "./index.html", "./styles.css?v=26", "./app.mjs?v=26", "./manifest.webmanifest",
+  "./", "./index.html", "./styles.css?v=27", "./app.mjs?v=27", "./manifest.webmanifest",
   "./src/analytics.mjs", "./src/auth.mjs", "./src/calc.mjs", "./src/benefits.mjs", "./src/dates.mjs", "./src/datastore.mjs", "./src/drive.mjs", "./src/drivetest.mjs", "./src/importer.mjs", "./src/money.mjs",
   "./src/planner.mjs", "./src/refresh.mjs", "./src/sample.mjs", "./src/schema.mjs", "./src/sheets.mjs",
   "./src/ledger.mjs", "./src/ui/html.mjs", "./src/ui/views.mjs", "./src/vault.mjs", "./src/vaultapp.mjs", "./src/vaultcrypto.mjs", "./src/vaultstore.mjs",

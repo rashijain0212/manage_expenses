@@ -49,8 +49,9 @@ export function settings(ctx) {
   const when = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Not recorded" : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" }); };
   const drive = mode !== "live" ? "" : panel("Drive storage test", `
     <p class="hint">Creates and reads one test file of invented data, finance.test.json, in a MoneySpace-Test folder in your Google Drive. Your finance data and your vault are not involved. Google asks for access to files MoneySpace creates, and to nothing else in your Drive.</p>
+    <p class="hint">Google will ask which account to use. Choose the account your automatic refresh is connected to. It can be a different account from the one that owns the spreadsheet.</p>
     <div class="actions"><button type="button" class="btn" data-action="drive-test-open"${t.busy ? " disabled" : ""}>${t.result ? "Read the test file again" : "Check Drive"}</button>${t.result ? `<button type="button" class="btn quiet" data-action="drive-test-write"${t.busy ? " disabled" : ""}>Write a test change</button><button type="button" class="btn quiet" data-action="drive-test-account"${t.busy ? " disabled" : ""}>Use another Google account</button>` : ""}</div>
-    ${t.result ? '<p class="hint">The refresh can reach this file only if it is connected to the Drive account shown below.</p>' : ""}
+    ${t.result ? '<p class="hint">The refresh can reach this file only if it is connected to the Drive account shown below. The test file lives in that account only.</p>' : ""}
     <div role="status" aria-live="polite">
     ${t.busy ? '<p class="hint">Working with Google Drive.</p>' : ""}
     ${t.error ? `<p class="hint bad-text">${esc(t.error)}</p>` : ""}
