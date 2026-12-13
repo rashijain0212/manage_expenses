@@ -1197,6 +1197,372 @@ function regressions(previous, next, today) {
 return { FINANCE_FILE, FORMAT, SCHEMA, MAX_FILE_BYTES, StoreError, parseStore, checkStore, toByKey, fromSheet, regressions };
 })();
 
+// ---- src/calc.mjs
+__m.calc = (function () {
+// Pure financial calculations over the decoded model. All amounts are integer
+// cents; null always means "unknown" and is never silently treated as zero.
+
+const { sumCents } = __m.money;
+const { addDays, daysBetween, parseDate, previousMonth, formatMonth } = __m.dates;
+const { setting } = __m.schema;
+
+const DEFAULT_BUFFER_DAYS = 2;
+const DUE_SOON_DAYS = 7;
+
+const squash = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+const firstWord = (s) => String(s ?? "").trim().toLowerCase().split(/\s+/)[0] || "";
+
+function sameAccount(label, account) {
+  const a = squash(label), b = squash(account.name);
+  if (!a || !b) return false;
+  // An Account ID or the exact name is the account. A partial name is only
+  // accepted when it is not exactly some other account.
+  if (a === b || (account.id && a === squash(account.id))) return true;
+  if (account.others?.includes(a)) return false;
+  if (a.includes(b) || b.includes(a)) return true;
+  // The issuer alone names a card only when it has one card.
+  return account.type === "credit" && account.soleIssuer !== false && firstWord(label) === firstWord(account.institution) && firstWord(label).length > 2;
+}
+
+// ---- Balances -------------------------------------------------------------
+
+function totals(model) {
+  const of = (type) => model.accounts.filter((a) => a.type === type);
+  const known = (list) => list.filter((a) => a.balance !== null);
+  const bank = of("bank"), investment = of("investment"), credit = of("credit");
+  const missing = model.accounts.filter((a) => a.type !== "other" && a.balance === null);
+  const cash = sumCents(known(bank).map((a) => a.balance));
+  const investments = sumCents(known(investment).map((a) => a.balance));
+  const debt = sumCents(known(credit).map((a) => a.balance));
+  const loans = sumCents(known(of("loan")).map((a) => a.balance));
+  const liabilities = sumCents(known(of("liability")).map((a) => a.balance));
+  // Per group: how many balances are recorded. A group with none recorded has
+  // no total to show, which is different from a total of zero.
+  const coverage = Object.fromEntries(["bank", "investment", "credit", "loan", "liability"].map((type) => [type, { count: of(type).length, known: known(of(type)).length }]));
+  return {
+    cash, investments, debt, loans, liabilities, coverage,
+    netWorth: cash + investments - debt - loans - liabilities,
+    partial: missing.length > 0,
+    missing,
+    hasAccounts: model.accounts.some((a) => a.type !== "other"),
+    counts: { bank: bank.length, investment: investment.length, credit: credit.length, loan: of("loan").length, liability: of("liability").length },
+  };
+}
+
+// ---- Credit ---------------------------------------------------------------
+
+function utilization(balance, limit) {
+  if (balance === null || limit === null || limit <= 0) return null;
+  return Math.max(0, balance) / limit;
+}
+
+// Smallest balance reduction that brings the card to `target` (0.3 = 30%).
+function payToReach(balance, limit, target) {
+  if (balance === null || limit === null || limit <= 0) return null;
+  return Math.max(0, balance - Math.floor(limit * target));
+}
+
+function utilizationAfter(balance, limit, payment) {
+  if (balance === null || limit === null || limit <= 0) return null;
+  return Math.max(0, balance - Math.max(0, payment)) / limit;
+}
+
+function aggregateUtilization(cards) {
+  const included = cards.filter((c) => c.utilization !== null);
+  const excluded = cards.filter((c) => c.utilization === null);
+  const balance = sumCents(included.map((c) => Math.max(0, c.balance)));
+  const limit = sumCents(included.map((c) => c.limit));
+  return {
+    ratio: included.length && limit > 0 ? balance / limit : null,
+    balance, limit, included, excluded,
+    complete: excluded.length === 0 && included.length > 0,
+  };
+}
+
+function isPaid(status) {
+  const s = String(status ?? "").toLowerCase();
+  // Paid only when the status says so plainly. Any word that qualifies it
+  // ("not yet paid", "paid minimum", "prior statement paid", "paid?") means
+  // the bill is still open: showing a paid bill costs nothing, hiding an
+  // unpaid one costs a late fee.
+  return /\bpaid\b/.test(s) && !/\b(not|yet|un|unpaid|minimum|min|prior|previous|last|partial|partly|part|verify|check|confirm|pending|scheduled|due|to be|if|when)\b|\?|un-?paid/.test(s);
+}
+
+// Deadlines keep the issuer's due date and the personal target date apart.
+function deadlines(model, today) {
+  const list = model.deadlines.map((d) => {
+    const payBy = d.payBy ?? (d.due ? addDays(d.due, -DEFAULT_BUFFER_DAYS) : null);
+    const paid = isPaid(d.status);
+    const daysToDue = d.due ? daysBetween(today, d.due) : null;
+    const daysToPayBy = payBy ? daysBetween(today, payBy) : null;
+    let state = "upcoming";
+    if (paid) state = "paid";
+    else if (!d.due) state = "undated";
+    else if (daysToDue < 0) state = "overdue";
+    else if (daysToPayBy < 0) state = "past-target";
+    else if (daysToPayBy <= DUE_SOON_DAYS) state = "due-soon";
+    // The sheet says the earlier statement is settled and the next amount is
+    // not out yet: nothing is owed on these dates, so they never escalate.
+    if (!paid && d.statement === null && /\b(prior|previous|last)\b.*\bpaid\b/i.test(String(d.status ?? "")) && state !== "undated") state = "upcoming";
+    return {
+      ...d, payBy, paid, daysToDue, daysToPayBy, state,
+      bufferSource: d.payBy ? "sheet" : d.due ? "default" : null,
+      amountDue: d.statement,
+    };
+  });
+  const rank = (d) => (d.state === "paid" ? 2 : d.payBy ? 0 : 1);
+  return list.sort((a, b) => rank(a) - rank(b) || String(a.payBy).localeCompare(String(b.payBy)));
+}
+
+const openDeadlines = (list) => list.filter((d) => d.state !== "paid");
+
+function isCardPayment(transfer) {
+  return /card|repay/i.test(transfer.type) || /card payment|repayment/i.test(transfer.description);
+}
+
+function isRemittance(transfer) {
+  return /international|remit/i.test(transfer.type) || /crobo/i.test(transfer.description);
+}
+
+// Latest dated row in the card's activity tab, when it has one. Activity
+// history is separate from the live balance: one can exist without the other.
+const ledgerRows = (model, account) => (model.hasLedger ? model.transactions.filter((r) => r.account && (r.account === account.name || (account.id && squash(r.accountId) === squash(account.id)))) : /zolve/i.test(account.name) || /zolve/i.test(account.institution) ? model.zolve : []);
+
+function activityThrough(model, account) {
+  const dates = ledgerRows(model, account).map((r) => r.date).filter(Boolean).sort();
+  return dates.length ? { date: dates[dates.length - 1], count: dates.length } : null;
+}
+
+function lastPayment(model, account) {
+  const found = [];
+  for (const row of ledgerRows(model, account)) if (row.type === "payment" && row.kind !== "reversal" && row.date) found.push({ date: row.date, amount: row.amount === null ? null : Math.abs(row.amount), source: "Transactions" });
+  for (const row of model.transfers) {
+    if (row.date && isCardPayment(row) && (sameAccount(row.description, account) || squash(row.description).includes(squash(firstWord(account.institution))))) {
+      found.push({ date: row.date, amount: row.amount === null ? null : Math.abs(row.amount), source: "Transfers" });
+    }
+  }
+  found.sort((a, b) => b.date.localeCompare(a.date));
+  return found[0] ?? null;
+}
+
+// Optional per-card facts can live in Settings, e.g. "Statement closing - Apple Card".
+function cardSetting(model, account, pattern) {
+  for (const [key, value] of Object.entries(model.settings)) {
+    if (pattern.test(key) && squash(key).includes(squash(account.name)) && value) return value;
+  }
+  return "";
+}
+
+function cards(model, today) {
+  const allDeadlines = deadlines(model, today);
+  return model.accounts.filter((a) => a.type === "credit").map((account) => {
+    const mine = allDeadlines.filter((d) => sameAccount(d.account, account));
+    const deadline = mine.find((d) => d.state !== "paid") ?? mine[mine.length - 1] ?? null;
+    const missing = [];
+    if (account.balance === null) missing.push("current balance");
+    if (account.limit === null) missing.push("credit limit");
+    if (!deadline || !deadline.due) missing.push("payment due date");
+    if (deadline && deadline.statement === null) missing.push("statement balance");
+    if (deadline && deadline.minimum === null) missing.push("minimum payment");
+    const closing = parseDate(cardSetting(model, account, /clos/i));
+    if (!closing) missing.push("statement closing date");
+    const apr = cardSetting(model, account, /apr|interest/i);
+    return {
+      ...account,
+      available: account.balance !== null && account.limit !== null ? account.limit - account.balance : null,
+      utilization: utilization(account.balance, account.limit),
+      deadline, closing, apr,
+      lastPayment: lastPayment(model, account),
+      activityThrough: activityThrough(model, account),
+      missing,
+    };
+  });
+}
+
+// ---- Spending -------------------------------------------------------------
+
+const isHousing = (category) => /\brent\b|housing|mortgage/i.test(category);
+
+// Housing for one sheet: the usual words, plus any categories the Settings
+// row "Housing categories" lists.
+const housingTests = new WeakMap();
+function housingTest(model) {
+  if (!housingTests.has(model)) {
+    const own = setting(model, "Housing categories").split(/[,;]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    housingTests.set(model, (category) => isHousing(category) || own.includes(String(category).trim().toLowerCase()));
+  }
+  return housingTests.get(model);
+}
+
+// A Settings value for the country in view. India reads only keys that start
+// with "India", so a note written about US data never appears there.
+function regionSetting(model, ...keys) {
+  return model.currency === "INR" ? setting(model, ...keys.map((k) => `India ${k.charAt(0).toLowerCase()}${k.slice(1)}`), ...keys.map((k) => `India ${k}`)) : setting(model, ...keys);
+}
+
+// How an account's figures reach the sheet. A statement that arrives by
+// email is still a statement: only a live feed counts as connected.
+function sourceKind(source) {
+  const s = String(source ?? "").toLowerCase();
+  if (/gmail|e-?mail|inbox/.test(s)) return "Email statement";
+  if (/statement|upload|pdf|csv|import|export|report|certificate/.test(s)) return "Uploaded statement";
+  if (/manual|pasted|entered|typed|screenshot|by hand/.test(s)) return "Manual entry";
+  if (/connect|live|sync|plaid|api|linked|feed/.test(s)) return "Live connection";
+  return s ? "Manual entry" : "Not recorded";
+}
+
+function months(model) {
+  return [...new Set(model.spending.map((r) => r.month))].sort().reverse();
+}
+
+function monthSpending(model, month) {
+  const rows = model.spending.filter((r) => r.month === month);
+  const map = new Map();
+  for (const row of rows) {
+    const entry = map.get(row.category) ?? { category: row.category, amount: 0, sources: new Set(), housing: housingTest(model)(row.category) };
+    entry.amount += row.amount;
+    if (row.source) entry.sources.add(row.source);
+    map.set(row.category, entry);
+  }
+  const categories = [...map.values()].map((c) => ({ ...c, sources: [...c.sources] })).sort((a, b) => b.amount - a.amount);
+  const total = sumCents(categories.map((c) => c.amount));
+  const housing = sumCents(categories.filter((c) => c.housing).map((c) => c.amount));
+  return { month, rows, categories, total, housing, excludingHousing: total - housing, hasData: rows.length > 0, sources: monthSources(rows) };
+}
+
+// Institutions a month's rows come from, by the first word of the Source
+// column ("Red Card refund" and "Red Card" are one source).
+function monthSources(rows) {
+  const names = new Map();
+  for (const row of rows) {
+    const word = (row.source ?? "").trim().split(/\s+/)[0];
+    if (word) names.set(word.toLowerCase(), word);
+  }
+  return [...names.values()].sort();
+}
+
+// A month recorded from a single institution, while the sheet has months with
+// several, is treated as incomplete: it holds one card's history, not all
+// spending. Returns that institution's name, or null.
+function limitedCoverage(model, month) {
+  // A month the sheet declares complete is taken at its word, and so is a
+  // month whose figures come from the transaction ledger.
+  if (completeMonths(model)?.has(month) || model.spendingBasis?.get(month)?.basis === "ledger") return null;
+  const own = monthSpending(model, month).sources;
+  if (own.length !== 1) return null;
+  const widest = Math.max(...months(model).map((m) => monthSpending(model, m).sources.length));
+  return widest > 1 ? own[0] : null;
+}
+
+// Months the sheet declares as fully recorded, from the Settings row
+// "Complete spending months" (for India, "India complete spending months"):
+// months as YYYY-MM, separated by commas, with "2026-06 to 2026-11" for a
+// range. Null when the row is absent, so nothing is assumed either way.
+function completeMonths(model) {
+  const raw = regionSetting(model, "Complete spending months", "Complete months");
+  if (!raw.trim()) return null;
+  const out = new Set();
+  for (const part of raw.split(/[,;]/)) {
+    const found = part.match(/\d{4}-\d{2}/g) ?? [];
+    if (found.length === 2 && /to|through|\.\.|–|—|-\s*\d{4}/i.test(part.replace(found[0], ""))) {
+      for (let m = found[0]; m <= found[1]; m = nextMonth(m)) out.add(m);
+    } else found.forEach((m) => out.add(m));
+  }
+  return out;
+}
+const nextMonth = (m) => { const [y, mo] = m.split("-").map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`; };
+
+// A month is partial while it is still in progress on the snapshot date.
+function isPartialMonth(month, today) {
+  return month >= today.slice(0, 7);
+}
+
+// Only complete months are compared. A month in progress gets no delta.
+function monthComparison(model, month, today, { noHousing = false } = {}) {
+  const amount = (s) => (noHousing ? s.excludingHousing : s.total);
+  const previous = previousMonth(month);
+  const prior = monthSpending(model, previous);
+  const current = monthSpending(model, month);
+  const partial = isPartialMonth(month, today);
+  if (!prior.hasData) return { available: false, reason: "No earlier month is recorded to compare with.", previous, partial };
+  // What the earlier month's total covers, so it is never called a full
+  // month when it holds one card's history.
+  const priorLimited = limitedCoverage(model, previous);
+  if (partial) return { available: false, reason: "This month is still in progress, so it is not compared yet.", previous, partial, priorTotal: amount(prior), priorLimited };
+  // Where the sheet says which months are complete, only those are compared.
+  const complete = completeMonths(model);
+  const open = complete ? [month, previous].filter((m) => !complete.has(m)) : [];
+  if (open.length) return { available: false, reason: `${open.map(formatMonth).join(" and ")} ${open.length > 1 ? "are" : "is"} not recorded in full, so the two months are not compared.`, previous, partial };
+  // One-institution months are not comparable with months that cover more.
+  const limited = [month, previous].filter((m) => limitedCoverage(model, m));
+  if (limited.length && current.sources.join() !== prior.sources.join()) {
+    const m = limited[0];
+    return { available: false, reason: `${formatMonth(m)} has ${limitedCoverage(model, m)} spending only, so the two months are not compared.`, previous, partial };
+  }
+  return { available: true, previous, partial, priorTotal: amount(prior), delta: amount(current) - amount(prior) };
+}
+
+function categoryAmount(model, month, pattern) {
+  return sumCents(model.spending.filter((r) => r.month === month && pattern.test(r.category)).map((r) => r.amount));
+}
+
+// ---- Freshness ------------------------------------------------------------
+
+function freshness(model, today) {
+  // Each country has its own date; India never borrows the US one.
+  const raw = regionSetting(model, "Data refreshed", "Snapshot", "Snapshot date", "Last updated");
+  const snapshots = model.accounts.map((a) => a.snapshot).filter(Boolean).sort();
+  const newest = snapshots[snapshots.length - 1] ?? null;
+  const snapshot = parseDate(raw) ?? newest;
+  const age = snapshot ? daysBetween(snapshot, today) : null;
+  const level = age === null ? "unknown" : age <= 2 ? "fresh" : age <= 7 ? "aging" : "stale";
+  const lagging = model.accounts.filter((a) => a.type !== "other" && (!a.snapshot || (newest && daysBetween(a.snapshot, newest) >= 3)));
+  return { snapshot, age, level, label: raw, lagging, source: regionSetting(model, "Source", "Data source") };
+}
+
+// ---- Spending over a period -------------------------------------------------
+
+// The months a period covers, oldest first. Calendar months counted back from
+// today's month; only months that have rows are returned.
+function periodMonths(model, today, period, from = null, to = null) {
+  const all = months(model).slice().reverse();
+  if (!all.length) return [];
+  const current = today.slice(0, 7);
+  if (period === "custom") {
+    const lo = from && to && from > to ? to : from, hi = from && to && from > to ? from : to;
+    return all.filter((m) => (!lo || m >= lo) && (!hi || m <= hi));
+  }
+  if (period === "year") return all.filter((m) => m.startsWith(current.slice(0, 4)));
+  const count = period === "3" ? 3 : period === "6" ? 6 : 1;
+  if (count === 1) return [all.includes(current) ? current : all[all.length - 1]];
+  // Completed months only: the month in progress is not one of them.
+  const wanted = [previousMonth(current)];
+  while (wanted.length < count) wanted.push(previousMonth(wanted[wanted.length - 1]));
+  return all.filter((m) => wanted.includes(m));
+}
+
+// Totals, monthly figures and category totals for a list of months. Each
+// month says whether it is still in progress or holds one institution only,
+// so an incomplete month is never read as a complete one.
+function periodSpending(model, list, today) {
+  const per = [...list].sort().map((month) => {
+    const s = monthSpending(model, month);
+    return { month, total: s.total, housing: s.housing, other: s.excludingHousing, categories: s.categories, hasData: s.hasData, limited: limitedCoverage(model, month), partial: isPartialMonth(month, today) };
+  }).filter((m) => m.hasData);
+  const cats = new Map();
+  per.forEach((m, i) => m.categories.forEach((c) => {
+    const entry = cats.get(c.category) ?? { category: c.category, amount: 0, housing: c.housing, byMonth: per.map(() => 0) };
+    entry.amount += c.amount;
+    entry.byMonth[i] += c.amount;
+    cats.set(c.category, entry);
+  }));
+  const total = sumCents(per.map((m) => m.total)), housing = sumCents(per.map((m) => m.housing));
+  return { months: per, categories: [...cats.values()].sort((a, b) => b.amount - a.amount), total, housing, other: total - housing };
+}
+
+return { DEFAULT_BUFFER_DAYS, DUE_SOON_DAYS, sameAccount, totals, utilization, payToReach, utilizationAfter, aggregateUtilization, deadlines, openDeadlines, isCardPayment, isRemittance, cards, isHousing, housingTest, regionSetting, sourceKind, months, monthSpending, limitedCoverage, completeMonths, isPartialMonth, monthComparison, categoryAmount, freshness, periodMonths, periodSpending };
+})();
+
 // ---- refresh-engine/staging.mjs
 __m.staging = (function () {
 // The staging contract: what every source delivers, whatever it is.
@@ -1230,7 +1596,11 @@ function toCentsExact(value) {
 
 // What a payload of each kind must hold. Returns the reason it does not, or "".
 const SHAPES = {
-  // outflowCents: money that left the account is positive, money that arrived is negative.
+  // outflowCents: money that left the account, or a card purchase, is positive;
+  // money that arrived, or a card refund, is negative. What the money was for
+  // is a separate matter and is not decided here.
+  // Optional: merchant, type, reference, and `evidence` (the provider's own
+  // amount, description and identifier, and the rule that turned them into this).
   transaction: (p) => (!day(p.date) ? "date" : !cents(p.outflowCents) ? "outflowCents" : typeof p.description !== "string" || p.description.length > 400 ? "description" : p.pending === true ? "pending records are not staged" : ""),
   // role says which way the balance counts: money held, or money owed.
   balance: (p) => (!cents(p.balanceCents) ? "balanceCents" : p.role !== "asset" && p.role !== "debt" ? "role" : ""),
@@ -1287,21 +1657,21 @@ function checkRun(run, records) {
 const stage = (runId, kind, accountId, sourceId, asOf, payload) => ({ runId, kind, accountId: String(accountId), sourceId: String(sourceId), asOf, payload: JSON.stringify(payload) });
 
 // The manifest for records already staged: counts are taken from the records themselves.
-function manifest({ runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped = 0, removedBySource = [] }, records) {
+function manifest({ runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped = 0, pending = {}, removedBySource = [] }, records) {
   const declared = {};
   for (const r of records) declared[r.kind] = (declared[r.kind] ?? 0) + 1;
-  return { runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped, removedBySource, declared, complete: true };
+  return { runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped, pending, removedBySource, declared, complete: true };
 }
 
 // Rows as they sit in the two staging tabs, back to a run and its records.
-const RUN_COLUMNS = ["run_id", "provider", "source", "started_at", "finished_at", "accounts_expected", "accounts_returned", "pages", "pending_skipped", "removed_by_source", "declared", "complete"];
+const RUN_COLUMNS = ["run_id", "provider", "source", "started_at", "finished_at", "accounts_expected", "accounts_returned", "pages", "pending_skipped", "pending_by_account", "removed_by_source", "declared", "complete"];
 const RECORD_COLUMNS = ["run_id", "kind", "account_id", "source_id", "as_of", "payload"];
 const json = (v, fallback) => { try { return JSON.parse(String(v)); } catch { return fallback; } };
 function runFromRow(row) {
   const get = (name) => row[RUN_COLUMNS.indexOf(name)];
-  return { runId: String(get("run_id") ?? ""), provider: String(get("provider") ?? ""), source: String(get("source") ?? ""), startedAt: String(get("started_at") ?? ""), finishedAt: String(get("finished_at") ?? ""), accountsExpected: json(get("accounts_expected"), null), accountsReturned: json(get("accounts_returned"), null), pages: json(get("pages"), null), pendingSkipped: Number(get("pending_skipped") ?? 0) || 0, removedBySource: json(get("removed_by_source"), []), declared: json(get("declared"), null), complete: String(get("complete") ?? "").trim().toLowerCase() === "true" };
+  return { runId: String(get("run_id") ?? ""), provider: String(get("provider") ?? ""), source: String(get("source") ?? ""), startedAt: String(get("started_at") ?? ""), finishedAt: String(get("finished_at") ?? ""), accountsExpected: json(get("accounts_expected"), null), accountsReturned: json(get("accounts_returned"), null), pages: json(get("pages"), null), pendingSkipped: Number(get("pending_skipped") ?? 0) || 0, pending: json(get("pending_by_account"), {}), removedBySource: json(get("removed_by_source"), []), declared: json(get("declared"), null), complete: String(get("complete") ?? "").trim().toLowerCase() === "true" };
 }
-const runToRow = (run) => [run.runId, run.provider, run.source ?? "", run.startedAt ?? "", run.finishedAt, JSON.stringify(run.accountsExpected), JSON.stringify(run.accountsReturned), JSON.stringify(run.pages), String(run.pendingSkipped ?? 0), JSON.stringify(run.removedBySource ?? []), JSON.stringify(run.declared), "true"];
+const runToRow = (run) => [run.runId, run.provider, run.source ?? "", run.startedAt ?? "", run.finishedAt, JSON.stringify(run.accountsExpected), JSON.stringify(run.accountsReturned), JSON.stringify(run.pages), String(run.pendingSkipped ?? 0), JSON.stringify(run.pending ?? {}), JSON.stringify(run.removedBySource ?? []), JSON.stringify(run.declared), "true"];
 const recordFromRow = (row) => ({ runId: String(row[0] ?? ""), kind: String(row[1] ?? ""), accountId: String(row[2] ?? ""), sourceId: String(row[3] ?? ""), asOf: String(row[4] ?? ""), payload: String(row[5] ?? "") });
 const recordToRow = (r) => [r.runId, r.kind, r.accountId, r.sourceId, r.asOf, r.payload];
 
@@ -1317,36 +1687,63 @@ __m.engine = (function () {
 // answer every time: what would change, what was held back and why, and
 // whether the result may be written. It never writes; commit.mjs does.
 //
-// What it will not do: remove a record, change a record that already
-// exists, write an account that is not on the list, or read a source's
-// silence as "nothing happened".
+// What it will not do: remove a record, change a record without a recorded
+// and approved correction, write an account that is not on the list, or
+// read a source's silence as "nothing happened".
+//
+// Amounts are whole cents. Money out of an account, or a card purchase, is
+// positive; money in, or a card refund, is negative. Whether a record is
+// spending is a separate field (Included, Excluded, Review) and never
+// follows from the sign.
 
 const { checkStore, regressions } = __m.datastore;
 const { checkRun, readRecord, toCentsExact } = __m.staging;
 
-const ENGINE_VERSION = 1;
+const ENGINE_VERSION = 2;
 const T = "transactions", A = "accounts", ID = "Transaction ID";
 
 const DEFAULTS = {
-  accounts: {},        // "<provider>:<account id>" -> { name } or { protected: true }
+  accounts: {},        // "<provider>:<account id>" -> { name, reconcile? } or { protected: true }
   rules: [],           // [{ pattern, account?, set: { Category, Type, "Spending status" } }], first match wins
-  decisions: {},       // "<provider>:<source id>" -> "new" or an existing Transaction ID
+  decisions: {},       // see DECISIONS below
   matchDays: 3,        // how far apart two providers may date the same transaction
-  autoMatchDays: 0,    // matched without asking only when the dates are this close
   staleDays: 4,
-  reconcile: "report", // or "block": refuse a run whose balance movement does not add up
+  corrections: "hold", // or "apply": take a source's amendment without asking
   ownerColumns: ["Category", "Subcategory", "Type", "Merchant", "Spending status", "Original category", "Category confidence", "Transfer reference", "Review note"],
 };
+// DECISIONS, all made by the owner in the private list:
+//   "<provider>:<source id>"            -> "new" | an existing Transaction ID   (a held possible duplicate)
+//   "reconcile:<provider>:<account id>" -> "accept"                             (a blocked account)
+//   "correct:<Transaction ID>:<n>"      -> "apply" | "ignore"                   (a source's correction)
 
-const emptyState = () => ({ engine: ENGINE_VERSION, revision: 0, digest: "", aliases: {}, consumed: [], rejected: [], balances: {}, held: [], chain: "" });
+const emptyState = () => ({ engine: ENGINE_VERSION, revision: 0, digest: "", aliases: {}, consumed: [], rejected: [], balances: {}, held: [], corrections: [], chain: "" });
 
 const copy = (v) => JSON.parse(JSON.stringify(v));
 // Keys in a fixed order, so the same data always gives the same text.
 const canonical = (v) => JSON.stringify(v, (_, x) => (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
 const dayNumber = (iso) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 86_400_000);
 const apart = (a, b) => Math.abs(dayNumber(a) - dayNumber(b));
-const amountOf = (record) => toCentsExact(record["Amount USD"]);
 const dateOf = (record) => String(record.Date ?? "");
+// A record's signed cents. Older rows may hold a purchase or refund as its size, with the type giving the direction.
+function signedOf(record) {
+  const cents = toCentsExact(record["Amount USD"]);
+  if (cents === null) return null;
+  const type = String(record.Type ?? "").trim().toLowerCase();
+  return type === "refund" ? -Math.abs(cents) : type === "purchase" ? Math.abs(cents) : cents;
+}
+
+// Words that say where money went. Generic banking words say nothing.
+const STOP = new Set(["purchase", "payment", "debit", "credit", "card", "online", "store", "recurring", "autopay", "transfer", "checkcard", "withdrawal", "deposit", "transaction", "pending", "authorized", "from", "with", "your", "bill", "http", "https"]);
+const words = (text) => new Set(String(text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !STOP.has(w)));
+// Evidence that two records are one event, beyond account, amount and date:
+// the same reference, or a merchant word in common.
+function sameEvent(w, record) {
+  const ref = String(record["Transfer reference"] ?? "").trim();
+  if (w.reference && ref && w.reference === ref) return true;
+  const mine = words(`${w.description} ${w.merchant ?? ""}`), theirs = words(`${record.Description ?? ""} ${record.Merchant ?? ""}`);
+  for (const word of mine) if (theirs.has(word)) return true;
+  return false;
+}
 
 // The part of the verified data the engine answers for: every transaction
 // without the columns the owner corrects by hand, and each account's
@@ -1362,16 +1759,14 @@ const digestOf = (doc, config, hash) => hash(canonical(owned(doc, config)));
 
 // The owner accepts the verified data as it stands (after a hand edit, or
 // the first time the engine is attached). Nothing is written but the mark.
-const adopt = (doc, state, config, hash) => ({ ...(state ?? emptyState()), digest: digestOf(doc, config, hash) });
+const adopt = (doc, state, config, hash) => ({ ...emptyState(), ...(state ?? {}), digest: digestOf(doc, config, hash) });
 
 function classify(record, rules) {
   const rule = rules.find((r) => (!r.account || r.account === record.Account) && new RegExp(r.pattern, "i").test(record.Description));
-  if (!rule) return { ...record, "Spending status": "Review" };
-  const out = { ...record, ...rule.set };
-  // A purchase or a refund is stored as its size; the type carries the direction.
-  if (/^(purchase|refund)$/i.test(String(out.Type ?? ""))) out["Amount USD"] = Math.abs(out["Amount USD"]);
-  return out;
+  return rule ? { ...record, ...rule.set } : { ...record, "Spending status": "Review" };
 }
+
+const emptyChanges = () => ({ added: [], aliased: [], held: [], balances: [], corrected: [], notices: [] });
 
 // plan({ doc, state, deliveries, config, today, now, hash })
 //   deliveries: [{ run, records }] as staged. hash: text -> hex.
@@ -1387,59 +1782,142 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
   if (st.digest && st.digest !== before) return fail("The verified data was changed by something other than the engine since the last committed run.", { outside: true });
 
   const next = copy(doc);
-  next.tables[T] ??= [];
+  if (!next.tables[T]) next.tables[T] = [];
   const rows = next.tables[T];
   const oldCount = rows.length;
   const byId = new Map(rows.map((r) => [String(r[ID]), r]));
   if (byId.size !== rows.length) return fail("The verified data already holds a repeated Transaction ID.");
   const aliases = { ...st.aliases };
   const changes = emptyChanges();
-  const checks = { refused: [], missing: [], stale: [], reconcile: [], duplicates: 0, pendingSkipped: 0, carried: 0, removedBySource: 0, differsAtSource: 0 };
+  const checks = { refused: [], missing: [], stale: [], reconcile: [], blocked: [], duplicates: 0, pendingSkipped: 0, carried: 0 };
   const balances = { ...st.balances };
+  const corrections = copy(st.corrections);
   const consumed = new Set(st.consumed), rejected = new Set(st.rejected);
   const accepted = [];
+  const nameOf = (provider, accountId) => cfg.accounts[`${provider}:${accountId}`]?.name;
+  const item = (run, r) => ({ provider: run.provider, accountId: r.accountId, sourceId: r.sourceId, date: r.payload.date, outflowCents: r.payload.outflowCents, description: r.payload.description, merchant: r.payload.merchant ?? "", reference: r.payload.reference ?? "", replaces: r.payload.replaces ?? "" });
 
-  // Records held earlier are looked at again first: the owner may have decided.
-  const waiting = st.held.map((h) => ({ ...h, held: true }));
+  // A source's change to a record it already delivered. Recorded with a
+  // version number; applied only on the owner's word, or at once if the
+  // private list says so. The earlier values stay in the record of it.
+  const allowed = new Map(); // Transaction ID -> fields a correction may change
+  function correction(id, kind, to, source) {
+    const record = byId.get(id);
+    if (!record) return 0;
+    const from = Object.fromEntries(Object.keys(to).map((k) => [k, record[k] ?? ""]));
+    if (canonical(from) === canonical(to)) return 0;
+    let entry = corrections.find((c) => c.id === id && canonical(c.to) === canonical(to));
+    if (!entry) { entry = { id, version: corrections.filter((c) => c.id === id).length + 1, kind, from, to, source, seenAt: now, state: "held" }; corrections.push(entry); }
+    if (entry.state !== "held") return 0;
+    const decided = cfg.decisions[`correct:${id}:${entry.version}`];
+    if (decided === "ignore") { entry.state = "ignored"; return 0; }
+    if (decided !== "apply" && cfg.corrections !== "apply") return 0;
+    const delta = "Amount USD" in to ? toCentsExact(to["Amount USD"]) - (signedOf(record) ?? 0) : 0;
+    Object.assign(record, to);
+    entry.state = "applied"; entry.appliedAt = now;
+    allowed.set(id, new Set([...(allowed.get(id) ?? []), ...Object.keys(to)]));
+    changes.corrected.push({ id, version: entry.version, kind, months: [...new Set([String(from.Date ?? dateOf(record)).slice(0, 7), dateOf(record).slice(0, 7)])] });
+    return delta;
+  }
+
+  // Corrections waiting from earlier runs: the owner may have decided since.
+  // What an approved one moves is counted when its account is next compared.
+  const shifted = {};
+  for (const c of [...corrections]) {
+    if (c.state !== "held") continue;
+    const account = byId.get(c.id)?.Account, delta = correction(c.id, c.kind, c.to, c.source);
+    if (delta) shifted[account] = (shifted[account] ?? 0) + delta;
+  }
+
+  // Records held earlier come first: the owner may have decided, or a later delivery may explain them.
+  const waiting = [];
+  const deferred = new Map(); // "<provider>:<account id>" -> transactions blocked with their account
+  for (const h of st.held) {
+    if (h.reason === "reconciliation") deferred.set(`${h.provider}:${h.accountId}`, [...(deferred.get(`${h.provider}:${h.accountId}`) ?? []), h]);
+    else waiting.push(h);
+  }
+  const stillBlocked = [];
   const todo = deliveries.filter((d) => d?.run && !consumed.has(d.run.runId)).sort((a, b) => (String(a.run.finishedAt) < String(b.run.finishedAt) ? -1 : 1));
 
   for (const { run, records } of todo) {
     const problems = checkRun(run, records);
     const read = problems.length ? [] : records.map((r) => readRecord(r).value);
-    if (!problems.length) {
-      for (const r of read) {
-        const entry = cfg.accounts[`${run.provider}:${r.accountId}`];
-        if (!entry) { problems.push("The run holds a record for an account that is not on the list."); break; }
-        if (entry.protected) { problems.push("The run holds a record for a protected account."); break; }
-      }
+    for (const r of read) {
+      const entry = cfg.accounts[`${run.provider}:${r.accountId}`];
+      if (!entry) { problems.push("The run holds a record for an account that is not on the list."); break; }
+      if (entry.protected) { problems.push("The run holds a record for a protected account."); break; }
     }
-    const tx = read.filter((r) => r.kind === "transaction");
-    const recon = problems.length ? [] : reconcile(run, read, balances, cfg);
-    if (cfg.reconcile === "block" && recon.some((r) => r.differenceCents !== 0)) problems.push("The balance movement does not match the transactions delivered.");
     if (problems.length) { checks.refused.push({ runId: run.runId, problems: problems.slice(0, 5) }); rejected.add(run.runId); consumed.add(run.runId); continue; }
 
     accepted.push(run.runId); consumed.add(run.runId);
-    checks.reconcile.push(...recon);
     checks.pendingSkipped += run.pendingSkipped ?? 0;
-    checks.removedBySource += (run.removedBySource ?? []).length;
     checks.carried += read.filter((r) => !["transaction", "balance"].includes(r.kind)).length;
-    for (const id of run.accountsExpected) if (!run.accountsReturned.includes(id)) checks.missing.push(cfg.accounts[`${run.provider}:${id}`]?.name ?? "an account");
-    for (const r of tx) waiting.push({ provider: run.provider, accountId: r.accountId, sourceId: r.sourceId, date: r.payload.date, outflowCents: r.payload.outflowCents, description: r.payload.description, replaces: r.payload.replaces ?? "" });
+    for (const id of run.accountsExpected) if (!run.accountsReturned.includes(id)) checks.missing.push(nameOf(run.provider, id) ?? "an account");
+    // The source withdrew records: a correction to each, never a deletion.
+    for (const sourceId of run.removedBySource ?? []) {
+      const id = aliases[`${run.provider}:${sourceId}`];
+      if (id) correction(id, "removed", { "Spending status": "Excluded", "Review note": `Withdrawn by ${run.provider}` }, `${run.provider}:${sourceId}`);
+    }
 
-    // Balances: the newest the run holds for each account. Unknown stays as it was.
-    const latest = new Map();
-    for (const r of read.filter((x) => x.kind === "balance")) if (!latest.has(r.accountId) || latest.get(r.accountId).asOf < r.asOf) latest.set(r.accountId, r);
-    for (const [accountId, r] of latest) {
-      const name = cfg.accounts[`${run.provider}:${accountId}`].name;
+    // Account by account: one account that does not add up holds back only itself.
+    const finishedDay = String(run.finishedAt).slice(0, 10);
+    for (const accountId of new Set(read.map((r) => r.accountId))) {
+      const key = `${run.provider}:${accountId}`, name = nameOf(run.provider, accountId);
+      const mine = read.filter((r) => r.accountId === accountId);
+      const tx = [...(deferred.get(key) ?? []), ...mine.filter((r) => r.kind === "transaction").map((r) => ({ ...item(run, r), runId: run.runId }))];
+      deferred.delete(key);
+      const b = mine.filter((r) => r.kind === "balance").sort((x, y) => (x.asOf < y.asOf ? 1 : -1))[0];
+
+      // Amendments to records already known, and what each would move.
+      let moved = shifted[name] ?? 0;
+      delete shifted[name];
+      const fresh = [];
+      for (const w of tx) {
+        const known = aliases[`${w.provider}:${w.sourceId}`], record = known && byId.get(known);
+        if (!record) { fresh.push(w); moved += w.outflowCents; continue; }
+        if (dateOf(record) !== w.date || signedOf(record) !== w.outflowCents) moved += correction(known, "amended", { Date: w.date, "Amount USD": w.outflowCents / 100 }, `${w.provider}:${w.sourceId}`);
+      }
+
+      // Does the balance movement equal what was delivered?
+      let verdict = { account: name, status: "no balance" };
+      if (b) {
+        const prior = balances[name], pend = run.pending?.[accountId]?.outflowCents ?? 0;
+        if (cfg.accounts[key].reconcile === false) verdict = { account: name, status: "not applicable" };
+        else if (!prior || prior.provider !== run.provider) verdict = { account: name, status: "unverified", why: "first balance from this provider" };
+        else if (b.asOf !== finishedDay) verdict = { account: name, status: "unverified", why: "the balance and the transactions are for different dates" };
+        else {
+          const debt = b.payload.role === "debt";
+          const expected = debt ? prior.cents + moved : prior.cents - moved;
+          const difference = b.payload.balanceCents - expected;
+          if (difference === 0) verdict = { account: name, status: "verified" };
+          else if (pend !== 0 && difference === (debt ? pend : -pend)) verdict = { account: name, status: "explained", why: "pending transactions account for the difference", differenceCents: difference };
+          else if (cfg.decisions[`reconcile:${key}`] === "accept") verdict = { account: name, status: "accepted by the owner", differenceCents: difference };
+          else verdict = { account: name, status: "failed", differenceCents: difference };
+        }
+      }
+      checks.reconcile.push(verdict);
+      if (verdict.status === "failed") {
+        // Nothing of this account is written. Its transactions wait with it.
+        checks.blocked.push(name);
+        for (const w of fresh) stillBlocked.push({ ...w, reason: "reconciliation" });
+        continue;
+      }
+      waiting.push(...fresh);
+      if (!b) continue;
       const row = (next.tables[A] ?? []).find((a) => a.Account === name);
       if (!row) { changes.notices.push(`A balance arrived for "${name}", which has no row in Accounts. Nothing was written for it.`); continue; }
-      balances[name] = { cents: r.payload.balanceCents, asOf: r.asOf, provider: run.provider };
-      if (String(row.Snapshot ?? "") > r.asOf) continue; // never step back to an older date
-      const value = r.payload.balanceCents / 100;
-      if (row["Balance USD"] === value && row.Snapshot === r.asOf) continue;
-      row["Balance USD"] = value; row.Snapshot = r.asOf;
+      balances[name] = { cents: b.payload.balanceCents, asOf: b.asOf, provider: run.provider };
+      if (String(row.Snapshot ?? "") > b.asOf) continue; // never step back to an older date
+      const value = b.payload.balanceCents / 100;
+      if (row["Balance USD"] === value && row.Snapshot === b.asOf) continue;
+      row["Balance USD"] = value; row.Snapshot = b.asOf;
       changes.balances.push(name);
     }
+  }
+  // An account blocked earlier and not delivered again stays blocked, unless the owner accepted it.
+  for (const [key, list] of deferred) {
+    if (cfg.decisions[`reconcile:${key}`] === "accept") waiting.push(...list);
+    else { stillBlocked.push(...list); checks.blocked.push(nameOf(list[0].provider, list[0].accountId)); }
   }
 
   // Transactions. Known by identifier first; then by the owner's decision;
@@ -1448,11 +1926,9 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
   const unknown = [];
   const claimedBy = (provider) => new Set(Object.entries(aliases).filter(([k]) => k.startsWith(`${provider}:`)).map(([, v]) => v));
   const add = (w) => {
-    const key = `${w.provider}:${w.sourceId}`;
-    const name = cfg.accounts[`${w.provider}:${w.accountId}`]?.name;
-    if (!name) { held.push(w); return; }
+    const key = `${w.provider}:${w.sourceId}`, name = nameOf(w.provider, w.accountId);
     const id = byId.has(w.sourceId) ? key : w.sourceId;
-    if (byId.has(id)) { held.push(w); changes.notices.push("A new record's identifier is already in use. It was held."); return; }
+    if (!name || byId.has(id)) { held.push(w); changes.notices.push("A new record could not be placed. It was held."); return; }
     const record = classify({ Date: w.date, Description: w.description, "Amount USD": w.outflowCents / 100, Account: name, Source: w.provider, "Account ID": w.accountId, [ID]: id, Currency: "USD" }, cfg.rules);
     rows.push(record); byId.set(id, record); aliases[key] = id;
     changes.added.push(id);
@@ -1461,46 +1937,42 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
 
   for (const w of waiting) {
     const key = `${w.provider}:${w.sourceId}`;
-    const known = aliases[key];
-    if (known) {
-      const r = byId.get(known);
-      if (r && (dateOf(r) !== w.date || Math.abs(amountOf(r) ?? NaN) !== Math.abs(w.outflowCents))) checks.differsAtSource += 1;
-      continue;
-    }
+    if (aliases[key]) continue;
     const decided = cfg.decisions[key];
     if (decided === "new") { add(w); continue; }
     if (decided && byId.has(decided)) { alias(w, decided, "decided"); continue; }
     if (w.replaces && aliases[`${w.provider}:${w.replaces}`]) { alias(w, aliases[`${w.provider}:${w.replaces}`], "posted"); continue; }
-    const name = cfg.accounts[`${w.provider}:${w.accountId}`]?.name;
-    const same = byId.get(w.sourceId);
+    const name = nameOf(w.provider, w.accountId), same = byId.get(w.sourceId);
     if (same && same.Account === name && !claimedBy(w.provider).has(w.sourceId)) { alias(w, w.sourceId, "same identifier"); continue; }
     unknown.push({ ...w, name });
   }
 
-  // Same account, same amount, close in date, from a provider that has not
-  // claimed the record: it may be one purchase seen twice. Equal counts with
-  // equal dates are joined. Anything less certain is held for the owner,
-  // because both wrong answers (counted twice, or lost) are silent ones.
+  // Another provider may already have delivered this event. Account, amount
+  // and date say only that it is possible. It is joined to an existing
+  // record when a reference or a merchant word also agrees and the pairing
+  // is the only one there is. Possible but not shown: held for the owner.
+  // Nothing in reach: new.
   const groups = new Map();
-  for (const w of unknown) { const k = `${w.provider}|${w.name}|${Math.abs(w.outflowCents)}`; groups.set(k, [...(groups.get(k) ?? []), w]); }
+  for (const w of unknown) { const k = `${w.provider}|${w.name}|${w.outflowCents}`; groups.set(k, [...(groups.get(k) ?? []), w]); }
   for (const group of groups.values()) {
-    const { provider, name } = group[0], size = Math.abs(group[0].outflowCents);
+    const { provider, name, outflowCents } = group[0];
     const taken = claimedBy(provider);
-    const existing = rows.slice(0, oldCount).filter((r) => r.Account === name && Math.abs(amountOf(r) ?? NaN) === size && !taken.has(String(r[ID])));
-    const items = [...group.map((w) => ({ date: w.date, w })), ...existing.map((r) => ({ date: dateOf(r), r }))].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.w ? -1 : 1));
-    let cluster = [];
-    const settle = () => {
-      const incoming = cluster.filter((i) => i.w), there = cluster.filter((i) => i.r);
-      if (!there.length) incoming.forEach((i) => add(i.w));
-      else if (incoming.length === there.length && incoming.every((i, n) => apart(i.date, there[n].date) <= cfg.autoMatchDays)) incoming.forEach((i, n) => alias(i.w, String(there[n].r[ID]), "matched"));
-      else incoming.forEach((i) => { held.push(i.w); changes.held.push({ source: `${i.w.provider}:${i.w.sourceId}`, account: name, date: i.date, candidates: there.map((t) => String(t.r[ID])) }); });
-      cluster = [];
-    };
-    for (const item of items) {
-      if (cluster.length && apart(cluster[cluster.length - 1].date, item.date) > cfg.matchDays) settle();
-      cluster.push(item);
-    }
-    if (cluster.length) settle();
+    const pool = rows.slice(0, oldCount).filter((r) => r.Account === name && signedOf(r) === outflowCents && !taken.has(String(r[ID])));
+    const reach = (w) => pool.filter((r) => apart(dateOf(r), w.date) <= cfg.matchDays);
+    const shown = (w) => reach(w).filter((r) => sameEvent(w, r));
+    const used = new Set();
+    // Identical events on one day, equal in number, each agreeing with each: which is which makes no difference.
+    const there = [...new Set(group.flatMap(reach))];
+    const twins = group.length > 1 && there.length === group.length && group.every((w) => w.date === group[0].date && shown(w).length === there.length) && there.every((r) => dateOf(r) === group[0].date);
+    group.forEach((w, n) => {
+      if (twins) { alias(w, String(there[n][ID]), "matched"); return; }
+      const could = shown(w).filter((r) => !used.has(r));
+      const only = could.length === 1 && group.filter((x) => shown(x).includes(could[0])).length === 1;
+      if (only) { used.add(could[0]); alias(w, String(could[0][ID]), "matched"); return; }
+      if (!reach(w).length) { add(w); return; }
+      held.push(w);
+      changes.held.push({ source: `${w.provider}:${w.sourceId}`, account: name, date: w.date, candidates: reach(w).map((r) => String(r[ID])) });
+    });
   }
 
   // Freshness, for every account on the list.
@@ -1509,67 +1981,58 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
     if (!snapshot || (today && dayNumber(today) - dayNumber(snapshot) > cfg.staleDays)) checks.stale.push(name);
   }
 
-  const changed = changes.added.length > 0 || changes.balances.length > 0;
+  const changed = changes.added.length > 0 || changes.balances.length > 0 || changes.corrected.length > 0;
   if (changed) { next.revision = doc.revision + 1; next.updatedAt = now; next.source = `MoneySpace refresh engine ${ENGINE_VERSION}`; }
 
   // The proposal is checked as a stranger's file would be.
-  const wrong = [...checkStore(next), ...regressions(doc, next, today), ...guard(doc, next, cfg, new Set(changes.balances))];
+  const wrong = [...checkStore(next), ...regressions(doc, next, today), ...guard(doc, next, new Set(changes.balances), allowed)];
   checks.duplicates = rows.length - new Set(rows.map((r) => String(r[ID]))).size;
   if (checks.duplicates) wrong.push("Two records share a Transaction ID.");
   if (wrong.length) return { ...fail(`The proposal did not pass its checks: ${wrong[0]}`, { ...checks, wrong }), before };
 
   const after = digestOf(next, cfg, hash);
-  const nextState = { ...st, revision: next.revision, digest: after, aliases, consumed: [...consumed], rejected: [...rejected], balances, held: held.map(({ held: _, name: __, ...h }) => h) };
+  const strip = ({ name: _, ...h }) => h;
+  const nextState = { ...st, revision: next.revision, digest: after, aliases, consumed: [...consumed], rejected: [...rejected], balances, held: [...held.map(strip), ...stillBlocked.map(strip)], corrections };
+  const waitingCorrections = corrections.filter((c) => c.state === "held").length;
+  const unverified = checks.reconcile.filter((r) => r.status === "unverified").length;
   const reasons = [];
   if (checks.refused.length) reasons.push(`${checks.refused.length} delivery refused.`);
+  if (checks.blocked.length) reasons.push(`${new Set(checks.blocked).size} accounts held back: the balance does not match the transactions delivered.`);
   if (held.length) reasons.push(`${held.length} records held for a decision.`);
+  if (waitingCorrections) reasons.push(`${waitingCorrections} corrections from a source are waiting for a decision. The records are as they were.`);
   if (checks.missing.length) reasons.push(`${checks.missing.length} accounts not covered.`);
   if (checks.stale.length) reasons.push(`${checks.stale.length} accounts out of date.`);
-  if (checks.reconcile.some((r) => r.differenceCents !== 0)) reasons.push("A balance movement does not match the transactions delivered.");
-  if (checks.differsAtSource) reasons.push(`${checks.differsAtSource} records differ at the source. They were left as they are.`);
-  if (checks.removedBySource) reasons.push(`The source withdrew ${checks.removedBySource} records. Nothing was removed.`);
+  if (unverified) reasons.push(`${unverified} balances could not be checked against transactions.`);
   const status = checks.refused.length && !accepted.length ? "FAILED" : reasons.length ? "PARTIAL" : "SUCCESS";
-  return { status, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, accepted }, before, after };
-}
-
-const emptyChanges = () => ({ added: [], aliased: [], held: [], balances: [], notices: [] });
-
-// Between the last balance this provider gave for an account and the new
-// one, the transactions it delivered should account for the movement.
-function reconcile(run, read, balances, cfg) {
-  const out = [];
-  for (const b of read.filter((r) => r.kind === "balance")) {
-    const name = cfg.accounts[`${run.provider}:${b.accountId}`]?.name;
-    const prior = balances[name];
-    if (!prior || prior.provider !== run.provider || prior.asOf >= b.asOf) continue;
-    const moved = read.filter((r) => r.kind === "transaction" && r.accountId === b.accountId && r.payload.date > prior.asOf && r.payload.date <= b.asOf).reduce((sum, r) => sum + r.payload.outflowCents, 0);
-    const expected = b.payload.role === "debt" ? prior.cents + moved : prior.cents - moved;
-    out.push({ account: name, differenceCents: b.payload.balanceCents - expected });
-  }
-  return out;
+  return { status, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, deferred: stillBlocked.length, correctionsWaiting: waitingCorrections, accepted }, before, after };
 }
 
 // What must be true of any proposal, whatever led to it.
-function guard(doc, next, cfg, balanceChanged) {
+function guard(doc, next, balanceChanged, allowed) {
   const out = [];
   for (const key of new Set([...Object.keys(doc.tables), ...Object.keys(next.tables)])) {
     if (key === T || key === A) continue;
     if (canonical(doc.tables[key] ?? null) !== canonical(next.tables[key] ?? null)) out.push(`Table "${key}" is not the engine's to change.`);
   }
   const after = new Map((next.tables[T] ?? []).map((r) => [String(r[ID]), r]));
-  for (const r of doc.tables[T] ?? []) if (canonical(after.get(String(r[ID])) ?? null) !== canonical(r)) { out.push("An existing transaction was changed or removed."); break; }
+  for (const r of doc.tables[T] ?? []) {
+    const now = after.get(String(r[ID]));
+    if (!now) { out.push("An existing transaction was removed."); break; }
+    const may = allowed.get(String(r[ID])) ?? new Set();
+    const rest = (x) => Object.fromEntries(Object.entries(x).filter(([k]) => !may.has(k)));
+    if (canonical(rest(now)) !== canonical(rest(r))) { out.push("An existing transaction was changed without a recorded correction."); break; }
+  }
   const was = doc.tables[A] ?? [], now = next.tables[A] ?? [];
   if (was.length !== now.length) out.push("An account was added or removed.");
   else was.forEach((r, i) => {
     const { "Balance USD": b1, Snapshot: s1, ...rest1 } = r, { "Balance USD": b2, Snapshot: s2, ...rest2 } = now[i];
     if (canonical(rest1) !== canonical(rest2)) out.push("An account's details were changed.");
     else if ((b1 !== b2 || s1 !== s2) && !balanceChanged.has(r.Account)) out.push("A balance changed for an account outside this run.");
-    else if (b2 === 0 && b1 !== 0 && !balanceChanged.has(r.Account)) out.push("A balance was set to zero.");
   });
   return out;
 }
 
-return { ENGINE_VERSION, DEFAULTS, emptyState, canonical, owned, digestOf, adopt, plan };
+return { ENGINE_VERSION, DEFAULTS, emptyState, canonical, signedOf, owned, digestOf, adopt, plan };
 })();
 
 // ---- refresh-engine/commit.mjs
@@ -1606,7 +2069,11 @@ function healthOf(p, { now, committed, readBack, previous, note }) {
     runsAccepted: count(p.checks?.accepted), runsRefused: count(p.checks?.refused),
     accountsNotCovered: count(p.checks?.missing), accountsOutOfDate: count(p.checks?.stale),
     duplicateIds: p.checks?.duplicates ?? 0,
-    reconciliationDifferenceCents: Math.max(0, ...(p.checks?.reconcile ?? []).map((r) => Math.abs(r.differenceCents))),
+    accountsHeldBack: new Set(p.checks?.blocked ?? []).size,
+    balancesVerified: (p.checks?.reconcile ?? []).filter((r) => r.status === "verified" || r.status === "explained").length,
+    balancesUnverified: (p.checks?.reconcile ?? []).filter((r) => r.status === "unverified").length,
+    reconciliationDifferenceCents: Math.max(0, ...(p.checks?.reconcile ?? []).filter((r) => r.status === "failed").map((r) => Math.abs(r.differenceCents))),
+    correctionsApplied: count(p.changes?.corrected), correctionsWaiting: p.checks?.correctionsWaiting ?? 0,
     recordsAdded: count(p.changes?.added), recordsMatched: count(p.changes?.aliased), recordsHeld: p.checks?.held ?? 0,
     protectedRecords: p.status === "FAILED" && !outside && count(p.checks?.refused) === 0 ? "failed" : "passed",
     writeVerification: readBack, committed,
@@ -1617,7 +2084,7 @@ function healthOf(p, { now, committed, readBack, previous, note }) {
 
 // One line per committed run. Each line carries the mark of the one before, so a removed or edited line shows.
 function auditOf(p, state, now, hash) {
-  const line = { at: now, runs: p.checks.accepted, status: p.status, revisionBefore: state.revision, revisionAfter: p.nextState.revision, before: p.before, after: p.after, added: p.changes.added.length, matched: p.changes.aliased.length, held: p.checks.held, balances: p.changes.balances.length, engine: ENGINE_VERSION, previous: state.chain ?? "" };
+  const line = { at: now, runs: p.checks.accepted, status: p.status, revisionBefore: state.revision, revisionAfter: p.nextState.revision, before: p.before, after: p.after, added: p.changes.added.length, matched: p.changes.aliased.length, held: p.checks.held, balances: p.changes.balances.length, corrected: p.changes.corrected.map((c) => `${c.id}#${c.version}`), engine: ENGINE_VERSION, previous: state.chain ?? "" };
   return { ...line, mark: hash(canonical(line)) };
 }
 function verifyChain(lines, hash) {
@@ -1699,6 +2166,82 @@ function watchdog(health, { now, overdueHours = 36, lastNotified = "" }) {
 }
 
 return { healthOf, auditOf, verifyChain, run, watchdog };
+})();
+
+// ---- refresh-engine/derive.mjs
+__m.derive = (function () {
+// The figures that follow from the verified records, computed by the same
+// code the app shows them with. Nothing here is a second set of rules: the
+// spending test, the pairing of transfers, the two-day payment target and
+// the totals are the app's own functions.
+//
+// Used to say what the numbers are after a run, and to show where a
+// hand-kept summary disagrees with the records. It writes nothing.
+
+const { toByKey } = __m.datastore;
+const { decode } = __m.schema;
+const { deadlines, totals, DEFAULT_BUFFER_DAYS } = __m.calc;
+const { isSpending, moneyMoved, section, signed } = __m.ledger;
+
+function derive(doc, today) {
+  const model = decode(toByKey(doc).byKey);
+  const rows = model.transactions.filter((r) => r.date && r.amount !== null);
+
+  // Spending by month and category, from the records alone, in cents.
+  // Income, transfers, repayments and investment funding are not in it,
+  // whatever their sign: the status decides, not the direction.
+  const months = {};
+  const sections = {};
+  for (const r of rows) {
+    const month = r.date.slice(0, 7), where = section(r);
+    sections[month] = sections[month] ?? { spending: 0, review: 0, repayments: 0, income: 0, transfers: 0, ignored: 0 };
+    sections[month][where] += 1;
+    if (!isSpending(r)) continue;
+    const m = (months[month] = months[month] ?? { netCents: 0, records: 0, categories: {} });
+    m.netCents += signed(r); m.records += 1;
+    m.categories[r.category || "Uncategorised"] = (m.categories[r.category || "Uncategorised"] ?? 0) + signed(r);
+  }
+
+  // Where the summary tab and the records give different figures for a
+  // month and category the records cover. Reported, never settled here.
+  const summary = new Map();
+  for (const r of model.summary ?? []) if (r.month && r.amount !== null) summary.set(`${r.month}|${r.category}`, (summary.get(`${r.month}|${r.category}`) ?? 0) + r.amount);
+  const disagreements = [];
+  for (const [month, m] of Object.entries(months)) for (const [category, cents] of Object.entries(m.categories)) {
+    const listed = summary.get(`${month}|${category}`);
+    if (listed !== undefined && listed !== cents) disagreements.push({ month, category, recordsCents: cents, summaryCents: listed });
+  }
+
+  // Movements between the owner's own accounts, each counted once.
+  const byName = new Map(model.accounts.map((a) => [a.name, a]));
+  const accountOf = (r) => byName.get(r.account) ?? null;
+  const moved = {};
+  for (const month of Object.keys(sections)) {
+    const out = {};
+    for (const [label, kinds] of [["repayments", ["repayment", "reversal"]], ["transfers", ["transfer", "investment"]]]) {
+      const group = rows.filter((r) => kinds.includes(r.kind) && !isSpending(r) && r.status !== "review");
+      const m = moneyMoved(group, month, accountOf);
+      out[label] = { pairs: m.pairs, matchedCents: m.matched, unpairedOut: m.outOnly.count, unpairedIn: m.inOnly.count, settled: m.settled };
+    }
+    moved[month] = out;
+  }
+
+  // Payments: the issuer's due date and the target two days before it.
+  const due = deadlines(model, today).map((d) => ({ account: d.account, due: d.due, payBy: d.payBy, state: d.state, target: d.bufferSource }));
+
+  // Totals. Each listed account counts once; an account listed twice would
+  // count twice, so repeats are named.
+  const t = totals(model);
+  const seen = new Map();
+  for (const a of model.accounts) seen.set(a.name, (seen.get(a.name) ?? 0) + 1);
+  return {
+    months, sections, disagreements, moved, deadlines: due, bufferDays: DEFAULT_BUFFER_DAYS,
+    totals: { cashCents: t.cash, investmentsCents: t.investments, debtCents: t.debt, loansCents: t.loans, netWorthCents: t.netWorth, partial: t.partial, balancesMissing: t.missing.length },
+    repeatedAccounts: [...seen].filter(([, n]) => n > 1).map(([name]) => name),
+  };
+}
+
+return { derive };
 })();
 
 // ---- refresh-engine/apps-script/main.js
@@ -1786,12 +2329,21 @@ function store_(ss) {
   };
 }
 
+// The private lists name the one spreadsheet they were written for. The
+// script does nothing in any other, so pasting it or its lists into the
+// wrong file cannot write there.
+function config_(ss) {
+  var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+  if (!config.spreadsheet || config.spreadsheet !== ss.getId()) throw new Error("The engine is not set up for this spreadsheet.");
+  return config;
+}
+
 function run_(dryRun) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return { status: "BUSY" };
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet(), now = new Date();
-    var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+    var config = config_(ss);
     var today = Utilities.formatDate(now, ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
     return __m.commit.run({ store: store_(ss), config: config, today: today, now: now.toISOString(), hash: hex_, dryRun: dryRun });
   } finally { lock.releaseLock(); }
@@ -1804,12 +2356,12 @@ function refreshDryRun() { var out = run_(true); Logger.log(JSON.stringify({ sta
 // By hand, once, and after any deliberate hand edit: accept the data as it stands.
 function adoptCurrent() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), store = store_(ss), a = store.read();
-  store.apply({ state: __m.engine.adopt(a.doc, a.state, json_(chunks_(ss, ENGINE_TABS.config), {}), hex_) });
+  store.apply({ state: __m.engine.adopt(a.doc, a.state, config_(ss), hex_) });
 }
 // Timer of its own: says so when no verified refresh arrived. States and counts only.
 function watchdogRun() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties();
-  var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+  var config = config_(ss);
   var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
   if (out.notify) { MailApp.sendEmail(Session.getEffectiveUser().getEmail(), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
   return out.state;

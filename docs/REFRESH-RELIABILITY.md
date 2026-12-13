@@ -295,9 +295,7 @@ No app file changed. The engine is not attached to any spreadsheet.
 - **Account list.** Every record's account must be on the private list. One record for an unlisted or protected account refuses the whole delivery.
 - **Other tables.** Any difference in a table other than transactions and account balances fails the proposal.
 - **The mark.** After each commit the engine stores a SHA-256 mark over what it answers for: every transaction without the hand-corrected columns, and each balance with its date. If the mark does not match at the next run, something else wrote verified figures: the engine stops and says so. A hand correction in the reserved columns does not trip it.
-- **Across providers.** A record is known by `provider:identifier`. An unknown one is compared with existing records in the same account with the same amount, within `matchDays` (3), that this provider has not already claimed. Equal counts on equal dates are joined. Anything else in reach is held: not added, not merged, shown with its candidates, and settled by the owner's decision (`new`, or the existing identifier) at the next run without a new delivery. No candidate in reach means new.
-- **Pending.** Pending transactions are not staged. A posted one arrives once under its own identifier.
-- **Reconciliation.** Between two balances from the same provider, the transactions it delivered must account for the movement. The difference is reported per account; `reconcile: "block"` refuses the delivery instead.
+- **Across providers, pending, reconciliation, corrections.** Rewritten in the second phase: see section 12.
 - **Status.** FAILED: nothing accepted, or the proposal failed a check; verified data untouched. PARTIAL: something written or checked, with a named gap (held records, an account not covered or out of date, a reconciliation difference, a refused delivery beside an accepted one). SUCCESS: none of those.
 - **Audit.** Each commit appends one line: runs, revisions, marks before and after, counts, and the mark of the line before it. An edited or removed line breaks the chain.
 
@@ -348,3 +346,119 @@ Section 5.1 against the tests: every row has a test except "credit report unchan
 2. A synthetic spreadsheet for the Apps Script tests: who creates it and accepts the script's permission screen.
 3. Default for a cross-provider match with equal dates: joined automatically (as built) or held like the rest.
 4. Whether a reconciliation difference should refuse a delivery or only be reported.
+
+## 12. Second phase, 2026-12-13 (engine version 2)
+
+Approved by the owner: the next reliability phase. Not approved and not done: a real bank link, a paid plan, any change to the production spreadsheet or the Vault, any deployment. This section replaces 11.2 where they differ.
+
+### 12.1 Decisions taken, as built
+
+**Amounts.** Whole cents everywhere. Money out of an account, or a card purchase, is positive. Money in, or a card refund, is negative. Whether a record is spending is its status (Included, Excluded, Review) and never follows from the sign. A new record gets Review unless a private rule names its category, type and status. The provider's own amount, description, identifier and the rule that converted them travel with the staged record as `evidence`; staging rows are therefore kept, not trimmed, until an archive step exists.
+
+**Reconciliation, account by account.** For each account in a delivery the engine compares the new balance with the last verified one from the same provider plus everything newly delivered.
+
+| Outcome | When | Effect |
+| --- | --- | --- |
+| verified | The balance equals the last one moved by the delivered transactions, to the cent | Written |
+| explained | The difference equals the pending transactions the provider reported for the account, to the cent | Written; the explanation is recorded |
+| unverified | First balance from this provider, or the balance is for a different day than the delivery | Written; marked; the run is PARTIAL |
+| not applicable | The account is listed as one whose value moves with the market | Written; no comparison is claimed |
+| failed | Any other difference, of any size | Nothing of that account is written. Its transactions wait with it. Other accounts go ahead |
+| accepted by the owner | A failed account the owner released by name in the private list | Written; recorded as accepted |
+
+There is no tolerance. A held-back account is tried again with every later delivery, with the waiting transactions included, so a late transaction that completes the sum releases it. Nothing waiting is dropped.
+
+The whole delivery is refused, as before, for: a record of an unlisted or protected account, a cut-off or miscounted delivery, a paged request that did not reach its end, a repeated identifier. The whole commit is stopped for: verified figures changed by another writer, or a proposal that fails a check.
+
+**Across providers.** Account, date and amount only make a match possible. A join also needs evidence: the same reference, or a merchant word in common (words of four letters or more, not numbers, not generic banking words). A record is joined when exactly one existing record within three days carries that evidence and no other incoming record could claim it. Identical events on one day, equal in number, all agreeing, are joined as a set. Possible but not shown, or more than one candidate: held, with the candidates named, until the owner decides. Nothing within reach: new. A partial refund has a different amount and is always its own record.
+
+**Corrections from a source.** An amended date or amount, or a withdrawn record, becomes a numbered correction holding the old and new values, the source and the time seen. The record is unchanged until the owner approves that correction by number (or the private list says to take them without asking). Approved: the record's date and amount change, hand-kept columns stay, the earlier values remain in the correction, the months touched are named, and the audit line lists it. Withdrawn and approved: the record stays, marked Excluded with a note; it is never deleted. Declined: recorded as declined and not raised again. A second different amendment is version 2. A reversal that the source sends as its own transaction is simply a new record with the opposite sign.
+
+**Calculations.** `refresh-engine/derive.mjs` computes, from the verified records and with the app's own functions (`src/ledger.mjs`, `src/calc.mjs`, `src/schema.mjs`): net spending by month and category; how many records fall in spending, review, repayments, income and transfers; repayments and transfers paired across accounts and counted once; each payment's due date and target two calendar days earlier; cash, investments, debt and net worth, with accounts listed twice named. It also lists every month and category where the hand-kept Spending tab differs from the records. It writes nothing: replacing the Spending tab with these figures is a migration step (12.5).
+
+On the canonical table: purchase +100 and refund -25 give 75 net; a deposit of -2,000, a card repayment (-500 on the card, +500 from the bank, paired as one movement) and +200 to investments add nothing to spending; an unresolved 3.50 is counted under review.
+
+### 12.2 Results
+
+Mocked and local only. No integration result exists yet.
+
+| What | Kind | Result |
+| --- | --- | --- |
+| Engine, staging, run, watchdog, Plaid adapter, corrections, reconciliation, matching, calculations | Unit, Node, invented records | 25 pass, 0 fail |
+| Built Apps Script file; full run; refused request; hand edit; watchdog email; spreadsheet latch; the integration script itself | Stand-in for Google's services in Node | 7 pass, 0 fail |
+| Sandbox collector | Fake Plaid in Node | 1 pass, 0 fail |
+| Whole repository suite | Unit | 303 pass, 0 fail |
+| Google Apps Script, real spreadsheet, real triggers, real `batchUpdate` | Integration | Not run. Needs the synthetic spreadsheet |
+| Plaid's real Sandbox | Integration | Not run. Needs Sandbox keys in the keychain |
+| SnapTrade | | Nothing built or run |
+
+### 12.3 Integration tests: how they will be run
+
+**Google Apps Script, on a synthetic spreadsheet only.**
+
+1. The owner creates a new, empty, private Google spreadsheet. Not a copy of the real one.
+2. Extensions, Apps Script. Two files: the contents of `refresh-engine/dist/Code.gs` and of `refresh-engine/dist/IntegrationTest.gs`. Services: add "Google Sheets API".
+3. Run `setupSyntheticSpreadsheet`. Google shows the permission screen: read it before accepting and note exactly what it asks for (open question 1 below). The function refuses any spreadsheet that is not empty.
+4. Run `integrationTest`. It writes each step, pass or fail, and its time in milliseconds to the "Test Results" tab: accept the data; commit and read back one delivery; repeat with no change; a batch with one bad request applies nothing (the atomic claim, tested on Google itself); a hand edit stops the engine; a missed refresh is reported and the email arrives; 300 records in one delivery; an idle run.
+5. Run `installTriggers`, leave it a day, and read "Refresh Runs" and the Apps Script executions page for run counts and times.
+6. By hand: edit a cell in "US Transactions" while a 300-record run is in progress, and record what the engine reports.
+
+The script holds the identifier of the spreadsheet it was set up for and does nothing in any other.
+
+**Plaid Sandbox.** The owner stores the two Sandbox values in the keychain; each command asks for the value and hides it:
+
+```
+security add-generic-password -s moneyspace-plaid-sandbox -a client_id -w
+security add-generic-password -s moneyspace-plaid-sandbox -a secret -w
+node refresh-engine/collect-plaid.mjs
+```
+
+The collector prints counts, pages and seconds, never records or keys. Plaid's documentation describes further Sandbox tools to use next: a custom test user configured with its own transactions (up to about 250, ten accounts), including ones dated in the future that start out pending; `/sandbox/transactions/create` to add up to ten posted transactions to an Item; a test user whose transactions change on `/transactions/refresh`.
+
+**SnapTrade.** Its documentation describes a simulated brokerage named Sandbox, available on personal keys, read-only, with fixed scenarios (default, cash only, no transactions, no accounts, errors). Positions, balances and transactions have their own endpoints; amounts, units, price and fee are decimal text. Whether a transaction's identifier is stable is not stated. An adapter will be written against Sandbox responses once the owner has a personal key stored the same way.
+
+### 12.4 Blockers and open questions
+
+1. **Permission scope.** Whether `@OnlyCurrentDoc` holds when the advanced Sheets service is used. Read on the consent screen in step 3.
+2. **Language features.** Google's pages do not list which newer JavaScript features Apps Script accepts. The built file uses optional chaining, `??`, `Object.hasOwn`, `padStart` and `Object.fromEntries`. If the editor rejects one, the build will rewrite it; the modules do not change.
+3. **Run times and trigger budget**: unmeasured until step 4 and 5.
+4. **Corrections across a month end.** The app's own history check refuses a file in which a finished month has fewer records than before. A correction that moves a record's date out of a finished month would trip it and fail the whole proposal. Not yet handled; no test.
+5. **An approved amendment and the balance.** Its effect is counted when its account is next compared. If the provider's earlier balance already included it, the comparison fails and the owner must release the account. Conservative, and noisy.
+6. **A provider that renumbers its own records** still produces a duplicate that only the balance comparison can catch.
+7. **Holdings, liabilities and credit reports** are staged and counted, not applied. Investment transactions keep their native fields in `payload` but nothing reads them yet.
+8. **Net worth and investment cash.** The total counts each listed account once and names an account listed twice. It cannot tell that a brokerage's cash is also listed as a bank account under another name: that is a rule for the private list, not yet written.
+9. **Transfers in the Transfers tab, deadlines in the Deadlines tab** are still written by hand or by ChatGPT. The engine computes from them and from the records; it does not maintain them.
+10. **ChatGPT's unattended delivery to staging**: untested.
+11. **Today's existing refresh**: separate, ChatGPT's, not addressed by any of this.
+
+### 12.5 Acceptance criteria (replaces section 9)
+
+Before the engine may write the real spreadsheet, each shown and labelled by kind of test:
+
+1. All deterministic tests pass. (Local: 303.)
+2. Replaying a snapshot adds nothing. (Local: shown. On Google: step 4.)
+3. An incomplete or invalid snapshot changes nothing. (Local: shown.)
+4. A second provider cannot double-count or lose a record without the owner seeing it. (Local: shown on invented cases. Real descriptors: not seen.)
+5. A missed refresh is reported without any AI. (Local: shown. On Google with a real timer and email: step 4 and 5.)
+6. Every commit has a chained audit line. (Local: shown.)
+7. Hand corrections and history stay intact. (Local: shown.)
+8. One bad request in a batch applies nothing, on Google. (Step 4.)
+9. Measured times fit Google's limits with a margin of four.
+10. The permission the script asks for is read and accepted by the owner.
+11. One provider delivers three unattended complete runs to the synthetic spreadsheet.
+12. Seven days in shadow mode beside the current refresh on the real spreadsheet, every difference explained.
+13. Independent review of the engine and of secret handling before any real link.
+14. The owner approves each of: first real link, shadow mode, the switch.
+
+### 12.6 Migration strategy
+
+Each step needs the owner's approval and the one before it. None is approved.
+
+1. **Synthetic.** Everything in 12.3 on the synthetic spreadsheet and the sandboxes.
+2. **Private lists.** The owner and ChatGPT write the account list, protected accounts, classification rules and limits. They live in the spreadsheet's "Engine Config" tab, never in this repository.
+3. **Shadow mode on the real spreadsheet.** The script is attached with dry runs only: it reads, plans and reports what it would do; it writes no verified tab. The current refresh keeps working unchanged. Before attaching: an encrypted backup and a copy of the spreadsheet.
+4. **First provider overlap.** One provider delivers beside ChatGPT. Every record it brings is joined to an existing one or held; none is added without being seen. The held list is worked through with the owner. This is where real descriptors test the matching rule.
+5. **Adopt.** The owner accepts the data as it stands; the engine stores its mark.
+6. **Commit mode for transactions and balances**, one provider at a time, accounts added to the list one by one. ChatGPT stops writing those two tabs only.
+7. **Derived tabs.** Spending compared for a month (12.1, disagreements), then computed by the engine; later deadlines and transfers.
+8. **Rollback at any step.** Remove the triggers; the verified tabs stay as they are; the audit lines name every row the engine added and every correction it applied; the spreadsheet's version history is the second line.

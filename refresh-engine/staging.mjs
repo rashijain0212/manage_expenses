@@ -29,7 +29,11 @@ export function toCentsExact(value) {
 
 // What a payload of each kind must hold. Returns the reason it does not, or "".
 const SHAPES = {
-  // outflowCents: money that left the account is positive, money that arrived is negative.
+  // outflowCents: money that left the account, or a card purchase, is positive;
+  // money that arrived, or a card refund, is negative. What the money was for
+  // is a separate matter and is not decided here.
+  // Optional: merchant, type, reference, and `evidence` (the provider's own
+  // amount, description and identifier, and the rule that turned them into this).
   transaction: (p) => (!day(p.date) ? "date" : !cents(p.outflowCents) ? "outflowCents" : typeof p.description !== "string" || p.description.length > 400 ? "description" : p.pending === true ? "pending records are not staged" : ""),
   // role says which way the balance counts: money held, or money owed.
   balance: (p) => (!cents(p.balanceCents) ? "balanceCents" : p.role !== "asset" && p.role !== "debt" ? "role" : ""),
@@ -86,20 +90,20 @@ export function checkRun(run, records) {
 export const stage = (runId, kind, accountId, sourceId, asOf, payload) => ({ runId, kind, accountId: String(accountId), sourceId: String(sourceId), asOf, payload: JSON.stringify(payload) });
 
 // The manifest for records already staged: counts are taken from the records themselves.
-export function manifest({ runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped = 0, removedBySource = [] }, records) {
+export function manifest({ runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped = 0, pending = {}, removedBySource = [] }, records) {
   const declared = {};
   for (const r of records) declared[r.kind] = (declared[r.kind] ?? 0) + 1;
-  return { runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped, removedBySource, declared, complete: true };
+  return { runId, provider, source, startedAt, finishedAt, accountsExpected, accountsReturned, pages, pendingSkipped, pending, removedBySource, declared, complete: true };
 }
 
 // Rows as they sit in the two staging tabs, back to a run and its records.
-export const RUN_COLUMNS = ["run_id", "provider", "source", "started_at", "finished_at", "accounts_expected", "accounts_returned", "pages", "pending_skipped", "removed_by_source", "declared", "complete"];
+export const RUN_COLUMNS = ["run_id", "provider", "source", "started_at", "finished_at", "accounts_expected", "accounts_returned", "pages", "pending_skipped", "pending_by_account", "removed_by_source", "declared", "complete"];
 export const RECORD_COLUMNS = ["run_id", "kind", "account_id", "source_id", "as_of", "payload"];
 const json = (v, fallback) => { try { return JSON.parse(String(v)); } catch { return fallback; } };
 export function runFromRow(row) {
   const get = (name) => row[RUN_COLUMNS.indexOf(name)];
-  return { runId: String(get("run_id") ?? ""), provider: String(get("provider") ?? ""), source: String(get("source") ?? ""), startedAt: String(get("started_at") ?? ""), finishedAt: String(get("finished_at") ?? ""), accountsExpected: json(get("accounts_expected"), null), accountsReturned: json(get("accounts_returned"), null), pages: json(get("pages"), null), pendingSkipped: Number(get("pending_skipped") ?? 0) || 0, removedBySource: json(get("removed_by_source"), []), declared: json(get("declared"), null), complete: String(get("complete") ?? "").trim().toLowerCase() === "true" };
+  return { runId: String(get("run_id") ?? ""), provider: String(get("provider") ?? ""), source: String(get("source") ?? ""), startedAt: String(get("started_at") ?? ""), finishedAt: String(get("finished_at") ?? ""), accountsExpected: json(get("accounts_expected"), null), accountsReturned: json(get("accounts_returned"), null), pages: json(get("pages"), null), pendingSkipped: Number(get("pending_skipped") ?? 0) || 0, pending: json(get("pending_by_account"), {}), removedBySource: json(get("removed_by_source"), []), declared: json(get("declared"), null), complete: String(get("complete") ?? "").trim().toLowerCase() === "true" };
 }
-export const runToRow = (run) => [run.runId, run.provider, run.source ?? "", run.startedAt ?? "", run.finishedAt, JSON.stringify(run.accountsExpected), JSON.stringify(run.accountsReturned), JSON.stringify(run.pages), String(run.pendingSkipped ?? 0), JSON.stringify(run.removedBySource ?? []), JSON.stringify(run.declared), "true"];
+export const runToRow = (run) => [run.runId, run.provider, run.source ?? "", run.startedAt ?? "", run.finishedAt, JSON.stringify(run.accountsExpected), JSON.stringify(run.accountsReturned), JSON.stringify(run.pages), String(run.pendingSkipped ?? 0), JSON.stringify(run.pending ?? {}), JSON.stringify(run.removedBySource ?? []), JSON.stringify(run.declared), "true"];
 export const recordFromRow = (row) => ({ runId: String(row[0] ?? ""), kind: String(row[1] ?? ""), accountId: String(row[2] ?? ""), sourceId: String(row[3] ?? ""), asOf: String(row[4] ?? ""), payload: String(row[5] ?? "") });
 export const recordToRow = (r) => [r.runId, r.kind, r.accountId, r.sourceId, r.asOf, r.payload];

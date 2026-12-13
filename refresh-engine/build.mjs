@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "..");
 // In dependency order.
-export const MODULES = ["src/money.mjs", "src/dates.mjs", "src/merchants.mjs", "src/ledger.mjs", "src/schema.mjs", "src/datastore.mjs", "refresh-engine/staging.mjs", "refresh-engine/engine.mjs", "refresh-engine/commit.mjs"];
+export const MODULES = ["src/money.mjs", "src/dates.mjs", "src/merchants.mjs", "src/ledger.mjs", "src/schema.mjs", "src/datastore.mjs", "src/calc.mjs", "refresh-engine/staging.mjs", "refresh-engine/engine.mjs", "refresh-engine/commit.mjs", "refresh-engine/derive.mjs"];
 const nameOf = (path) => path.replace(/^.*\//, "").replace(/\.mjs$/, "");
 
 function wrap(path) {
@@ -27,7 +27,11 @@ export function build() {
   return head + MODULES.map(wrap).join("\n") + "\n// ---- refresh-engine/apps-script/main.js\n" + readFileSync(join(here, "apps-script/main.js"), "utf8");
 }
 
+// The test file that goes beside it in a synthetic spreadsheet only.
+export const buildTest = () => readFileSync(join(here, "apps-script/integration.js"), "utf8");
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   writeFileSync(join(here, "dist/Code.gs"), build());
-  console.log("wrote refresh-engine/dist/Code.gs");
+  writeFileSync(join(here, "dist/IntegrationTest.gs"), buildTest());
+  console.log("wrote refresh-engine/dist/Code.gs and IntegrationTest.gs");
 }

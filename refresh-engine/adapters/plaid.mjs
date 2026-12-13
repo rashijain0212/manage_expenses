@@ -20,18 +20,29 @@ export function fromPlaid({ runId, itemId, accounts, sync, startedAt, finishedAt
     records.push(stage(runId, "balance", a.account_id, `balance:${a.account_id}:${asOfDay}`, asOfDay, { balanceCents, role: DEBT.has(a.type) ? "debt" : "asset", currency: a.balances?.iso_currency_code ?? "" }));
   }
   let pendingSkipped = 0;
+  const pending = {};
   // Plaid sends a changed transaction under `modified` with the same identifier.
   for (const t of [...(sync?.added ?? []), ...(sync?.modified ?? [])]) {
-    if (t.pending === true) { pendingSkipped += 1; continue; }
     const outflowCents = toCentsExact(t.amount); // Plaid: positive when money moves out of the account
     if (outflowCents === null) { problems.push(`Amount of transaction ${String(t.transaction_id).slice(0, 8)} is not an amount to the cent.`); continue; }
-    records.push(stage(runId, "transaction", t.account_id, t.transaction_id, t.date, { date: t.date, outflowCents, description: String(t.name ?? "").slice(0, 400), merchant: String(t.merchant_name ?? "").slice(0, 200), currency: t.iso_currency_code ?? "", replaces: t.pending_transaction_id ?? "" }));
+    if (t.pending === true) {
+      // Not staged as a record, but its size is kept: it can explain a balance.
+      pendingSkipped += 1;
+      const at = (pending[t.account_id] ??= { count: 0, outflowCents: 0 });
+      at.count += 1; at.outflowCents += outflowCents;
+      continue;
+    }
+    records.push(stage(runId, "transaction", t.account_id, t.transaction_id, t.date, {
+      date: t.date, outflowCents, description: String(t.name ?? "").slice(0, 400), merchant: String(t.merchant_name ?? "").slice(0, 200),
+      reference: String(t.payment_meta?.reference_number ?? "").slice(0, 80), currency: t.iso_currency_code ?? "", replaces: t.pending_transaction_id ?? "",
+      evidence: { id: String(t.transaction_id), amount: String(t.amount), name: String(t.name ?? "").slice(0, 400), rule: "plaid: a positive amount is money out of the account" },
+    }));
   }
   const run = manifest({
     runId, provider: "plaid", source: `plaid item ${String(itemId ?? "").slice(0, 8)}`, startedAt, finishedAt,
     accountsExpected: expected ?? (accounts ?? []).map((a) => a.account_id), accountsReturned: (accounts ?? []).map((a) => a.account_id),
     pages: [{ request: "transactions/sync", pages: sync?.pages ?? 0, reachedEnd: sync?.reachedEnd === true }],
-    pendingSkipped, removedBySource: (sync?.removed ?? []).map((r) => r.transaction_id),
+    pendingSkipped, pending, removedBySource: (sync?.removed ?? []).map((r) => r.transaction_id),
   }, records);
   return { run, records, problems };
 }

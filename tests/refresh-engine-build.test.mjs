@@ -5,27 +5,30 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { build, MODULES } from "../refresh-engine/build.mjs";
+import { build, buildTest, MODULES } from "../refresh-engine/build.mjs";
 import { manifest, stage, runToRow, recordToRow, RUN_COLUMNS, RECORD_COLUMNS } from "../refresh-engine/staging.mjs";
 import { digestOf } from "../refresh-engine/engine.mjs";
 import { fromSheet } from "../src/datastore.mjs";
 import { collect, HOST } from "../refresh-engine/collect-plaid.mjs";
 
 const hash = (text) => createHash("sha256").update(text).digest("hex");
-const built = build();
+const built = build(), builtTest = buildTest();
 
 function standIn(tabs) {
   const sheets = Object.entries(tabs).map(([name, rows], i) => ({ name, id: i + 1, rows }));
   const log = { mail: [], batches: 0, failNext: false, triggers: [] };
   const width = (rows) => Math.max(1, ...rows.map((r) => r.length));
-  const api = (s) => ({ getSheetId: () => s.id, getDataRange: () => ({ getValues: () => (s.rows.length ? s.rows.map((r) => Array.from({ length: width(s.rows) }, (_, i) => r[i] ?? "")) : [[""]]) }) });
-  const ss = { getSheetByName: (n) => { const s = sheets.find((x) => x.name === n); return s ? api(s) : null; }, getSpreadsheetTimeZone: () => "UTC", getId: () => "stand-in" };
+  const api = (s) => ({ getSheetId: () => s.id, getLastRow: () => s.rows.length, getDataRange: () => ({ getValues: () => (s.rows.length ? s.rows.map((r) => Array.from({ length: width(s.rows) }, (_, i) => r[i] ?? "")) : [[""]]) }),
+    getRange: (row, col) => ({ getValue: () => s.rows[row - 1][col - 1], setValue: (v) => { s.rows[row - 1][col - 1] = v; } }) });
+  const ss = { getSheetByName: (n) => { const s = sheets.find((x) => x.name === n); return s ? api(s) : null; }, getSheets: () => sheets.map(api), getSpreadsheetTimeZone: () => "UTC", getId: () => "stand-in" };
   const value = (c) => { const v = c.userEnteredValue; return "numberValue" in v ? v.numberValue : "boolValue" in v ? v.boolValue : v.stringValue; };
   const Sheets = { Spreadsheets: { batchUpdate({ requests }) {
     // As Google does: one bad request and nothing is applied.
-    for (const r of requests) { const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id)) throw new Error("Invalid request"); }
+    const coming = new Set(requests.filter((r) => r.addSheet).map((r) => r.addSheet.properties.sheetId));
+    for (const r of requests) { if (r.addSheet) continue; const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id) && !coming.has(id)) throw new Error("Invalid request"); }
     if (log.failNext) { log.failNext = false; throw new Error("Service unavailable"); }
     for (const r of requests) {
+      if (r.addSheet) { sheets.push({ name: r.addSheet.properties.title, id: r.addSheet.properties.sheetId, rows: [] }); continue; }
       if (r.appendCells) { const s = sheets.find((x) => x.id === r.appendCells.sheetId); for (const row of r.appendCells.rows) s.rows.push(row.values.map(value)); continue; }
       const { start, rows } = r.updateCells, s = sheets.find((x) => x.id === start.sheetId);
       rows.forEach((row, i) => row.values.forEach((c, j) => { while (s.rows.length <= start.rowIndex + i) s.rows.push([]); s.rows[start.rowIndex + i][start.columnIndex + j] = value(c); }));
@@ -45,10 +48,11 @@ function standIn(tabs) {
     ScriptApp: { getProjectTriggers: () => [], deleteTrigger() {}, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
   });
   vm.runInContext(built, context);
+  vm.runInContext(builtTest, context);
   return { context, sheets, log, call: (name) => vm.runInContext(`${name}()`, context), tab: (name) => sheets.find((s) => s.name === name).rows };
 }
 
-const config = { accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } }, overdueHours: 36 };
+const config = { spreadsheet: "stand-in", accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } }, overdueHours: 36 };
 const today = new Date().toISOString().slice(0, 10);
 const HEAD = ["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Account ID", "Transaction ID", "Spending status", "Currency"];
 const tabs = () => ({
@@ -64,9 +68,26 @@ function deliver(g, runId, records) {
   for (const r of records) g.tab("Staging Records").push(recordToRow(r));
 }
 
+test("the integration test for Google runs clean on the stand-in, and only in a file it set up", () => {
+  const g = standIn({ Sheet1: [] });
+  assert.equal(g.call("setupSyntheticSpreadsheet"), "ready");
+  const results = g.call("integrationTest");
+  assert.equal(JSON.stringify(results.filter((r) => r[1] !== true)), "[]", JSON.stringify(results));
+  assert.equal(results.length, 8); assert.equal(g.log.mail.length, 1);
+  assert.throws(() => g.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
+  // In a spreadsheet with data, or one set up for something else, it refuses.
+  const real = standIn(tabs());
+  assert.throws(() => real.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
+  assert.throws(() => real.call("integrationTest"), /not the synthetic test spreadsheet/);
+  const other = standIn({ ...tabs(), "Engine Config": [[JSON.stringify({ ...config, spreadsheet: "another-file" })]] });
+  assert.throws(() => other.call("refreshRun"), /not set up for this spreadsheet/);
+  assert.throws(() => other.call("adoptCurrent"), /not set up for this spreadsheet/);
+});
+
 test("the built file is what the build makes from the current modules", () => {
   assert.equal(readFileSync(new URL("../refresh-engine/dist/Code.gs", import.meta.url), "utf8"), built, "run: node refresh-engine/build.mjs");
   assert.doesNotMatch(built, /^\s*(import|export)\b/m);
+  assert.equal(readFileSync(new URL("../refresh-engine/dist/IntegrationTest.gs", import.meta.url), "utf8"), builtTest);
 });
 
 test("every module exports the same names inside the built file", async () => {
@@ -82,7 +103,7 @@ test("a run on the stand-in spreadsheet appends, updates, verifies and repeats s
   const g = standIn(tabs());
   g.call("adoptCurrent");
   deliver(g, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "QUIET CORNER BOOKS" }), stage("r1", "balance", "red", "b1", today, { balanceCents: 14649, role: "debt" })]);
-  assert.equal(g.call("refreshRun"), "SUCCESS");
+  assert.equal(g.call("refreshRun"), "PARTIAL"); // a first balance cannot be checked against anything
   const rows = g.tab("US Transactions");
   assert.equal(rows.length, 3);
   assert.deepEqual(rows[2], [today, "QUIET CORNER BOOKS", 25.99, "", "", "Red Card", "alpha", "red", "n-1", "Review", "USD"]);
@@ -147,5 +168,5 @@ test("the Sandbox collector pages to the end, talks only to the Sandbox, and nev
   assert.doesNotMatch(JSON.stringify(out), /sandbox-secret|access-sandbox/);
   const failing = async () => ({ ok: false, status: 400, json: async () => ({ error_code: "INVALID_API_KEYS", error_message: "secret sandbox-secret is wrong" }) });
   await assert.rejects(collect({ clientId: "id", secret: "sandbox-secret", fetchImpl: failing }), (e) => /INVALID_API_KEYS/.test(e.message) && !/sandbox-secret/.test(e.message));
-  await assert.rejects(collect({ clientId: "", secret: "" }), /PLAID_CLIENT_ID/);
+  await assert.rejects(collect({ clientId: "", secret: "" }), /No Sandbox key/);
 });

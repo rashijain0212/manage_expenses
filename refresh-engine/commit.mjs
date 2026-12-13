@@ -30,7 +30,11 @@ export function healthOf(p, { now, committed, readBack, previous, note }) {
     runsAccepted: count(p.checks?.accepted), runsRefused: count(p.checks?.refused),
     accountsNotCovered: count(p.checks?.missing), accountsOutOfDate: count(p.checks?.stale),
     duplicateIds: p.checks?.duplicates ?? 0,
-    reconciliationDifferenceCents: Math.max(0, ...(p.checks?.reconcile ?? []).map((r) => Math.abs(r.differenceCents))),
+    accountsHeldBack: new Set(p.checks?.blocked ?? []).size,
+    balancesVerified: (p.checks?.reconcile ?? []).filter((r) => r.status === "verified" || r.status === "explained").length,
+    balancesUnverified: (p.checks?.reconcile ?? []).filter((r) => r.status === "unverified").length,
+    reconciliationDifferenceCents: Math.max(0, ...(p.checks?.reconcile ?? []).filter((r) => r.status === "failed").map((r) => Math.abs(r.differenceCents))),
+    correctionsApplied: count(p.changes?.corrected), correctionsWaiting: p.checks?.correctionsWaiting ?? 0,
     recordsAdded: count(p.changes?.added), recordsMatched: count(p.changes?.aliased), recordsHeld: p.checks?.held ?? 0,
     protectedRecords: p.status === "FAILED" && !outside && count(p.checks?.refused) === 0 ? "failed" : "passed",
     writeVerification: readBack, committed,
@@ -41,7 +45,7 @@ export function healthOf(p, { now, committed, readBack, previous, note }) {
 
 // One line per committed run. Each line carries the mark of the one before, so a removed or edited line shows.
 export function auditOf(p, state, now, hash) {
-  const line = { at: now, runs: p.checks.accepted, status: p.status, revisionBefore: state.revision, revisionAfter: p.nextState.revision, before: p.before, after: p.after, added: p.changes.added.length, matched: p.changes.aliased.length, held: p.checks.held, balances: p.changes.balances.length, engine: ENGINE_VERSION, previous: state.chain ?? "" };
+  const line = { at: now, runs: p.checks.accepted, status: p.status, revisionBefore: state.revision, revisionAfter: p.nextState.revision, before: p.before, after: p.after, added: p.changes.added.length, matched: p.changes.aliased.length, held: p.checks.held, balances: p.changes.balances.length, corrected: p.changes.corrected.map((c) => `${c.id}#${c.version}`), engine: ENGINE_VERSION, previous: state.chain ?? "" };
   return { ...line, mark: hash(canonical(line)) };
 }
 export function verifyChain(lines, hash) {

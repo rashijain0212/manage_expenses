@@ -82,12 +82,21 @@ function store_(ss) {
   };
 }
 
+// The private lists name the one spreadsheet they were written for. The
+// script does nothing in any other, so pasting it or its lists into the
+// wrong file cannot write there.
+function config_(ss) {
+  var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+  if (!config.spreadsheet || config.spreadsheet !== ss.getId()) throw new Error("The engine is not set up for this spreadsheet.");
+  return config;
+}
+
 function run_(dryRun) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return { status: "BUSY" };
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet(), now = new Date();
-    var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+    var config = config_(ss);
     var today = Utilities.formatDate(now, ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
     return __m.commit.run({ store: store_(ss), config: config, today: today, now: now.toISOString(), hash: hex_, dryRun: dryRun });
   } finally { lock.releaseLock(); }
@@ -100,12 +109,12 @@ function refreshDryRun() { var out = run_(true); Logger.log(JSON.stringify({ sta
 // By hand, once, and after any deliberate hand edit: accept the data as it stands.
 function adoptCurrent() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), store = store_(ss), a = store.read();
-  store.apply({ state: __m.engine.adopt(a.doc, a.state, json_(chunks_(ss, ENGINE_TABS.config), {}), hex_) });
+  store.apply({ state: __m.engine.adopt(a.doc, a.state, config_(ss), hex_) });
 }
 // Timer of its own: says so when no verified refresh arrived. States and counts only.
 function watchdogRun() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties();
-  var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+  var config = config_(ss);
   var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
   if (out.notify) { MailApp.sendEmail(Session.getEffectiveUser().getEmail(), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
   return out.state;
