@@ -2407,7 +2407,7 @@ function fromPlaid({ runId, itemId, accounts, sync, startedAt, finishedAt, expec
     if (t.pending === true) {
       // Not staged as a record, but its size is kept: it can explain a balance.
       pendingSkipped += 1;
-      const at = (pending[t.account_id] ??= { count: 0, outflowCents: 0 });
+      const at = pending[t.account_id] ?? (pending[t.account_id] = { count: 0, outflowCents: 0 });
       at.count += 1; at.outflowCents += outflowCents;
       continue;
     }

@@ -258,6 +258,8 @@ test("the Sandbox collector pages to the end, talks only to the Sandbox, and nev
 test("the built file has no number written with separators, which Google's editor refuses", () => {
   assert.doesNotMatch(built, /\b\d[\d_]*_\d/);
   assert.match(built, /\/ 86400000;/);
+  // Found on Google on 13 Dec 2026: its parser at save time also refuses `??=` ("Unexpected token =").
+  assert.doesNotMatch(built + builtTest, /\?\?=|\|\|=|&&=/);
 });
 
 test("the manifest asks for four permissions and no more; the internet is reached in one place, with redirects off", () => {
