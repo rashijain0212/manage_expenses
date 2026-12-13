@@ -1,0 +1,151 @@
+// The single Apps Script file: built from the modules, and run against a
+// stand-in for Google's services. Not a test on Google itself.
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { build, MODULES } from "../refresh-engine/build.mjs";
+import { manifest, stage, runToRow, recordToRow, RUN_COLUMNS, RECORD_COLUMNS } from "../refresh-engine/staging.mjs";
+import { digestOf } from "../refresh-engine/engine.mjs";
+import { fromSheet } from "../src/datastore.mjs";
+import { collect, HOST } from "../refresh-engine/collect-plaid.mjs";
+
+const hash = (text) => createHash("sha256").update(text).digest("hex");
+const built = build();
+
+function standIn(tabs) {
+  const sheets = Object.entries(tabs).map(([name, rows], i) => ({ name, id: i + 1, rows }));
+  const log = { mail: [], batches: 0, failNext: false, triggers: [] };
+  const width = (rows) => Math.max(1, ...rows.map((r) => r.length));
+  const api = (s) => ({ getSheetId: () => s.id, getDataRange: () => ({ getValues: () => (s.rows.length ? s.rows.map((r) => Array.from({ length: width(s.rows) }, (_, i) => r[i] ?? "")) : [[""]]) }) });
+  const ss = { getSheetByName: (n) => { const s = sheets.find((x) => x.name === n); return s ? api(s) : null; }, getSpreadsheetTimeZone: () => "UTC", getId: () => "stand-in" };
+  const value = (c) => { const v = c.userEnteredValue; return "numberValue" in v ? v.numberValue : "boolValue" in v ? v.boolValue : v.stringValue; };
+  const Sheets = { Spreadsheets: { batchUpdate({ requests }) {
+    // As Google does: one bad request and nothing is applied.
+    for (const r of requests) { const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id)) throw new Error("Invalid request"); }
+    if (log.failNext) { log.failNext = false; throw new Error("Service unavailable"); }
+    for (const r of requests) {
+      if (r.appendCells) { const s = sheets.find((x) => x.id === r.appendCells.sheetId); for (const row of r.appendCells.rows) s.rows.push(row.values.map(value)); continue; }
+      const { start, rows } = r.updateCells, s = sheets.find((x) => x.id === start.sheetId);
+      rows.forEach((row, i) => row.values.forEach((c, j) => { while (s.rows.length <= start.rowIndex + i) s.rows.push([]); s.rows[start.rowIndex + i][start.columnIndex + j] = value(c); }));
+    }
+    log.batches += 1;
+  } } };
+  const props = {};
+  const context = vm.createContext({
+    Date, JSON, Math, Object, Array, String, Number, RegExp, Map, Set, Error, isNaN, parseInt, parseFloat,
+    Sheets, SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {} },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 }, computeDigest: (_, text) => [...createHash("sha256").update(text).digest()].map((b) => (b > 127 ? b - 256 : b)), formatDate: (d) => d.toISOString().slice(0, 10) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
+    MailApp: { sendEmail: (to, subject, body) => log.mail.push({ to, subject, body }) },
+    Session: { getEffectiveUser: () => ({ getEmail: () => "owner@example.test" }) },
+    Logger: { log() {} },
+    ScriptApp: { getProjectTriggers: () => [], deleteTrigger() {}, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
+  });
+  vm.runInContext(built, context);
+  return { context, sheets, log, call: (name) => vm.runInContext(`${name}()`, context), tab: (name) => sheets.find((s) => s.name === name).rows };
+}
+
+const config = { accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } }, overdueHours: 36 };
+const today = new Date().toISOString().slice(0, 10);
+const HEAD = ["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Account ID", "Transaction ID", "Spending status", "Currency"];
+const tabs = () => ({
+  Accounts: [["Account", "Institution", "Type", "Balance USD", "Snapshot"], ["Red Card", "Alpha Bank", "Credit", 120.5, today], ["Meridian Checking", "Meridian Bank", "Bank", 900, today]],
+  Spending: [["Month", "Category", "Net USD"]], Deadlines: [["Account", "Due date"]], Transfers: [["Date", "Description", "Amount USD"]], Settings: [["Key", "Value"], ["currency", "USD"]],
+  "US Transactions": [HEAD, [new Date("2026-11-20T00:00:00Z"), "CORNER GROCER 12", 31.4, "Groceries", "Purchase", "Red Card", "alpha", "red", "a-1", "Included", "USD"]],
+  "Engine State": [], "Engine Config": [[JSON.stringify(config)]], "Refresh Health": [], "Refresh Runs": [],
+  "Staging Runs": [RUN_COLUMNS], "Staging Records": [RECORD_COLUMNS],
+});
+function deliver(g, runId, records) {
+  const at = new Date().toISOString();
+  g.tab("Staging Runs").push(runToRow(manifest({ runId, provider: "alpha", source: "test", startedAt: at, finishedAt: at, accountsExpected: ["red"], accountsReturned: ["red"], pages: [{ request: "t", pages: 1, reachedEnd: true }] }, records)));
+  for (const r of records) g.tab("Staging Records").push(recordToRow(r));
+}
+
+test("the built file is what the build makes from the current modules", () => {
+  assert.equal(readFileSync(new URL("../refresh-engine/dist/Code.gs", import.meta.url), "utf8"), built, "run: node refresh-engine/build.mjs");
+  assert.doesNotMatch(built, /^\s*(import|export)\b/m);
+});
+
+test("every module exports the same names inside the built file", async () => {
+  const g = standIn(tabs());
+  for (const path of MODULES) {
+    const name = path.replace(/^.*\//, "").replace(/\.mjs$/, "");
+    const real = Object.keys(await import(`../${path}`)).sort();
+    assert.deepEqual(vm.runInContext(`Object.keys(__m.${name}).sort()`, g.context), real, path);
+  }
+});
+
+test("a run on the stand-in spreadsheet appends, updates, verifies and repeats safely", () => {
+  const g = standIn(tabs());
+  g.call("adoptCurrent");
+  deliver(g, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "QUIET CORNER BOOKS" }), stage("r1", "balance", "red", "b1", today, { balanceCents: 14649, role: "debt" })]);
+  assert.equal(g.call("refreshRun"), "SUCCESS");
+  const rows = g.tab("US Transactions");
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[2], [today, "QUIET CORNER BOOKS", 25.99, "", "", "Red Card", "alpha", "red", "n-1", "Review", "USD"]);
+  assert.ok(rows[1][0] instanceof Date, "the existing row was not rewritten");
+  assert.equal(g.tab("Accounts")[1][3], 146.49); assert.equal(g.tab("Accounts")[2][3], 900);
+  const health = JSON.parse(g.tab("Refresh Health").map((r) => r[0]).join(""));
+  assert.equal(health.writeVerification, "passed"); assert.equal(health.committed, true); assert.equal(health.recordsAdded, 1);
+  assert.equal(g.tab("Refresh Runs").length, 1);
+  // The same result as the modules give in Node on the same data.
+  const state = JSON.parse(g.tab("Engine State").map((r) => r[0]).join(""));
+  const byKey = { accounts: g.tab("Accounts"), spending: g.tab("Spending"), deadlines: g.tab("Deadlines"), transfers: g.tab("Transfers"), settings: g.tab("Settings"), transactions: rows.map((r) => r.map((c) => (c instanceof Date ? c.toISOString().slice(0, 10) : c))) };
+  assert.equal(state.digest, digestOf(fromSheet(byKey), config, hash));
+  const before = g.log.batches;
+  assert.equal(g.call("refreshRun"), "SUCCESS");
+  assert.equal(rows.length, 3); assert.equal(g.tab("Refresh Runs").length, 1); assert.equal(g.log.batches, before + 1, "only the health record moved");
+});
+
+test("a request Google refuses leaves every tab as it was", () => {
+  const g = standIn(tabs());
+  g.call("adoptCurrent");
+  deliver(g, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "X" })]);
+  const before = JSON.stringify(g.sheets.filter((s) => !/Refresh Health/.test(s.name)));
+  g.log.failNext = true;
+  assert.equal(g.call("refreshRun"), "FAILED");
+  assert.equal(JSON.stringify(g.sheets.filter((s) => !/Refresh Health/.test(s.name))), before);
+  assert.equal(g.call("refreshRun"), "SUCCESS");
+  assert.equal(g.tab("US Transactions").length, 3);
+});
+
+test("a hand edit to verified figures stops the engine on the stand-in", () => {
+  const g = standIn(tabs());
+  g.call("adoptCurrent");
+  g.tab("US Transactions")[1][2] = 1;
+  deliver(g, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "X" })]);
+  assert.equal(g.call("refreshRun"), "FAILED");
+  assert.equal(g.tab("US Transactions").length, 2);
+  assert.equal(JSON.parse(g.tab("Refresh Health").map((r) => r[0]).join("")).state, "changed outside the engine");
+});
+
+test("the watchdog emails once when no refresh was verified, with no figures", () => {
+  const g = standIn(tabs());
+  assert.equal(g.call("watchdogRun"), "never verified");
+  assert.equal(g.call("watchdogRun"), "never verified");
+  assert.equal(g.log.mail.length, 1); assert.doesNotMatch(g.log.mail[0].body, /\d+\.\d\d|\$/);
+  g.call("installTriggers");
+  assert.deepEqual(g.log.triggers, ["refreshRun", "watchdogRun"]);
+});
+
+test("the Sandbox collector pages to the end, talks only to the Sandbox, and never prints the key", async () => {
+  const calls = [];
+  const pages = [{ added: [{ transaction_id: "p-1", account_id: "red", amount: 5, date: "2026-12-11", name: "A", pending: false }], has_more: true, next_cursor: "c1" }, { added: [{ transaction_id: "p-2", account_id: "red", amount: 6.5, date: "2026-12-12", name: "B", pending: false }], has_more: false, next_cursor: "c2" }];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    const path = url.slice(HOST.length);
+    const data = path === "/sandbox/public_token/create" ? { public_token: "public-sandbox-x" } : path === "/item/public_token/exchange" ? { access_token: "access-sandbox-x", item_id: "item-1" } : path === "/transactions/sync" ? pages.shift() : { accounts: [{ account_id: "red", type: "credit", balances: { current: 11.5 } }] };
+    return { ok: true, status: 200, json: async () => data };
+  };
+  const out = await collect({ clientId: "id", secret: "sandbox-secret", fetchImpl, runId: "r1" });
+  assert.ok(calls.every((c) => c.url.startsWith("https://sandbox.plaid.com/")));
+  assert.deepEqual(calls.filter((c) => c.url.endsWith("/transactions/sync")).map((c) => c.body.cursor), ["", "c1"]);
+  assert.deepEqual(out.checks, []); assert.deepEqual(out.run.declared, { balance: 1, transaction: 2 }); assert.deepEqual(out.run.pages, [{ request: "transactions/sync", pages: 2, reachedEnd: true }]);
+  assert.doesNotMatch(JSON.stringify(out), /sandbox-secret|access-sandbox/);
+  const failing = async () => ({ ok: false, status: 400, json: async () => ({ error_code: "INVALID_API_KEYS", error_message: "secret sandbox-secret is wrong" }) });
+  await assert.rejects(collect({ clientId: "id", secret: "sandbox-secret", fetchImpl: failing }), (e) => /INVALID_API_KEYS/.test(e.message) && !/sandbox-secret/.test(e.message));
+  await assert.rejects(collect({ clientId: "", secret: "" }), /PLAID_CLIENT_ID/);
+});

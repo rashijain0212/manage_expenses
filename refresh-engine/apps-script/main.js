@@ -1,0 +1,117 @@
+/**
+ * The part that only runs in Google Apps Script: reading the spreadsheet,
+ * writing it in one request, the lock, the timers and the email.
+ *
+ * @OnlyCurrentDoc
+ *
+ * Needs the advanced Sheets service switched on (Services, Sheets API).
+ * Holds no secret and no account data: the private lists are read from the
+ * "Engine Config" tab of the spreadsheet it is attached to.
+ *
+ * Not yet run on Google. Tested only against a stand-in spreadsheet.
+ */
+
+var ENGINE_TABS = { state: "Engine State", config: "Engine Config", health: "Refresh Health", audit: "Refresh Runs", runs: "Staging Runs", records: "Staging Records" };
+var CHUNK = 40000, STATE_ROWS = 60, HEALTH_ROWS = 30;
+
+function hex_(text) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8).map(function (b) { return ((b + 256) % 256).toString(16).padStart(2, "0"); }).join("");
+}
+function sheet_(ss, name) { var s = ss.getSheetByName(name); if (!s) throw new Error('The tab "' + name + '" is missing.'); return s; }
+function values_(ss, name) { var s = ss.getSheetByName(name); return s ? s.getDataRange().getValues() : []; }
+function chunks_(ss, name) { return values_(ss, name).map(function (r) { return String(r[0] == null ? "" : r[0]); }).join(""); }
+function json_(text, fallback) { try { return text ? JSON.parse(text) : fallback; } catch (e) { return fallback; } }
+
+// A date cell comes back as a Date. The engine reads days as text.
+function plain_(ss, rows) {
+  var zone = ss.getSpreadsheetTimeZone();
+  return rows.map(function (row) { return row.map(function (c) { return c instanceof Date ? Utilities.formatDate(c, zone, "yyyy-MM-dd") : c; }); });
+}
+
+function store_(ss) {
+  var seen = null;
+  return {
+    read: function () {
+      var byKey = {};
+      __m.schema.TABS.forEach(function (tab) { var rows = plain_(ss, values_(ss, tab.name)); if (rows.length) byKey[tab.key] = rows; });
+      var state = json_(chunks_(ss, ENGINE_TABS.state), null);
+      var health = json_(chunks_(ss, ENGINE_TABS.health), null);
+      var doc = __m.datastore.fromSheet(byKey, { revision: (state && state.revision) || 1, updatedAt: (health && health.lastCommitAt) || "2000-01-01T00:00:00Z", source: "spreadsheet" });
+      __m.schema.TABS.forEach(function (tab) { if (!tab.optional && !doc.tables[tab.key]) doc.tables[tab.key] = []; });
+      var runs = values_(ss, ENGINE_TABS.runs).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.runFromRow(r.map(String)); });
+      var records = values_(ss, ENGINE_TABS.records).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.recordFromRow(r.map(String)); });
+      var deliveries = runs.map(function (run) { return { run: run, records: records.filter(function (r) { return r.runId === run.runId; }) }; });
+      seen = { byKey: byKey, doc: doc };
+      return { doc: doc, state: state, deliveries: deliveries, health: health };
+    },
+    // Everything in one request: Google applies all of it or none of it.
+    apply: function (change) {
+      var requests = [];
+      var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : typeof v === "boolean" ? { boolValue: v } : { stringValue: String(v == null ? "" : v) } }; };
+      var column = function (name, text, rows) {
+        var parts = []; for (var i = 0; i < text.length; i += CHUNK) parts.push(text.slice(i, i + CHUNK));
+        if (parts.length > rows) throw new Error('"' + name + '" has outgrown its tab.');
+        while (parts.length < rows) parts.push("");
+        requests.push({ updateCells: { start: { sheetId: sheet_(ss, name).getSheetId(), rowIndex: 0, columnIndex: 0 }, rows: parts.map(function (p) { return { values: [cell(p)] }; }), fields: "userEnteredValue" } });
+      };
+      if (change.doc) {
+        var T = __m.schema.TABS.find(function (t) { return t.key === "transactions"; }), A = __m.schema.TABS.find(function (t) { return t.key === "accounts"; });
+        var header = seen.byKey.transactions[0].map(String), was = {};
+        (seen.doc.tables.transactions || []).forEach(function (r) { was[String(r["Transaction ID"])] = true; });
+        var added = change.doc.tables.transactions.filter(function (r) { return !was[String(r["Transaction ID"])]; });
+        var unknown = added.length ? Object.keys(added[0]).filter(function (k) { return header.indexOf(k) < 0; }) : [];
+        if (unknown.length) throw new Error('The transactions tab has no column "' + unknown[0] + '".');
+        if (added.length) requests.push({ appendCells: { sheetId: sheet_(ss, T.name).getSheetId(), rows: added.map(function (r) { return { values: header.map(function (h) { return cell(r[h]); }) }; }), fields: "userEnteredValue" } });
+        var head = seen.byKey.accounts[0].map(String), bc = head.indexOf("Balance USD"), sc = head.indexOf("Snapshot"), nameAt = head.indexOf("Account");
+        change.doc.tables.accounts.forEach(function (r) {
+          var old = seen.doc.tables.accounts.find(function (o) { return o.Account === r.Account; });
+          if (!old || (old["Balance USD"] === r["Balance USD"] && old.Snapshot === r.Snapshot)) return;
+          var row = seen.byKey.accounts.findIndex(function (cells, i) { return i > 0 && cells[nameAt] === r.Account; });
+          if (row < 1 || bc < 0 || sc < 0) throw new Error("The Accounts tab does not have the row or columns for a balance.");
+          var id = sheet_(ss, A.name).getSheetId();
+          requests.push({ updateCells: { start: { sheetId: id, rowIndex: row, columnIndex: bc }, rows: [{ values: [cell(r["Balance USD"])] }], fields: "userEnteredValue" } });
+          requests.push({ updateCells: { start: { sheetId: id, rowIndex: row, columnIndex: sc }, rows: [{ values: [cell(r.Snapshot)] }], fields: "userEnteredValue" } });
+        });
+      }
+      if (change.state) column(ENGINE_TABS.state, JSON.stringify(change.state), STATE_ROWS);
+      if (change.health) column(ENGINE_TABS.health, JSON.stringify(change.health, null, 1), HEALTH_ROWS);
+      if (change.audit) requests.push({ appendCells: { sheetId: sheet_(ss, ENGINE_TABS.audit).getSheetId(), rows: [{ values: [cell(change.audit.at), cell(change.audit.status), cell(JSON.stringify(change.audit))] }], fields: "userEnteredValue" } });
+      if (requests.length) Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
+      SpreadsheetApp.flush();
+    },
+  };
+}
+
+function run_(dryRun) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return { status: "BUSY" };
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet(), now = new Date();
+    var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+    var today = Utilities.formatDate(now, ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
+    return __m.commit.run({ store: store_(ss), config: config, today: today, now: now.toISOString(), hash: hex_, dryRun: dryRun });
+  } finally { lock.releaseLock(); }
+}
+
+// Timer: looks for deliveries and commits what passes.
+function refreshRun() { return run_(false).status; }
+// By hand: shows what a run would do and writes nothing.
+function refreshDryRun() { var out = run_(true); Logger.log(JSON.stringify({ status: out.status, reasons: out.health && out.health.reasons, added: out.plan && out.plan.changes.added.length, held: out.plan && out.plan.checks.held })); return out.status; }
+// By hand, once, and after any deliberate hand edit: accept the data as it stands.
+function adoptCurrent() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), store = store_(ss), a = store.read();
+  store.apply({ state: __m.engine.adopt(a.doc, a.state, json_(chunks_(ss, ENGINE_TABS.config), {}), hex_) });
+}
+// Timer of its own: says so when no verified refresh arrived. States and counts only.
+function watchdogRun() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties();
+  var config = json_(chunks_(ss, ENGINE_TABS.config), {});
+  var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
+  if (out.notify) { MailApp.sendEmail(Session.getEffectiveUser().getEmail(), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
+  return out.state;
+}
+function installTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger("refreshRun").timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger("watchdogRun").timeBased().everyHours(1).create();
+}

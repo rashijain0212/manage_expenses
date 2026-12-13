@@ -269,3 +269,82 @@ For a direct API source, also: the duplicate-link guard shown in the sandbox; th
 | 8. Switch: engine commits, old refresh stops writing verified tabs | Owner approves | Section 9 complete |
 
 Steps 2 and 4b write code in this repository on a branch; nothing is deployed and the live app does not change. Steps 3 and 6 add tabs and a script to a spreadsheet and are the owner's to do or approve.
+
+## 11. Build record, 2026-12-13 (reliability exception)
+
+Approved by the owner: build the engine and test it with synthetic data and sandbox APIs. Not approved, and not done: linking a real account, any change to the live spreadsheet, any deployment, any migration. The Vault freeze is unchanged.
+
+### 11.1 What exists now
+
+| File | What it is |
+| --- | --- |
+| `refresh-engine/staging.mjs` | The staging contract of 3.1 as code: run manifest, record form, the checks that refuse a cut-off, miscounted or half-paged delivery, exact reading of amounts to the cent |
+| `refresh-engine/adapters/plaid.mjs` | Plaid's documented answers to the staging form; the duplicate-link guard |
+| `refresh-engine/engine.mjs` | `plan`: deliveries in, checked proposal out. Never writes |
+| `refresh-engine/commit.mjs` | `run`: plan, second look, one write, read-back, audit line, health record; `watchdog` |
+| `refresh-engine/apps-script/main.js` | The Google-only part: read tabs, one `batchUpdate`, lock, timers, email |
+| `refresh-engine/build.mjs`, `dist/Code.gs` | One Apps Script file built from the modules above and the app's own `src/datastore.mjs` and `src/schema.mjs`, unchanged. One rule set |
+| `refresh-engine/collect-plaid.mjs` | Collector fixed to Plaid's Sandbox address |
+| `tests/refresh-engine.test.mjs`, `tests/refresh-engine-build.test.mjs` | 28 tests, invented records |
+
+No app file changed. The engine is not attached to any spreadsheet.
+
+### 11.2 How the engine decides (as built)
+
+- **The engine adds; it does not rewrite.** A transaction that exists is never changed or removed. A source that now shows a different date or amount, or withdraws a record, is counted and reported. Balances change only for accounts in the delivery, never to an older date, and an unknown balance leaves the row alone.
+- **Account list.** Every record's account must be on the private list. One record for an unlisted or protected account refuses the whole delivery.
+- **Other tables.** Any difference in a table other than transactions and account balances fails the proposal.
+- **The mark.** After each commit the engine stores a SHA-256 mark over what it answers for: every transaction without the hand-corrected columns, and each balance with its date. If the mark does not match at the next run, something else wrote verified figures: the engine stops and says so. A hand correction in the reserved columns does not trip it.
+- **Across providers.** A record is known by `provider:identifier`. An unknown one is compared with existing records in the same account with the same amount, within `matchDays` (3), that this provider has not already claimed. Equal counts on equal dates are joined. Anything else in reach is held: not added, not merged, shown with its candidates, and settled by the owner's decision (`new`, or the existing identifier) at the next run without a new delivery. No candidate in reach means new.
+- **Pending.** Pending transactions are not staged. A posted one arrives once under its own identifier.
+- **Reconciliation.** Between two balances from the same provider, the transactions it delivered must account for the movement. The difference is reported per account; `reconcile: "block"` refuses the delivery instead.
+- **Status.** FAILED: nothing accepted, or the proposal failed a check; verified data untouched. PARTIAL: something written or checked, with a named gap (held records, an account not covered or out of date, a reconciliation difference, a refused delivery beside an accepted one). SUCCESS: none of those.
+- **Audit.** Each commit appends one line: runs, revisions, marks before and after, counts, and the mark of the line before it. An edited or removed line breaks the chain.
+
+### 11.3 Atomic writes: what was found
+
+Google's reference for `spreadsheets.batchUpdate` says a request with any invalid part fails whole and nothing is applied, and its limits page says all Sheets requests are applied atomically. It also says the result may be altered with respect to collaborators' changes. `spreadsheets.values.batchUpdate` makes no such statement and is not used.
+
+So the commit is one `batchUpdate` holding the new transaction rows, the balance cells, the engine state, the health record and the audit line. Section 8's journal and restore step are not needed for an interrupted write: there is no half-written state to restore. What remains, and is not closed by this: a writer who changes the data between the engine's second look and its write. The engine finds that by the read-back or at the next run. It is still read-then-write, not a lock.
+
+Two outcomes of a failed request are both handled: the write never landed (nothing changed; the delivery waits; the next run takes it), and the write landed but the answer was lost (recognised by the audit mark in the stored state; not repeated).
+
+### 11.4 Verified results
+
+| What | Kind of test | Result |
+| --- | --- | --- |
+| Engine, staging, run, watchdog, Plaid adapter, link guard | Unit, Node, invented records | 21 pass, 0 fail |
+| Built file equals the build; same exports inside it; a full run, a refused request, a hand edit, the watchdog email | Stand-in for Google's services in Node | 6 pass, 0 fail |
+| Sandbox collector: pages to the end, Sandbox address only, key never in output or errors | Fake Plaid in Node | 1 pass, 0 fail |
+| Whole repository suite | Unit | 298 pass, 0 fail |
+| Anything on Google Apps Script or a real spreadsheet | | Not run |
+| Collector against Plaid's real Sandbox | | Not run: needs Sandbox keys |
+| Any real financial record | | None used |
+
+Section 5.1 against the tests: every row has a test except "credit report unchanged" (reports are staged and counted but not yet written anywhere), "manual classification exists" as a separate case (covered by "existing records are never altered"), and timed concurrent edits on a real spreadsheet.
+
+### 11.5 Direct data sources: what the providers' pages say
+
+- **Plaid.** `/transactions/sync` returns added, modified, removed, a cursor and `has_more`; amounts are positive when money leaves the account. `/institutions/get_by_id` reports an institution's products and whether it uses OAuth without creating an Item, so compatibility can be checked before a slot is used; whether that call works with Sandbox keys for real institutions is not stated. Plaid's own guidance: compare institution, account name and mask from the link result and do not exchange the token for a duplicate. The guard in `adapters/plaid.mjs` is stricter: a second link to an institution already linked is refused outright. Live balances come from `/accounts/balance/get`, a per-request product on paid plans; the collector uses `/accounts/get`, which may be cached. Whether Trial calls are ever charged: not stated.
+- **SnapTrade.** The connection request takes `connectionType`; the default is `read`, "data access only". Requests are signed with HMAC-SHA256 using the consumer key. Transactions are cached, updated once a day and delayed by one day. Limits of the Personal key beyond 20 connections: not stated. No adapter is written yet: no response shapes have been seen.
+- **Teller.** Client certificate on every request. Google's `UrlFetchApp` reference lists no client-certificate option, so Teller would run on the Mac. Kept as a fallback; nothing built.
+- **Card available only through the phone maker's finance framework.** The provider's page for it could not be opened (404). Believed to need a native phone app with the maker's entitlement, which this project does not have. Unverified. Until shown otherwise that account stays with ChatGPT's connector.
+- **Ongoing personal use.** Plaid names "hobby project" for the Trial; SnapTrade says "free for personal use". Neither page states an end date or a refresh limit for the free plan. Both can change their terms.
+
+### 11.6 Unresolved
+
+1. `@OnlyCurrentDoc` together with the advanced Sheets service: Google's pages do not say whether the narrow permission is kept. To be read on the consent screen of a synthetic spreadsheet before anything is accepted.
+2. Run times and trigger budget on Google: unmeasured.
+3. How a new transaction's amount and type are written (signed amount with status "Review" unless a private rule sets the type) is a proposal. The sheet's conventions are ChatGPT's to confirm.
+4. Monthly spending totals, deadlines and transfers are still computed outside the engine. The engine refuses to touch those tables; moving their arithmetic into code is not started.
+5. Holdings, liabilities and credit reports are staged and counted, not yet applied.
+6. A provider that renumbers its own records produces a duplicate the identifier check cannot see. It shows as a reconciliation difference only.
+7. Trimming consumed staging rows and the engine-state tab's size limit (60 cells of 40,000 characters).
+8. ChatGPT's unattended delivery to staging tabs: untested, ChatGPT's.
+
+### 11.7 Decisions for the owner
+
+1. Plaid and SnapTrade developer accounts: the owner's to create. Then put the Plaid Sandbox keys in the Mac's keychain or the shell environment, not in chat, so the collector can be run against the real Sandbox.
+2. A synthetic spreadsheet for the Apps Script tests: who creates it and accepts the script's permission screen.
+3. Default for a cross-provider match with equal dates: joined automatically (as built) or held like the rest.
+4. Whether a reconciliation difference should refuse a delivery or only be reported.
