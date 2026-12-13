@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "..");
 // In dependency order.
-export const MODULES = ["src/money.mjs", "src/dates.mjs", "src/merchants.mjs", "src/ledger.mjs", "src/schema.mjs", "src/datastore.mjs", "src/calc.mjs", "refresh-engine/staging.mjs", "refresh-engine/engine.mjs", "refresh-engine/derive.mjs", "refresh-engine/commit.mjs"];
+export const MODULES = ["src/money.mjs", "src/dates.mjs", "src/merchants.mjs", "src/ledger.mjs", "src/schema.mjs", "src/datastore.mjs", "src/calc.mjs", "refresh-engine/staging.mjs", "refresh-engine/engine.mjs", "refresh-engine/derive.mjs", "refresh-engine/commit.mjs", "refresh-engine/adapters/plaid.mjs", "refresh-engine/collector.mjs"];
 const nameOf = (path) => path.replace(/^.*\//, "").replace(/\.mjs$/, "");
 
 function wrap(path) {
@@ -24,7 +24,7 @@ function wrap(path) {
 
 export function build() {
   const head = "// MoneySpace refresh engine for Google Apps Script.\n// Built by refresh-engine/build.mjs. Do not edit: change the modules and build again.\n\nconst __m = {};\n";
-  return plain(head + MODULES.map(wrap).join("\n") + "\n// ---- refresh-engine/apps-script/main.js\n" + readFileSync(join(here, "apps-script/main.js"), "utf8"));
+  return plain(head + MODULES.map(wrap).join("\n") + "\n// ---- refresh-engine/apps-script/main.js\n" + readFileSync(join(here, "apps-script/main.js"), "utf8") + "\n// ---- refresh-engine/apps-script/collect.js" + readFileSync(join(here, "apps-script/collect.js"), "utf8"));
 }
 
 // Found on the first save in Google's editor (13 Dec 2026): its parser

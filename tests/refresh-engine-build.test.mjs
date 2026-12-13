@@ -10,6 +10,8 @@ import { manifest, stage, runToRow, recordToRow, RUN_COLUMNS, RECORD_COLUMNS } f
 import { digestOf } from "../refresh-engine/engine.mjs";
 import { fromSheet } from "../src/datastore.mjs";
 import { collect, HOST } from "../refresh-engine/collect-plaid.mjs";
+import { WHITELIST, KEYS } from "../refresh-engine/collector.mjs";
+import { fakePlaid, txn } from "./fakeplaid.mjs";
 
 const hash = (text) => createHash("sha256").update(text).digest("hex");
 const built = build(), builtTest = buildTest();
@@ -20,7 +22,7 @@ function standIn(tabs) {
   const sheets = Object.entries(tabs ?? {}).map(([name, rows], i) => ({ name, id: i + 1, rows }));
   const ID = "stand-in";
   let exists = tabs !== null, zone = "UTC";
-  const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [], created: [], gets: 0, reads: 0, quota: 0, slept: 0 };
+  const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [], created: [], gets: 0, reads: 0, quota: 0, slept: 0, fetches: [], hours: {}, plaid: null };
   // Google's limit: the next `quota` requests are refused before anything is done.
   const limit = () => { if (log.quota > 0) { log.quota -= 1; throw new Error("Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute per user'"); } };
   const value = (c) => { const v = c.userEnteredValue; return "numberValue" in v ? v.numberValue : "boolValue" in v ? v.boolValue : v.stringValue; };
@@ -58,7 +60,14 @@ function standIn(tabs) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
     MailApp: { getRemainingDailyQuota: () => 100 - log.mail.length, sendEmail: (to, subject, body) => log.mail.push({ to, subject, body }) },
     Logger: { log() {} },
-    ScriptApp: { getProjectTriggers: () => log.existing, deleteTrigger(t) { log.deleted.push(t.getHandlerFunction()); }, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
+    // As Google does with a urlFetchWhitelist: an address outside it is refused before anything is sent.
+    UrlFetchApp: { fetch(url, options) {
+      log.fetches.push({ url, options });
+      if (!WHITELIST.some((prefix) => url.startsWith(prefix))) throw new Error("Request failed: the address is not in the allowed list");
+      const a = log.plaid ? log.plaid.answer(url, JSON.parse(options.payload)) : { status: 400, body: { error_code: "INVALID_FIELD" } };
+      return { getResponseCode: () => a.status, getContentText: () => (typeof a.body === "string" ? a.body : JSON.stringify(a.body)) };
+    } },
+    ScriptApp: { getProjectTriggers: () => log.existing, deleteTrigger(t) { log.deleted.push(t.getHandlerFunction()); }, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: (h) => ({ create: () => { log.hours[name] = h; log.triggers.push(name); } }), after: () => ({ create: () => log.triggers.push(name) }) }) }) },
   });
   vm.runInContext(built, context);
   vm.runInContext(builtTest, context);
@@ -251,11 +260,78 @@ test("the built file has no number written with separators, which Google's edito
   assert.match(built, /\/ 86400000;/);
 });
 
-test("the manifest asks for three permissions and no more; the code reaches no spreadsheet but its own", () => {
+test("the manifest asks for four permissions and no more; the internet is reached in one place, with redirects off", () => {
   const manifest = JSON.parse(readFileSync(new URL("../refresh-engine/apps-script/appsscript.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.oauthScopes, ["https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/script.send_mail"]);
+  assert.deepEqual(manifest.oauthScopes, ["https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/script.send_mail", "https://www.googleapis.com/auth/script.external_request"]);
+  assert.deepEqual(manifest.urlFetchWhitelist, WHITELIST);
   assert.equal(manifest.runtimeVersion, "V8"); assert.equal(manifest.dependencies.enabledAdvancedServices[0].serviceId, "sheets");
-  assert.doesNotMatch(built + builtTest, /Session\.|DriveApp|UrlFetchApp|SpreadsheetApp|openById|GmailApp|getUi\(/);
+  assert.equal(manifest.webapp, undefined, "no web app"); assert.equal(manifest.executionApi, undefined, "no way in from outside");
+  assert.doesNotMatch(built + builtTest, /Session\.|DriveApp|SpreadsheetApp|openById|GmailApp|getUi\(|doGet|doPost|console\.log/);
+  // The engine's file asks the internet once, through the checked function. The test file asks only to show Google refusing.
+  assert.equal(built.split("UrlFetchApp.fetch(").length - 1, 1);
+  assert.match(built, /UrlFetchApp\.fetch\(url, \{[^}]*followRedirects: false/);
+  assert.equal(builtTest.split("UrlFetchApp.fetch(").length - 1, builtTest.split(", plain).getResponseCode()").length - 1); assert.match(builtTest, /var plain = \{.*followRedirects: false/);
+  assert.doesNotMatch(built.slice(built.indexOf("apps-script/collect.js")), /Logger\.log/, "collection writes nothing to the log");
+});
+
+const synthetic = () => ({ ...tabs(), "Engine Config": [[JSON.stringify({ ...config, mark: "synthetic-test", accounts: { ...config.accounts, "plaid:chk": { name: "Meridian Checking" } } })]], "Test Results": [["test", "passed", "ms", "detail"]] });
+const sandboxKey = (g) => { g.props[KEYS.env] = "sandbox"; g.props[KEYS.clientId] = "client-x"; g.props[KEYS.secret] = "sandbox-secret-x"; };
+
+test("on the stand-in, with nobody in between: the Sandbox is asked, the answer staged, the cursor moved, and the engine commits it", () => {
+  const g = standIn(synthetic());
+  g.call("adoptCurrent"); sandboxKey(g);
+  const held = [{ account_id: "chk", type: "depository", balances: { current: 874, iso_currency_code: "USD" } }];
+  g.log.plaid = fakePlaid({ script: [{ added: [txn("t-1", 25.99)], next_cursor: "c1", has_more: true }, { added: [txn("t-2", 0.01)], next_cursor: "c2" }], accounts: held });
+  assert.equal(g.call("collectRun"), "NOT SET UP");
+  assert.equal(g.call("collectSetupSandbox"), "READY"); assert.equal(g.call("collectSetupSandbox"), "ALREADY SET UP");
+  const batches = g.log.batches;
+  assert.equal(g.call("collectRun"), "STAGED");
+  assert.equal(g.log.batches - batches, 1, "the run and its records went in as one request");
+  assert.equal(g.tab("Staging Runs").length, 2); assert.equal(g.tab("Staging Records").length, 4); assert.equal(JSON.parse(g.props[KEYS.cursor]).at, "c2");
+  // The first balance from a new source has nothing before it to be checked against, and the engine says so.
+  assert.equal(g.call("refreshRun"), "PARTIAL"); assert.match(g.tab("Refresh Health").map((r) => r[0]).join(""), /"balancesUnverified": 1/);
+  assert.deepEqual(g.tab("US Transactions").slice(2).map((r) => [r[8], r[2], r[5]]), [["t-1", 25.99, "Meridian Checking"], ["t-2", 0.01, "Meridian Checking"]]);
+  assert.equal(g.tab("Accounts")[2][3], 874);
+  // Every request: an approved address, https, redirects off, and no key anywhere but the request to Plaid.
+  for (const f of g.log.fetches) { assert.ok(WHITELIST.includes(f.url)); assert.equal(f.options.followRedirects, false); assert.equal(f.options.method, "post"); }
+  const everything = JSON.stringify(g.sheets);
+  assert.doesNotMatch(everything, /sandbox-secret-x|access-sandbox-x|client-x/, "no key or token in any tab");
+  assert.match(g.call("collectionHealth"), /"lastStatus":"STAGED"/);
+  // A staging write Google refuses: the cursor stays, and the next run covers the same ground once.
+  g.log.plaid.script.push({ added: [txn("t-3", 5)], next_cursor: "c3" }, { added: [txn("t-3", 5)], next_cursor: "c3" });
+  held[0].balances.current = 869;
+  g.log.failNext = true;
+  assert.throws(() => g.call("collectRun"), /Service unavailable/);
+  assert.equal(JSON.parse(g.props[KEYS.cursor]).at, "c2"); assert.equal(g.tab("Staging Runs").length, 2);
+  assert.equal(g.call("collectRun"), "STAGED"); assert.equal(JSON.parse(g.props[KEYS.cursor]).at, "c3");
+  assert.equal(g.tab("Staging Records").filter((r) => r[3] === "t-3").length, 1);
+  // The second delivery's balance agrees with the first plus what was spent: checked and taken.
+  assert.equal(g.call("refreshRun"), "SUCCESS"); assert.equal(g.tab("Accounts")[2][3], 869); assert.equal(g.tab("US Transactions").filter((r) => r[8] === "t-3").length, 1);
+});
+
+test("collection stages invented money into the synthetic spreadsheet only; the stop switch stops it and deletes nothing", () => {
+  // A spreadsheet that is not marked as the synthetic one: refused before anything is staged.
+  const real = standIn(tabs()); sandboxKey(real);
+  real.log.plaid = fakePlaid({ script: [{ added: [txn("t-1", 25.99)], next_cursor: "c1" }] });
+  real.call("collectSetupSandbox");
+  assert.throws(() => real.call("collectRun"), /synthetic test spreadsheet only/);
+  assert.equal(real.tab("Staging Runs").length, 1); assert.equal(JSON.parse(real.props[KEYS.cursor]).at, "");
+  const g = standIn(synthetic()); sandboxKey(g);
+  g.log.plaid = fakePlaid({ script: [{ added: [txn("t-1", 25.99)], next_cursor: "c1" }] });
+  g.call("collectSetupSandbox"); g.call("installCollection");
+  assert.deepEqual(g.log.triggers, ["collectRun"]); assert.equal(g.log.hours.collectRun, 6);
+  g.log.existing.push({ getHandlerFunction: () => "collectRun" }, { getHandlerFunction: () => "refreshRun" });
+  const fetches = g.log.fetches.length, before = JSON.stringify(g.sheets), key = g.props[KEYS.secret], cursor = g.props[KEYS.cursor];
+  assert.equal(g.call("collectionStop"), "stopped");
+  assert.deepEqual(g.log.deleted, ["collectRun"], "only the collection timer; the engine's timers are left");
+  assert.equal(g.call("collectRun"), "DISABLED"); assert.equal(g.log.fetches.length, fetches, "no request while stopped");
+  assert.equal(JSON.stringify(g.sheets), before); assert.equal(g.props[KEYS.secret], key); assert.equal(g.props[KEYS.cursor], cursor);
+  assert.equal(g.call("collectionResume"), "resumed"); assert.equal(g.call("collectRun"), "STAGED");
+  // The allowlist test for Google, on the stand-in: refused by the script, refused by the list, approved address reached.
+  const line = g.call("allowlistTest");
+  assert.equal(line[1], true, line[3]); assert.match(line[0], /by hand/);
+  assert.equal(g.call("allowlistTest", { triggerUid: "1" })[1], true);
+  assert.equal(g.log.fetches.filter((f) => f.url.startsWith("http://")).length, 0);
 });
 
 test("a request refused for Google's rate limit is waited out and asked again; a run costs few reads", () => {

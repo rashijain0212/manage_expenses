@@ -2,7 +2,11 @@
   "timeZone": "America/Chicago",
   "dependencies": {
     "enabledAdvancedServices": [
-      { "userSymbol": "Sheets", "version": "v4", "serviceId": "sheets" }
+      {
+        "userSymbol": "Sheets",
+        "version": "v4",
+        "serviceId": "sheets"
+      }
     ]
   },
   "exceptionLogging": "STACKDRIVER",
@@ -10,6 +14,13 @@
   "oauthScopes": [
     "https://www.googleapis.com/auth/drive.file",
     "https://www.googleapis.com/auth/script.scriptapp",
-    "https://www.googleapis.com/auth/script.send_mail"
+    "https://www.googleapis.com/auth/script.send_mail",
+    "https://www.googleapis.com/auth/script.external_request"
+  ],
+  "urlFetchWhitelist": [
+    "https://sandbox.plaid.com/sandbox/public_token/create",
+    "https://sandbox.plaid.com/item/public_token/exchange",
+    "https://sandbox.plaid.com/transactions/sync",
+    "https://sandbox.plaid.com/accounts/get"
   ]
 }

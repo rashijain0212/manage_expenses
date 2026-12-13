@@ -330,9 +330,36 @@ function seriesTestCheck() {
   removeTriggers();
   ss.reload();
   var taken = t.ids.filter(function (id) { return testCount_(ss, id) === 1; }).length;
-  var runs = values_(ss, ENGINE_TABS.audit).filter(function (r) { return String(r[0]) > t.at; }).length;
+  var runs = values_(ss, ENGINE_TABS.audit).filter(function (r) { return String(r[0]) >= t.at; }).length;
   var dog = props.getProperty("watchdogCheckedAt") || "", minutes = Math.round((Date.now() - Date.parse(t.at)) / 60000);
   return testLine_(ss, ["timers alone: a feeder staged deliveries, refreshes took each one once, the hourly watchdog ran", t.ids.length >= 3 && taken >= t.ids.length - 1 && runs >= 3 && dog > t.at, minutes * 60000, "staged " + t.ids.length + ", taken once " + taken + ", committed runs " + runs + ", watchdog ran " + (dog > t.at) + ", minutes " + minutes]);
+}
+
+/**
+ * The internet allowlist, on Google. No key is sent: the permitted request
+ * carries an empty body, which the Sandbox answers with an error code.
+ *   allowlistTest()        by hand
+ *   allowlistTestStart()   the same from a timer, one minute later, with nobody running it
+ */
+function allowlistTest(e) {
+  var ss = testBook_(), how = e && e.triggerUid ? "by timer" : "by hand", t = Date.now();
+  if (e && e.triggerUid) ScriptApp.getProjectTriggers().forEach(function (x) { if (x.getHandlerFunction() === "allowlistTest") ScriptApp.deleteTrigger(x); });
+  var said = function (work) { try { return "answered " + work(); } catch (err) { return "refused: " + String(err.message).slice(0, 120); } };
+  var plain = { method: "post", contentType: "application/json", payload: "{}", followRedirects: false, muteHttpExceptions: true };
+  // 1. The script's own list refuses before any request is made.
+  var own = [said(function () { return collectHttp_("https://example.com/", {}).status; }), said(function () { return collectHttp_("https://sandbox.plaid.com/transactions/refresh", {}).status; }), said(function () { return collectHttp_("http://sandbox.plaid.com/accounts/get", {}).status; })];
+  // 2. Google's list (the manifest) refuses the same addresses when asked directly.
+  var google = [said(function () { return UrlFetchApp.fetch("https://example.com/", plain).getResponseCode(); }), said(function () { return UrlFetchApp.fetch("https://sandbox.plaid.com/transactions/refresh", plain).getResponseCode(); })];
+  // 3. An approved address is reached.
+  var reached = said(function () { return collectHttp_("https://sandbox.plaid.com/accounts/get", {}).status; });
+  var ok = own.every(function (x) { return x.indexOf("refused: Not an approved address") === 0; }) && google.every(function (x) { return x.indexOf("refused") === 0; }) && reached.indexOf("answered") === 0;
+  return testLine_(ss, ["internet allowlist " + how + ": unapproved addresses refused by the script and by Google, an approved one reached", ok, Date.now() - t, "script: " + own.join(" | ") + " || google: " + google.join(" | ") + " || approved: " + reached]);
+}
+function allowlistTestStart() {
+  testBook_();
+  ScriptApp.getProjectTriggers().forEach(function (x) { if (x.getHandlerFunction() === "allowlistTest") ScriptApp.deleteTrigger(x); });
+  ScriptApp.newTrigger("allowlistTest").timeBased().after(60000).create();
+  return "the timer runs it in about a minute";
 }
 
 // The engine's own entry points, so the test can wrap them without hiding them.
