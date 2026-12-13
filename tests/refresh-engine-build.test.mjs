@@ -14,15 +14,23 @@ import { collect, HOST } from "../refresh-engine/collect-plaid.mjs";
 const hash = (text) => createHash("sha256").update(text).digest("hex");
 const built = build(), builtTest = buildTest();
 
+// A stand-in for Google's services. One spreadsheet, reached only through the
+// Sheets API, as on Google. `tabs` null means no spreadsheet exists yet.
 function standIn(tabs) {
-  const sheets = Object.entries(tabs).map(([name, rows], i) => ({ name, id: i + 1, rows }));
-  const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [] };
-  const width = (rows) => Math.max(1, ...rows.map((r) => r.length));
-  const api = (s) => ({ getSheetId: () => s.id, getLastRow: () => s.rows.length, getDataRange: () => ({ getValues: () => (s.rows.length ? s.rows.map((r) => Array.from({ length: width(s.rows) }, (_, i) => r[i] ?? "")) : [[""]]) }),
-    getRange: (row, col) => ({ getValue: () => s.rows[row - 1][col - 1], setValue: (v) => { while (s.rows.length < row) s.rows.push([]); s.rows[row - 1][col - 1] = v; } }) });
-  const ss = { getSheetByName: (n) => { const s = sheets.find((x) => x.name === n); return s ? api(s) : null; }, getSheets: () => sheets.map(api), getSpreadsheetTimeZone: () => "UTC", getId: () => "stand-in" };
+  const sheets = Object.entries(tabs ?? {}).map(([name, rows], i) => ({ name, id: i + 1, rows }));
+  const ID = "stand-in";
+  let exists = tabs !== null;
+  const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [], created: [], gets: 0 };
   const value = (c) => { const v = c.userEnteredValue; return "numberValue" in v ? v.numberValue : "boolValue" in v ? v.boolValue : v.stringValue; };
-  const Sheets = { Spreadsheets: { batchUpdate({ requests }) {
+  const gone = () => { throw new Error("Requested entity was not found."); };
+  // As Google returns values: rows cut at their last filled cell, empty rows at the end left out.
+  const trimmed = (rows) => { const out = rows.map((r) => { const x = Array.from(r, (c) => c ?? ""); while (x.length && x[x.length - 1] === "") x.pop(); return x; }); while (out.length && !out[out.length - 1].length) out.pop(); return out; };
+  const Sheets = { Spreadsheets: {
+    get(id) { if (!exists || id !== ID) gone(); log.gets += 1; return { spreadsheetId: ID, properties: { timeZone: "UTC" }, sheets: sheets.map((x) => ({ properties: { sheetId: x.id, title: x.name } })) }; },
+    create({ properties }) { if (exists) throw new Error("the stand-in holds one spreadsheet"); exists = true; log.created.push(properties.title); sheets.push({ name: "Sheet1", id: 0, rows: [] }); return { spreadsheetId: ID }; },
+    Values: { batchGet(id, { ranges }) { if (!exists || id !== ID) gone(); return { valueRanges: ranges.map((r) => { const name = r.slice(1, -1).replaceAll("''", "'"), values = trimmed(sheets.find((x) => x.name === name).rows); return values.length ? { range: r, values } : { range: r }; }) }; } },
+    batchUpdate({ requests }, id) {
+    if (!exists || id !== ID) gone();
     // As Google does: one bad request and nothing is applied.
     const coming = new Set(requests.filter((r) => r.addSheet).map((r) => r.addSheet.properties.sheetId));
     for (const r of requests) { if (r.addSheet) continue; const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id) && !coming.has(id)) throw new Error("Invalid request"); }
@@ -35,10 +43,10 @@ function standIn(tabs) {
     }
     log.batches += 1;
   } } };
-  const props = {};
+  const props = exists ? { spreadsheetId: ID } : {};
   const context = vm.createContext({
     Date, JSON, Math, Object, Array, String, Number, RegExp, Map, Set, Error, isNaN, parseInt, parseFloat,
-    Sheets, SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {} },
+    Sheets,
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 }, computeDigest: (_, text) => [...createHash("sha256").update(text).digest()].map((b) => (b > 127 ? b - 256 : b)), formatDate: (d) => d.toISOString().slice(0, 10) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
@@ -48,7 +56,7 @@ function standIn(tabs) {
   });
   vm.runInContext(built, context);
   vm.runInContext(builtTest, context);
-  return { context, sheets, log, call: (name) => vm.runInContext(`${name}()`, context), tab: (name) => sheets.find((s) => s.name === name).rows };
+  return { context, sheets, log, props, lose: () => { exists = false; }, call: (name) => vm.runInContext(`${name}()`, context), tab: (name) => sheets.find((s) => s.name === name).rows };
 }
 
 const config = { spreadsheet: "stand-in", accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } }, overdueHours: 36, notify: "owner@example.test" };
@@ -57,7 +65,7 @@ const HEAD = ["Date", "Description", "Amount USD", "Category", "Type", "Account"
 const tabs = () => ({
   Accounts: [["Account", "Institution", "Type", "Balance USD", "Snapshot"], ["Red Card", "Alpha Bank", "Credit", 120.5, today], ["Meridian Checking", "Meridian Bank", "Bank", 900, today]],
   Spending: [["Month", "Category", "Net USD"]], Deadlines: [["Account", "Due date"]], Transfers: [["Date", "Description", "Amount USD"]], Settings: [["Key", "Value"], ["currency", "USD"]],
-  "US Transactions": [HEAD, [new Date("2026-11-20T00:00:00Z"), "CORNER GROCER 12", 31.4, "Groceries", "Purchase", "Red Card", "alpha", "red", "a-1", "Included", "USD"]],
+  "US Transactions": [HEAD, ["2026-11-20", "CORNER GROCER 12", 31.4, "Groceries", "Purchase", "Red Card", "alpha", "red", "a-1", "Included", "USD"]],
   "Engine State": [], "Engine Config": [[JSON.stringify(config)]], "Refresh Health": [], "Refresh Runs": [], "Engine Summary": [],
   "Staging Runs": [RUN_COLUMNS], "Staging Records": [RECORD_COLUMNS],
 });
@@ -67,17 +75,42 @@ function deliver(g, runId, records) {
   for (const r of records) g.tab("Staging Records").push(recordToRow(r));
 }
 
-test("the integration test for Google runs clean on the stand-in, and only in a file it set up", () => {
-  const g = standIn({ Sheet1: [] });
+test("the integration test for Google runs clean on the stand-in, in a spreadsheet the script made itself", () => {
+  const g = standIn(null);
+  assert.throws(() => g.call("refreshRun"), /no spreadsheet yet/, "with no identifier it stops; it does not look for a file");
   assert.equal(g.call("setupSyntheticSpreadsheet"), "ready");
+  assert.deepEqual(g.log.created, ["MoneySpace Refresh Engine TEST DATA"]); assert.equal(g.props.spreadsheetId, "stand-in");
   const results = g.call("integrationTest");
   assert.equal(JSON.stringify(results.filter((r) => r[1] !== true)), "[]", JSON.stringify(results));
   assert.equal(results.length, 18); assert.equal(g.log.mail.length, 0, "the synthetic config has no address until the owner adds one");
-  assert.throws(() => g.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
+  // Setup again: nothing made, nothing written.
+  const batches = g.log.batches;
+  assert.equal(g.call("setupSyntheticSpreadsheet"), "already set up");
+  assert.equal(g.log.created.length, 1); assert.equal(g.log.batches, batches);
+  // The stored file can no longer be opened: stop. No replacement is made.
+  g.lose();
+  assert.throws(() => g.call("setupSyntheticSpreadsheet"), /cannot be opened.*Nothing else is used/);
+  assert.throws(() => g.call("refreshRun"), /cannot be opened/);
+  assert.equal(g.log.created.length, 1);
+});
+
+test("a setup that stops after making the file finds the same file again", () => {
+  const g = standIn(null);
+  g.log.failNext = true; // the file is made, then writing its tabs fails
+  assert.throws(() => g.call("setupSyntheticSpreadsheet"), /Service unavailable/);
+  assert.equal(g.log.created.length, 1); assert.equal(g.props.spreadsheetId, "stand-in"); assert.equal(g.sheets.length, 1, "no tab was written");
+  assert.equal(g.call("setupSyntheticSpreadsheet"), "ready");
+  assert.equal(g.log.created.length, 1, "no second spreadsheet");
+  assert.ok(g.sheets.some((x) => x.name === "Engine Config"));
+});
+
+test("the setup and the tests refuse a file they did not mark; lists from another file stop the run", () => {
   // In a spreadsheet with data, or one set up for something else, it refuses.
   const real = standIn(tabs());
-  assert.throws(() => real.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
+  assert.throws(() => real.call("setupSyntheticSpreadsheet"), /not the synthetic test spreadsheet/);
   assert.throws(() => real.call("integrationTest"), /not the synthetic test spreadsheet/);
+  const filled = standIn({ Sheet1: [["something"]] });
+  assert.throws(() => filled.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
   const other = standIn({ ...tabs(), "Engine Config": [[JSON.stringify({ ...config, spreadsheet: "another-file" })]] });
   assert.throws(() => other.call("refreshRun"), /not set up for this spreadsheet/);
   assert.throws(() => other.call("adoptCurrent"), /not set up for this spreadsheet/);
@@ -106,7 +139,7 @@ test("a run on the stand-in spreadsheet appends, updates, verifies and repeats s
   const rows = g.tab("US Transactions");
   assert.equal(rows.length, 3);
   assert.deepEqual(rows[2], [today, "QUIET CORNER BOOKS", 25.99, "", "", "Red Card", "alpha", "red", "n-1", "Review", "USD"]);
-  assert.ok(rows[1][0] instanceof Date, "the existing row was not rewritten");
+  assert.deepEqual(rows[1], ["2026-11-20", "CORNER GROCER 12", 31.4, "Groceries", "Purchase", "Red Card", "alpha", "red", "a-1", "Included", "USD"], "the existing row was not rewritten");
   assert.equal(g.tab("Accounts")[1][3], 146.49); assert.equal(g.tab("Accounts")[2][3], 900);
   const health = JSON.parse(g.tab("Refresh Health").map((r) => r[0]).join(""));
   assert.equal(health.writeVerification, "passed"); assert.equal(health.committed, true); assert.equal(health.recordsAdded, 1);
@@ -205,9 +238,9 @@ test("the built file has no number written with separators, which Google's edito
   assert.match(built, /\/ 86400000;/);
 });
 
-test("the manifest asks for four permissions and no more; the code does not ask who the user is", () => {
+test("the manifest asks for three permissions and no more; the code reaches no spreadsheet but its own", () => {
   const manifest = JSON.parse(readFileSync(new URL("../refresh-engine/apps-script/appsscript.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.oauthScopes, ["https://www.googleapis.com/auth/spreadsheets.currentonly", "https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/script.send_mail"]);
+  assert.deepEqual(manifest.oauthScopes, ["https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/script.send_mail"]);
   assert.equal(manifest.runtimeVersion, "V8"); assert.equal(manifest.dependencies.enabledAdvancedServices[0].serviceId, "sheets");
-  assert.doesNotMatch(built + builtTest, /Session\.|DriveApp|UrlFetchApp|openById|GmailApp|getUi\(/);
+  assert.doesNotMatch(built + builtTest, /Session\.|DriveApp|UrlFetchApp|SpreadsheetApp|openById|GmailApp|getUi\(/);
 });

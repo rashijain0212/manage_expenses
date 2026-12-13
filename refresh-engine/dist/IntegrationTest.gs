@@ -1,18 +1,22 @@
 /**
- * Integration test for a NEW, EMPTY, PRIVATE spreadsheet with invented
- * records. Never add this file to a spreadsheet that holds real data:
- * setupSyntheticSpreadsheet refuses anything but an empty file, and the
- * tests refuse any file it did not set up.
+ * Integration test with invented records, in a spreadsheet the script makes
+ * for itself. It never touches a spreadsheet it did not make, and the tests
+ * refuse any file this setup did not mark.
  *
- * 1. setupSyntheticSpreadsheet()   once
+ * 1. setupSyntheticSpreadsheet()   makes the file once; safe to run again
  * 2. integrationTest()             results go to the "Test Results" tab
  */
 
 var TEST_MARK = "synthetic-test";
 
+var TEST_TITLE = "MoneySpace Refresh Engine TEST DATA";
+
 function setupSyntheticSpreadsheet() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet(), sheets = ss.getSheets();
-  if (sheets.length !== 1 || sheets[0].getLastRow() > 0) throw new Error("Only for a new, empty spreadsheet.");
+  var ss = ensureBook_(TEST_TITLE);
+  // Run again after it finished: nothing to do. The tabs go in as one request, so they are all there or none are.
+  if (ss.getSheetByName(ENGINE_TABS.config)) { if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet."); return "already set up"; }
+  var first = ss.titles();
+  if (first.length !== 1 || values_(ss, first[0]).length) throw new Error("Only for a new, empty spreadsheet.");
   var today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
   var config = { spreadsheet: ss.getId(), mark: TEST_MARK, notify: "", overdueHours: 36, decisions: {}, accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" }, "beta:red-b": { name: "Red Card" }, "alpha:partner": { protected: true } } };
   var tabs = {
@@ -30,20 +34,23 @@ function setupSyntheticSpreadsheet() {
     if (tabs[name].length) requests.push({ updateCells: { start: { sheetId: id, rowIndex: 0, columnIndex: 0 }, rows: tabs[name].map(function (r) { return { values: r.map(cell) }; }), fields: "userEnteredValue" } });
   });
   Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
-  SpreadsheetApp.flush();
   return "ready";
 }
 
 function integrationTest() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet(), config = config_(ss);
+  var ss = book_(), config = config_(ss);
   if (config.mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
   var results = [], today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd"), n = 0, red = 12050;
   var TX = "US Transactions";
-  var rowsOf = function (name) { return ss.getSheetByName(name).getDataRange().getValues().filter(function (r) { return r.join("") !== ""; }); };
+  var rowsOf = function (name) { ss.reload(); return values_(ss, name).filter(function (r) { return r.join("") !== ""; }); };
+  // One cell written the way a person typing in the file would change it. Row and column count from 1.
+  var put = function (name, row, col, value) { Sheets.Spreadsheets.batchUpdate({ requests: [{ updateCells: { start: { sheetId: sheet_(ss, name).getSheetId(), rowIndex: row - 1, columnIndex: col - 1 }, rows: [{ values: [cell(value)] }], fields: "userEnteredValue" } }] }, ss.getId()); ss.reload(); };
   var ids = function () { return rowsOf(TX).slice(1).map(function (r) { return String(r[8]); }); };
   var txRow = function (id) { return rowsOf(TX).filter(function (r) { return String(r[8]) === id; })[0]; };
   var balance = function (name) { return rowsOf("Accounts").filter(function (r) { return r[0] === name; })[0][3]; };
-  var health = function () { return json_(chunks_(ss, ENGINE_TABS.health), {}); };
+  // The engine's runs open the file for themselves, so every look here is a fresh one.
+  var text = function (name) { ss.reload(); return chunks_(ss, name); };
+  var health = function () { return json_(text(ENGINE_TABS.health), {}); };
   var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } }; };
   var append = function (name, rows) { return { appendCells: { sheetId: ss.getSheetByName(name).getSheetId(), rows: rows.map(function (r) { return { values: r.map(cell) }; }), fields: "userEnteredValue" } }; };
   var tx = function (account, id, cents, description, day) { return ["transaction", account, id, { date: day || today, outflowCents: cents, description: description || "QUIET CORNER BOOKS" }, day || today]; };
@@ -58,12 +65,12 @@ function integrationTest() {
     var requests = [append(ENGINE_TABS.runs, [__m.staging.runToRow(run)])];
     if (records.length) requests.push(append(ENGINE_TABS.records, records.map(__m.staging.recordToRow)));
     Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
-    SpreadsheetApp.flush();
+    ss.reload();
     return runId;
   };
   var decide = function (key, value) {
     var c = config_(ss); c.decisions = c.decisions || {}; c.decisions[key] = value;
-    ss.getSheetByName(ENGINE_TABS.config).getRange(1, 1).setValue(JSON.stringify(c)); SpreadsheetApp.flush();
+    put(ENGINE_TABS.config, 1, 1, JSON.stringify(c));
   };
   var step = function (name, work) {
     var started = Date.now(), ok = false, detail = "";
@@ -72,7 +79,7 @@ function integrationTest() {
   };
   var expect = function (truth, text) { return (truth ? "" : "WRONG: ") + text; };
 
-  step("accept the data as it stands", function () { adoptCurrent(); return expect(!!json_(chunks_(ss, ENGINE_TABS.state), {}).digest, "mark stored"); });
+  step("accept the data as it stands", function () { adoptCurrent(); return expect(!!json_(text(ENGINE_TABS.state), {}).digest, "mark stored"); });
   step("first delivery: committed, read back, balance marked unverified", function () {
     red += 1250; deliver("alpha", [tx("red", "n-1", 1250), bal("red", red)]);
     var status = refreshRun(), h = health();
@@ -114,18 +121,17 @@ function integrationTest() {
   step("a batch with one bad request applies nothing", function () {
     var before = ids().length, threw = false;
     try { Sheets.Spreadsheets.batchUpdate({ requests: [append(TX, [[today, "MUST NOT APPEAR", 1]]), { updateCells: { start: { sheetId: 987654321, rowIndex: 0, columnIndex: 0 }, rows: [{ values: [cell("x")] }], fields: "userEnteredValue" } }] }, ss.getId()); } catch (e) { threw = true; }
-    SpreadsheetApp.flush();
     return expect(threw && ids().length === before, "refused: " + threw);
   });
   step("a hand edit to a verified figure stops the engine", function () {
-    var range = ss.getSheetByName(TX).getRange(2, 3), was = range.getValue();
-    range.setValue(1); SpreadsheetApp.flush();
+    var was = rowsOf(TX)[1][2];
+    put(TX, 2, 3, 1);
     var status = refreshRun(), state = health().state;
-    range.setValue(was); SpreadsheetApp.flush();
+    put(TX, 2, 3, was);
     return expect(status === "FAILED" && state === "changed outside the engine" && refreshRun() !== "FAILED", status + " / " + state);
   });
   step("a hand-corrected category is kept and noticed, not blocked", function () {
-    ss.getSheetByName(TX).getRange(2, 4).setValue("Dining"); SpreadsheetApp.flush();
+    put(TX, 2, 4, "Dining");
     var status = refreshRun(), noticed = health().classificationsEditedByHand;
     return expect(status !== "FAILED" && noticed === true && txRow("a-1")[3] === "Dining", status + ", noticed " + noticed);
   });
@@ -153,7 +159,7 @@ function integrationTest() {
     return expect(status === "FAILED" && state === "stopped" && none && again === "FAILED" && ids().indexOf("n-7") > 0 && ids().indexOf("p-1") < 0, status + " / " + state + " / resumed " + after);
   });
   step("the figures that follow are written with the records", function () {
-    var s = json_(chunks_(ss, ENGINE_TABS.summary), {});
+    var s = json_(text(ENGINE_TABS.summary), {});
     return expect(!s.error && !!s.months && typeof s.totals.netWorthCents === "number", "months " + Object.keys(s.months || {}).length + (s.error ? ", error " + s.error : ""));
   });
   step("a refresh that never came is reported", function () {
@@ -182,7 +188,7 @@ function integrationTest() {
  * 2. after 20 minutes or more: scheduledTestCheck()   says whether a trigger took the delivery, and removes the triggers
  */
 function scheduledTestStart() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = book_();
   if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
   var today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd"), at = new Date().toISOString(), id = "sched-" + Date.now(), runId = "s-" + Date.now();
   var records = [__m.staging.stage(runId, "transaction", "chk", id, today, { date: today, outflowCents: 1234, description: "SCHEDULED RUN CHECK" })];
@@ -196,16 +202,16 @@ function scheduledTestStart() {
 }
 
 function scheduledTestCheck() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = book_();
   if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
   var t = json_(PropertiesService.getScriptProperties().getProperty("scheduledTest") || "", null);
   if (!t) throw new Error("Run scheduledTestStart first.");
-  var rows = ss.getSheetByName("US Transactions").getDataRange().getValues(), taken = rows.some(function (r) { return String(r[8]) === t.id; });
+  var rows = values_(ss, "US Transactions"), taken = rows.some(function (r) { return String(r[8]) === t.id; });
   var h = json_(chunks_(ss, ENGINE_TABS.health), {}), ran = String(h.checkedAt || "") > t.at;
   var own = ScriptApp.getProjectTriggers().filter(function (x) { return OWN_TRIGGERS.indexOf(x.getHandlerFunction()) >= 0; }).length;
   var minutes = Math.round((Date.now() - Date.parse(t.at)) / 60000);
   removeTriggers();
   var line = ["scheduled trigger took a staged delivery with nobody running it", taken && ran, minutes * 60000, "taken " + taken + ", health moved " + ran + ", triggers that were installed " + own + ", minutes waited " + minutes];
-  ss.getSheetByName("Test Results").appendRow(line);
+  Sheets.Spreadsheets.batchUpdate({ requests: [{ appendCells: { sheetId: sheet_(ss, "Test Results").getSheetId(), rows: [{ values: line.map(function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : typeof v === "boolean" ? { boolValue: v } : { stringValue: String(v) } }; }) }], fields: "userEnteredValue" } }] }, ss.getId());
   return line;
 }

@@ -553,3 +553,35 @@ Added to the integration file: `scheduledTestStart()` stages one delivery and in
 The summary stays in the engine's own tab. It does not replace the hand-kept tabs until its figures have been compared with production in a read-only shadow run, which has not been designed yet.
 
 Results: engine and stand-in tests 49 pass, 0 fail; whole suite 319 pass, 0 fail. Google, Plaid Sandbox and SnapTrade Sandbox: still not run.
+
+## 15. Google permissions: what was tried on Google, and option B
+
+This section holds real results from Google, kept apart from the local tests.
+
+### 15.1 Real results so far (13 Dec 2026, synthetic test project only)
+
+| Step | Result |
+| --- | --- |
+| First save of the built file in Google's editor | Refused: `Syntax error: ParseError: Unexpected token ILLEGAL line: 342 file: Code.gs`. Numbers written with separators. Fixed in the build; then saved |
+| Scopes Google detects with no manifest | Six, including all Drive files. An explicit manifest is required |
+| Option A: script attached to a hand-made spreadsheet, four scopes (`spreadsheets.currentonly`, `drive.file`, `script.scriptapp`, `script.send_mail`) | Consent screen listed exactly those four. Granted. First run failed: `GoogleJsonResponseException: API call to sheets.spreadsheets.batchUpdate failed with error: Requested entity was not found.` Nothing was written |
+
+Conclusion: under `drive.file` the Sheets API does not see a spreadsheet made by hand, even the one the script is attached to. `spreadsheets.currentonly` covers Google's built-in spreadsheet service only, not the API that gives the atomic write.
+
+### 15.2 Option B, as built (not yet run on Google)
+
+- The script makes its own spreadsheet with `spreadsheets.create` and keeps its identifier in Script Properties. The identifier is stored before anything is written into the file.
+- Every read is one `values.batchGet` of all tabs; every write is the same single `batchUpdate` as before. The built-in spreadsheet service is not used at all.
+- Three scopes: `drive.file`, `script.scriptapp`, `script.send_mail`.
+- Setup can be run again safely: a finished file answers "already set up"; a file made but not filled is filled; nothing is made twice.
+- If the identifier is missing the engine stops. If the stored file cannot be opened the engine stops. It never looks for, or makes, another file in its place.
+- The spreadsheet the script project is attached to is only a host. The script has no permission to read or write it.
+
+Known limits:
+
+1. If Google makes the file and the script stops before the identifier is stored (one statement later), that empty file is orphaned and a rerun makes another. The script cannot list Drive to find it.
+2. Whether the made file is private is checked by looking at its sharing setting, not by the script: checking it in code would need another service.
+3. A date typed by hand into a cell is read as text in the spreadsheet's own format. The engine writes dates as text, so its own rows are unaffected. This matters for any later migration of hand-kept data.
+4. Production: the existing spreadsheet was made by hand, so the engine cannot open it under these scopes. Moving production needs a script-made copy or a file-picker step. Not decided.
+
+Local results with option B: stand-in tests 13 pass; whole suite 323 pass, 0 fail. The stand-in now behaves like the API (rows cut at their last filled cell, "not found" for any other file).

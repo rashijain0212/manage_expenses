@@ -2,17 +2,20 @@
  * The part that only runs in Google Apps Script: reading the spreadsheet,
  * writing it in one request, the lock, the timers and the email.
  *
- * @OnlyCurrentDoc
+ * The engine works in ONE spreadsheet, which it made itself, and reaches it
+ * only through the Sheets API by an identifier kept in Script Properties.
+ * That is what lets it run with three narrow permissions (appsscript.json):
+ * files made by or opened with this script, its own timers, sending email.
+ * It cannot see any other spreadsheet, the one it is attached to included
+ * (tried on Google on 13 Dec 2026: the API answers "Requested entity was
+ * not found" for a spreadsheet made by hand).
  *
- * Needs the advanced Sheets service switched on (Services, Sheets API), and
- * the manifest beside this file (appsscript.json), which names the only four
- * permissions the engine asks for: this spreadsheet, files used with this
- * script, its own timers, and sending email. It does not ask who the user
- * is: the watchdog's address is "notify" in the private config.
- * Holds no secret and no account data: the private lists are read from the
- * "Engine Config" tab of the spreadsheet it is attached to.
+ * If the identifier is missing, or the file cannot be opened, it stops.
+ * It never looks for, or makes, another file in its place.
  *
- * Not yet run on Google. Tested only against a stand-in spreadsheet.
+ * It does not ask who the user is: the watchdog's address is "notify" in
+ * the private config. Holds no secret and no account data: the private
+ * lists are read from the "Engine Config" tab of its spreadsheet.
  */
 
 var ENGINE_TABS = { state: "Engine State", config: "Engine Config", health: "Refresh Health", audit: "Refresh Runs", summary: "Engine Summary", runs: "Staging Runs", records: "Staging Records" };
@@ -21,23 +24,65 @@ var CHUNK = 40000, STATE_ROWS = 60, HEALTH_ROWS = 30, SUMMARY_ROWS = 30;
 function hex_(text) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8).map(function (b) { return ((b + 256) % 256).toString(16).padStart(2, "0"); }).join("");
 }
-function sheet_(ss, name) { var s = ss.getSheetByName(name); if (!s) throw new Error('The tab "' + name + '" is missing.'); return s; }
-function values_(ss, name) { var s = ss.getSheetByName(name); return s ? s.getDataRange().getValues() : []; }
-function chunks_(ss, name) { return values_(ss, name).map(function (r) { return String(r[0] == null ? "" : r[0]); }).join(""); }
 function json_(text, fallback) { try { return text ? JSON.parse(text) : fallback; } catch (e) { return fallback; } }
 
-// A date cell comes back as a Date. The engine reads days as text.
-function plain_(ss, rows) {
-  var zone = ss.getSpreadsheetTimeZone();
-  return rows.map(function (row) { return row.map(function (c) { return c instanceof Date ? Utilities.formatDate(c, zone, "yyyy-MM-dd") : c; }); });
+// ---- The engine's spreadsheet, through the Sheets API only.
+var BOOK_KEY = "spreadsheetId";
+function open_(id) {
+  var meta;
+  try { meta = Sheets.Spreadsheets.get(id, { fields: "spreadsheetId,properties.timeZone,sheets.properties(sheetId,title)" }); }
+  catch (e) { throw new Error("The engine's spreadsheet cannot be opened (" + e.message + "). Nothing else is used in its place."); }
+  var ids = {}, titles = [], cache = null;
+  (meta.sheets || []).forEach(function (s) { ids[s.properties.title] = s.properties.sheetId; titles.push(s.properties.title); });
+  var has = function (name) { return Object.prototype.hasOwnProperty.call(ids, name); };
+  // Every tab in one request. Rows come back cut short at their last filled cell: they are squared off here.
+  var load = function () {
+    cache = {};
+    var got = Sheets.Spreadsheets.Values.batchGet(id, { ranges: titles.map(function (t) { return "'" + t.replace(/'/g, "''") + "'"; }), valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "FORMATTED_STRING" });
+    (got.valueRanges || []).forEach(function (r, i) {
+      var rows = r.values || [], width = rows.reduce(function (w, x) { return Math.max(w, x.length); }, 0);
+      cache[titles[i]] = rows.map(function (x) { var out = x.slice(); while (out.length < width) out.push(""); return out; });
+    });
+  };
+  return {
+    getId: function () { return id; },
+    getSpreadsheetTimeZone: function () { return (meta.properties && meta.properties.timeZone) || "Etc/UTC"; },
+    titles: function () { return titles.slice(); },
+    reload: function () { cache = null; },
+    getSheetByName: function (name) {
+      if (!has(name)) return null;
+      return { getSheetId: function () { return ids[name]; }, getValues: function () { if (!cache) load(); return cache[name] || []; } };
+    },
+  };
 }
+// The spreadsheet named in Script Properties, or a stop. Never another one.
+function book_() {
+  var id = PropertiesService.getScriptProperties().getProperty(BOOK_KEY);
+  if (!id) throw new Error("The engine has no spreadsheet yet. Run the setup first.");
+  return open_(id);
+}
+// Makes the engine's spreadsheet once. The identifier is stored before
+// anything is written into the file, so a setup that stops half-way finds
+// the same file again instead of making a second one. If the stored file
+// cannot be opened this throws: it does not make a replacement.
+function ensureBook_(title) {
+  var props = PropertiesService.getScriptProperties(), id = props.getProperty(BOOK_KEY);
+  if (id) return open_(id);
+  var made = Sheets.Spreadsheets.create({ properties: { title: title } }, { fields: "spreadsheetId" });
+  props.setProperty(BOOK_KEY, made.spreadsheetId);
+  return open_(made.spreadsheetId);
+}
+function sheet_(ss, name) { var s = ss.getSheetByName(name); if (!s) throw new Error('The tab "' + name + '" is missing.'); return s; }
+function values_(ss, name) { var s = ss.getSheetByName(name); return s ? s.getValues() : []; }
+function chunks_(ss, name) { return values_(ss, name).map(function (r) { return String(r[0] == null ? "" : r[0]); }).join(""); }
 
 function store_(ss) {
   var seen = null;
   return {
     read: function () {
+      ss.reload(); // every read is a fresh look at the file
       var byKey = {};
-      __m.schema.TABS.forEach(function (tab) { var rows = plain_(ss, values_(ss, tab.name)); if (rows.length) byKey[tab.key] = rows; });
+      __m.schema.TABS.forEach(function (tab) { var rows = values_(ss, tab.name); if (rows.length) byKey[tab.key] = rows; });
       // The engine's own records. Text that is there but cannot be read is a
       // fault to stop on, never a reason to start again from nothing.
       var problem = "", stateText = chunks_(ss, ENGINE_TABS.state), state = json_(stateText, null);
@@ -107,14 +152,13 @@ function store_(ss) {
       if (change.health) column(ENGINE_TABS.health, JSON.stringify(change.health, null, 1), HEALTH_ROWS);
       if (change.audit) requests.push({ appendCells: { sheetId: sheet_(ss, ENGINE_TABS.audit).getSheetId(), rows: [{ values: [cell(change.audit.at), cell(change.audit.status), cell(JSON.stringify(change.audit))] }], fields: "userEnteredValue" } });
       if (requests.length) Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
-      SpreadsheetApp.flush();
+      ss.reload();
     },
   };
 }
 
-// The private lists name the one spreadsheet they were written for. The
-// script does nothing in any other, so pasting it or its lists into the
-// wrong file cannot write there.
+// The private lists name the one spreadsheet they were written for, and it
+// must be the one in Script Properties. Lists copied from another file stop the run.
 function config_(ss) {
   var config = json_(chunks_(ss, ENGINE_TABS.config), {});
   if (!config.spreadsheet || config.spreadsheet !== ss.getId()) throw new Error("The engine is not set up for this spreadsheet.");
@@ -125,7 +169,7 @@ function run_(dryRun) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return { status: "BUSY" };
   try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet(), now = new Date();
+    var ss = book_(), now = new Date();
     var config = config_(ss);
     var today = Utilities.formatDate(now, ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
     return __m.commit.run({ store: store_(ss), config: config, today: today, now: now.toISOString(), hash: hex_, dryRun: dryRun });
@@ -138,12 +182,12 @@ function refreshRun() { return run_(false).status; }
 function refreshDryRun() { var out = run_(true); Logger.log(JSON.stringify({ status: out.status, reasons: out.health && out.health.reasons, added: out.plan && out.plan.changes.added.length, held: out.plan && out.plan.checks.held })); return out.status; }
 // By hand, once, and after any deliberate hand edit: accept the data as it stands.
 function adoptCurrent() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet(), store = store_(ss), a = store.read();
+  var ss = book_(), store = store_(ss), a = store.read();
   store.apply({ state: __m.engine.adopt(a.doc, a.state, config_(ss), hex_) });
 }
 // Timer of its own: says so when no verified refresh arrived. States and counts only.
 function watchdogRun() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties();
+  var ss = book_(), props = PropertiesService.getScriptProperties();
   var config = config_(ss);
   var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
   // Without an address the state is still returned, and it is not marked as told.
