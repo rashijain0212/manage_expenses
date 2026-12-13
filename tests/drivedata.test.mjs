@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeDrive } from "./fakedrive.mjs";
 import { compareSources, compareWithDrive, MANUAL_FILE, addManual, emptyManual, loadData, locate, mergeManual, migrate, parseManual, preview } from "../src/drivedata.mjs";
-import { FINANCE_FILE, parseStore } from "../src/datastore.mjs";
+import { FINANCE_FILE, fromSheet, parseStore, toByKey } from "../src/datastore.mjs";
 import { decode } from "../src/schema.mjs";
 import { sampleValues } from "../src/sample.mjs";
 
@@ -32,6 +32,13 @@ test("preview: filled cells with no heading of their own are named, and stop the
   await assert.rejects(migrate("t", odd, { fetchImpl: drive.fetchImpl, now: at }), (e) => e.code === "differs");
   assert.equal(drive.files.size, 0);
   assert.deepEqual(preview(sheet(), { now: at }).lost, []);
+});
+
+test("hand-entered records are merged without losing the header rows", () => {
+  const doc = fromSheet(sheet(), { updatedAt: at() }), id = { id: "m-1", table: "transactions", addedAt: at(), data: { Date: "2026-12-10", "Amount USD": 4, Merchant: "Corner Grocer" } };
+  const merged = mergeManual(doc, { records: [id] });
+  assert.equal(merged.added, 1); assert.deepEqual(merged.doc.columns, doc.columns);
+  assert.deepEqual(toByKey(merged.doc).byKey.transactions[0].slice(0, doc.columns.transactions.length), doc.columns.transactions);
 });
 
 test("move: creates finance.json and manual.json once, private, and the app then reads the same data", async () => {

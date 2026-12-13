@@ -899,7 +899,7 @@ The same file was read both times. It was downloaded by hand; nothing was writte
 | Possible repeats | 9 groups | the same 9 groups, same records, none reviewed |
 | Accepted | no | no, for the 9 groups alone |
 
-Coverage of the summary: 25 months, December 2024 to December 2026, no month missing inside that span. All 25 are in both the summary and the records. 170 month-and-category figures are equal to the cent, 0 differ, 0 are only in the summary, 0 only in the records, and 2 are on one side at zero, which is no difference in money. The months hold all 1,069 records, 568 of them counted as spending.
+Coverage of the summary: 25 months, December 2024 to December 2026, no month missing inside that span. All 25 are in both the summary and the records. 170 month-and-category figures are equal to the cent, 0 differ, 0 are only in the summary, 0 only in the records, and 2 are on one side at zero, which is no difference in money. The months hold all 1,069 records, 568 of them counted as spending. The tab's 204 rows are 171 month-and-category figures: 30 of them are given in more than one row and are added up (33 rows more), and no row lacks a month or an amount. Of the 171, 170 are equal and one is a listed zero; the other zero is in the records alone. Eight rows carry the category "Uncategorized", written so in the sheet; none is blank.
 
 What this does and does not show: the summary and the records of one copy agree with each other. It does not show that the records are complete or right, because both are in the same spreadsheet. That needs a second source: provider data or statements.
 

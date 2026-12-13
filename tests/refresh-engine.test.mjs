@@ -6,6 +6,7 @@ import { checkRun, manifest, stage, toCentsExact, runToRow, runFromRow, recordTo
 import { plan, adopt, digestOf, emptyState } from "../refresh-engine/engine.mjs";
 import { run, watchdog, verifyChain } from "../refresh-engine/commit.mjs";
 import { derive } from "../refresh-engine/derive.mjs";
+import { toByKey } from "../src/datastore.mjs";
 import { fromPlaid, linkGuard } from "../refresh-engine/adapters/plaid.mjs";
 import { fromSnapTrade, valueCents } from "../refresh-engine/adapters/snaptrade.mjs";
 
@@ -615,4 +616,16 @@ test("read-back covers the health record, the figures and the audit line", () =>
     const out = exec(store);
     assert.equal(out.status, "FAILED", spoil); assert.equal(out.health.writeVerification, "failed", spoil);
   }
+});
+
+test("a refresh carries each tab's header row over, blank columns and empty tabs included", () => {
+  const doc = baseDoc();
+  doc.columns = { accounts: ["Account", "Institution", "Nickname", "Type", "Balance USD", "Snapshot"], transactions: ["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Transaction ID", "Spending status", "Review note", "Memo"], deadlines: ["Account", "Due date", "Status"] };
+  const store = memory(doc, [delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 500)])]);
+  exec(store);
+  assert.deepEqual(ids(store.s.doc), ["a-1", "a-2", "n-1"], "the refresh did write");
+  assert.deepEqual(store.s.doc.columns, doc.columns);
+  const { byKey } = toByKey(store.s.doc);
+  assert.deepEqual(byKey.accounts[0], doc.columns.accounts); assert.deepEqual(byKey.deadlines, [doc.columns.deadlines]);
+  assert.deepEqual(byKey.transactions[0].slice(0, 11), doc.columns.transactions, "a field the refresh adds comes after the sheet's own columns");
 });
