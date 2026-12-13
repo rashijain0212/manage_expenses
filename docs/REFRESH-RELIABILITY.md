@@ -603,3 +603,35 @@ The failure was the test's own doing: it re-read the file before every check, an
 - The list of tabs is kept in Script Properties between runs. An ordinary refresh now costs three reads and one write; an idle run costs one read.
 - The test reads the file again only after something was done to it.
 - `resetSyntheticSpreadsheet` puts the marked test file back to its first state in one request, so the tests can be rerun in the same file. It refuses any file the setup did not mark and leaves alone any tab the setup did not make.
+
+### 15.4 Option B on Google: full results (13 Dec 2026, commit `29f9115`)
+
+All real, on Google, with three scopes, in the spreadsheet the script made. Synthetic records only.
+
+| # | Step | Result | Time |
+| --- | --- | --- | --- |
+| 1 | Accept the data as it stands | Pass | 0.6 s |
+| 2 | First delivery: committed, read back, balance marked unverified | Pass | 1.4 s |
+| 3 | Same run again changes nothing, not called a refresh | Pass | 0.7 s |
+| 4 | A delivery that adds up to the cent is verified | Pass | 1.4 s |
+| 5 | An account that does not add up is held back alone | Pass | 1.5 s |
+| 6 | The missing transaction arrives; held-back account released whole | Pass | 1.6 s |
+| 7 | Two providers deliver the same purchase: one record | Pass | 1.8 s |
+| 8 | An amendment changes nothing until approved, then only its cells | Pass | 3.3 s |
+| 9 | A batch with one bad request applies nothing (atomic write) | Pass | 0.2 s |
+| 10 | A hand edit to a verified figure stops the engine | Pass | 1.5 s |
+| 11 | A hand-corrected category is kept and noticed | Pass | 1.3 s |
+| 12 | A stale balance never replaces a newer one | Pass | 1.4 s |
+| 13 | A write whose answer is lost is recognised, not repeated | Pass | 1.8 s |
+| 14 | A record for a protected account stops every delivery until resumed | Pass | 3.9 s |
+| 15 | The figures that follow are written with the records | Pass | under 0.1 s |
+| 16 | A refresh that never came is reported (no address set, so no email sent) | Pass | 0.7 s |
+| 17 | 300 records in one delivery | Pass | 2.5 s |
+| 18 | An idle run | Pass | 0.5 s |
+| | Whole run | 18 of 18 | 27.3 s |
+| | Reset of the test file | Completed | 1.7 s |
+| | Scheduled run: Google's timer ran `refreshRun` with nobody present (11:47:49, "Time-Driven", 84 s after the timers were installed) and took the staged delivery | Pass | 4.9 s |
+| | Timers afterwards | 2 were installed; 0 remain after the check | |
+| | Sharing of the script-made file (looked at in the Share dialog) | Owner only; general access "Restricted" | |
+
+Not tested on Google: a real email from the watchdog (no address is set in the test config), the retry after a rate-limit refusal (the second run did not hit the limit), more than one scheduled firing, the hourly watchdog timer firing. The hand-made host spreadsheet and the production spreadsheet were not touched; the script holds no permission that reaches either.
