@@ -83,17 +83,80 @@ test("a repayment counted as spending, or a refund with the wrong sign, shows in
   assert.equal(cat.key, "2026-12|Groceries"); assert.equal(cat.candidate - cat.baseline, 4100, "a refund read as a purchase moves the category by twice its size");
 });
 
-test("differences the data itself proves are a matter of time are classed so, with the records named", () => {
-  const r = go((s) => { s.Accounts[1][3] = 850; s.Accounts[1][5] = "2026-12-13"; tx(s).push(row("late-1", "2026-12-13", "CORNER GROCER 12", 9, "Groceries", "Purchase", "Included", "Red Card")); });
-  const bal = r.differences.find((d) => d.area === "account balance");
-  assert.equal(bal.class, CLASSES[0]); assert.equal(bal.proven, true); assert.deepEqual(bal.records, ["Meridian Checking"]);
-  assert.equal(r.differences.find((d) => d.area === "transaction only in the candidate").class, CLASSES[0]);
-  const net = r.differences.find((d) => d.area === "total" && d.key === "netWorthCents");
-  assert.equal(net.closes, true); assert.equal(net.class, CLASSES[0], "the total follows from the balance");
-  assert.equal(r.accepted, true, "nothing is left without a reason");
-  // The same balance difference at the same snapshot time is not explained by time.
-  const same = go((s) => { s.Accounts[1][3] = 850; });
-  assert.equal(same.differences.find((d) => d.area === "account balance").class, "unresolved"); assert.equal(same.accepted, false);
+test("dates alone prove nothing: a record one copy lacks is a matter of time only on coverage evidence, and is then followed up", () => {
+  const change = (s) => { s.Accounts[1][3] = 850; s.Accounts[1][5] = "2026-12-13"; tx(s).push(row("late-1", "2026-12-13", "CORNER GROCER 12", 9, "Groceries")); };
+  // No evidence: a later date and a later snapshot settle nothing.
+  const bare = go(change);
+  assert.equal(bare.differences.find((d) => d.area === "account balance").class, "unresolved");
+  assert.equal(bare.differences.find((d) => d.area === "transaction only in the candidate").class, "unresolved");
+  assert.equal(bare.accepted, false);
+  // Evidence that the baseline reaches only to the 12th for that card: the record is waiting, not settled.
+  const coverage = { baseline: { "Red Card": "2026-12-12" } };
+  const first = go(change, { coverage });
+  const late = first.differences.find((d) => d.area === "transaction only in the candidate");
+  assert.equal(late.class, CLASSES[0]); assert.equal(late.awaiting, true); assert.match(late.reason, /2026-12-12/); assert.deepEqual(late.records, ["late-1"]);
+  assert.equal(first.accepted, false, "the balance still has no reason");
+  // The owner records a reason for the balance. Accepted for now, and not settled while a record is waiting.
+  const bal = first.differences.find((d) => d.area === "account balance");
+  const decisions = Object.fromEntries(first.differences.filter((d) => d.class === "unresolved").map((d) => [d.id, { class: "timing or freshness", reason: "Snapshots a day apart; the later one includes the day's card payment.", disposition: "Compare again with copies taken together." }]));
+  assert.ok(decisions[bal.id]);
+  const held = go(change, { coverage, decisions });
+  assert.equal(held.accepted, true); assert.equal(held.settled, false); assert.ok(held.counts.waitingForALaterComparison >= 1);
+  assert.equal(held.differences.find((d) => d.area === "spending for the month").awaiting, true, "a total that follows from a waiting record is waiting too");
+  // Next comparison, same evidence, still missing: counted as waiting a second time.
+  const again = go(change, { coverage, decisions, previous: held });
+  assert.equal(again.differences.find((d) => d.area === "transaction only in the candidate").comparisonsWaiting, 2);
+  // The baseline now reaches past that day and the record is still not in it: no longer a matter of time.
+  const overdue = go(change, { coverage: { baseline: { "Red Card": "2026-12-14" } }, decisions, previous: held });
+  const stuck = overdue.differences.find((d) => d.area === "transaction only in the candidate");
+  assert.equal(stuck.class, "unresolved"); assert.equal(overdue.accepted, false);
+  // The record arrived in the baseline: confirmed, and nothing is waiting.
+  const arrived = compare({ baseline: book((s) => { tx(s).push(row("late-1", "2026-12-13", "CORNER GROCER 12", 9, "Groceries")); }), candidate: book(change), today: TODAY, hash, coverage, decisions, previous: held });
+  assert.equal(arrived.counts.confirmedSinceLastComparison >= 1, true); assert.equal(arrived.counts.waitingForALaterComparison, 0);
+  // A total is settled with its records only when they explain it to the cent; how records were counted never is.
+  const counted = go((s) => { tx(s)[5][9] = "Included"; tx(s)[5][4] = "Purchase"; tx(s)[5][3] = "Shopping"; });
+  const rec = counted.differences.find((d) => d.area === "transaction differs");
+  const some = go((s) => { tx(s)[5][9] = "Included"; tx(s)[5][4] = "Purchase"; tx(s)[5][3] = "Shopping"; }, { decisions: { [rec.id]: { class: "existing database error", reason: "x", disposition: "y" } } });
+  assert.equal(some.differences.find((d) => d.area === "spending for the month").class, "existing database error");
+  assert.ok(some.differences.filter((d) => d.area === "records counted as").every((d) => d.class === "unresolved")); assert.equal(some.accepted, false);
+});
+
+test("a protected tab missing from the candidate stops acceptance; the engine's own tabs are not the owner's data", () => {
+  const r = go((s) => { delete s["India Accounts"]; delete s.Notes; s["Engine State"] = [["{}"]]; s["Staging Runs"] = [["run_id"]]; });
+  assert.deepEqual(areas(r), ["protected tab missing from the candidate", "protected tab missing from the candidate"]);
+  assert.equal(r.accepted, false); assert.equal(r.counts.protectedTabsChanged, 2); assert.match(r.blockers.join(" "), /changed or missing/);
+});
+
+test("who an account belongs to, where a record came from, and a hand-kept row are all compared", () => {
+  const owned = (s) => { s.Accounts[0].push("Owner", "Account number"); s.Accounts[1].push("Self", "1234"); s.Accounts[2].push("Self", "5678"); s.Accounts[3].push("Self", ""); };
+  const r = compare({ baseline: book(owned), candidate: book((s) => { owned(s); s.Accounts[2][7] = "Partner"; s.Accounts[1][8] = "9999"; tx(s)[1][6] = "beta"; tx(s)[2][7] = "red-2"; s.Transfers.push(["2026-12-07", "Red Card repayment", 300, "Credit card repayment"]); s.Spending.push(["2026-10", "Housing", 1500, "Meridian Bank"]); }), today: TODAY, hash });
+  const by = (area) => r.differences.filter((d) => d.area === area);
+  assert.deepEqual(by("account identity").map((d) => [d.key, d.baseline, d.candidate]).sort(), [["Meridian Checking: Account number", "(not shown)", "(changed, not shown)"], ["Red Card: Owner", "Self", "Partner"]]);
+  assert.doesNotMatch(JSON.stringify(r), /9999|"1234"/, "an account number is never copied into the report");
+  assert.deepEqual(by("transaction differs").map((d) => d.key).sort(), ["g-1: source", "g-2: accountId"]);
+  assert.equal(by("transfers tab row").length, 1); assert.deepEqual([by("summary tab entry")[0].baseline, by("summary tab entry")[0].candidate], [null, 150000]);
+  assert.ok(r.toLookAt.some((x) => x.what === "summary month the records do not cover" && /candidate: 2026-10/.test(x.key)));
+});
+
+test("holdings, brokerage cash and provider statements are checked record by record", () => {
+  const state = (edit) => { const st = { positions: { "Example Brokerage|snaptrade": { asOf: "2026-12-12", holdings: [{ symbol: "CASH USD", quantity: "100", valueCents: 10000, cash: true }, { symbol: "ABC", quantity: "10", valueCents: 490000 }] } }, liabilities: { "Red Card": { asOf: "2026-12-12", dueDate: "2026-12-28", minimumCents: 2500, statementCents: 12050 } } }; edit?.(st); return (s) => { s["Engine State"] = [[JSON.stringify(st)]]; }; };
+  assert.deepEqual(go(state()).differences, [], "holdings add up to the balance and the statement agrees with the deadlines tab");
+  const off = go(state((st) => { st.positions["Example Brokerage|snaptrade"].holdings[1].valueCents = 489999; st.liabilities["Red Card"].minimumCents = 3000; st.liabilities["Red Card"].statementCents = 12049; }));
+  assert.deepEqual(areas(off), ["holdings against the account balance", "provider minimum payment against the deadlines tab", "provider statement balance against the deadlines tab"]);
+  assert.deepEqual(off.differences.find((d) => d.area === "holdings against the account balance").candidate, { holdingsCents: 499999, balanceCents: 500000, asOf: "2026-12-12" });
+  assert.ok(areas(go(state((st) => { st.liabilities["Red Card"].dueDate = "2026-12-29"; }))).includes("provider statement with no matching deadline"));
+  assert.ok(areas(go(state((st) => { st.positions["Unlisted|snaptrade"] = { asOf: "2026-12-12", holdings: [] }; }))).includes("holdings for an account that is not listed"));
+  assert.ok(areas(go((s) => { s["Engine State"] = [["{not json"]]; })).includes("engine state cannot be read"));
+  // Cash inside the brokerage account that is also listed as its own account: the same figure, counted once.
+  const cashAccount = (s) => { s.Accounts.push(["Brokerage Cash", "Example Brokerage", "Bank", 100, "", "2026-12-12", "Connected"]); };
+  const config = { countedIn: { "Brokerage Cash": "Example Brokerage" } };
+  const once = compare({ baseline: book(cashAccount), candidate: book((s) => { cashAccount(s); state()(s); }), today: TODAY, hash, config });
+  assert.deepEqual(once.differences, []);
+  const wrong = compare({ baseline: book(cashAccount), candidate: book((s) => { cashAccount(s); s.Accounts[4][3] = 90; state()(s); }), today: TODAY, hash, config });
+  assert.ok(areas(wrong).includes("brokerage cash against its own account"));
+  // Two engine files: holdings one by one.
+  const two = compare({ baseline: book(state()), candidate: book(state((st) => { st.positions["Example Brokerage|snaptrade"].holdings[1].quantity = "11"; st.positions["Example Brokerage|snaptrade"].holdings.push({ symbol: "XYZ", quantity: "1", valueCents: 0 }); })), today: TODAY, hash });
+  assert.deepEqual(two.differences.map((d) => d.area).sort(), ["holding differs", "holding only in the candidate"]);
 });
 
 test("accounts, statements and payment dates are compared field by field", () => {
@@ -123,14 +186,24 @@ test("a protected tab that is not the same, or an identifier used twice, stops a
   assert.ok(areas(euro).includes("record not in US dollars"), "another currency is reported, never converted");
 });
 
-test("one copy alone: the hand-kept summary is set against the records, and repeats inside the file are listed", () => {
-  const alone = (change) => compare({ baseline: book(change), today: TODAY, hash });
+test("one copy alone: the summary is set against the records; repeats and decoder warnings must be looked at before acceptance", () => {
+  const alone = (change, extra = {}) => compare({ baseline: book(change), today: TODAY, hash, ...extra });
   assert.equal(alone().accepted, true);
-  const r = alone((s) => { s.Spending.push(["2026-12", "Groceries", 80, "Red Card"], ["2026-12", "Shopping", 18.25, "Red Card"]); tx(s).push(row("g-9", "2026-12-05", "CORNER GROCER 12", 50, "Groceries")); });
+  const change = (s) => { s.Spending.push(["2026-12", "Groceries", 80, "Red Card"], ["2026-12", "Shopping", 18.25, "Red Card"], ["2026-12", "Travel", 40, "Red Card"]); tx(s).push(row("g-9", "2026-12-05", "CORNER GROCER 12", 50, "Groceries")); };
+  const r = alone(change);
   const gap = r.differences.filter((d) => d.area === "summary tab against the records");
-  assert.equal(gap.length, 1); assert.deepEqual(gap[0].baseline, { summaryCents: 8000, recordsCents: 12950 });
-  assert.equal(r.toLookAt.length, 1); assert.deepEqual(r.toLookAt[0].records, ["g-2", "g-9"]);
+  assert.deepEqual(gap.map((d) => [d.key, d.baseline]), [["baseline: 2026-12|Groceries", { summaryCents: 8000, recordsCents: 12950 }], ["baseline: 2026-12|Travel", { summaryCents: 4000, recordsCents: 0 }]], "a category only the summary has is compared too");
+  const twin = r.toLookAt.find((x) => /more than once/.test(x.what)), warned = r.toLookAt.filter((x) => x.what === "decoder warning");
+  assert.deepEqual(twin.records, ["g-2", "g-9"]); assert.equal(warned.length, 1);
   assert.match(r.mode, /one copy/); assert.equal(r.inventory.candidate, null);
+  // Reasons for the differences are not enough while something has not been looked at.
+  const reasons = Object.fromEntries(gap.map((d) => [d.id, { class: "existing database error", reason: "The summary was not updated.", disposition: "Correct the summary by hand." }]));
+  const half = alone(change, { decisions: reasons });
+  assert.equal(half.accepted, false); assert.equal(half.counts.notReviewed, 2); assert.match(half.blockers.join(" "), /not been marked as reviewed/);
+  const all = alone(change, { decisions: { ...reasons, [twin.id]: { reviewed: true, note: "Two visits on the same day." }, [warned[0].id]: { reviewed: true, note: "Known: the summary row has no account." } } });
+  assert.equal(all.accepted, true); assert.equal(all.settled, true);
+  // A review with no note is not a review.
+  assert.equal(alone(change, { decisions: { ...reasons, [twin.id]: { reviewed: true, note: "" }, [warned[0].id]: { reviewed: true } } }).counts.notReviewed, 2);
 });
 
 test("the command reads real .xlsx files, writes the report outside any repository for the owner only, and shows counts alone", () => {

@@ -15,8 +15,11 @@
 // one currency to another: a record that is not in US dollars is reported.
 //
 // Every difference gets an identifier, the records behind it, and a class.
-// A difference is "unresolved" until the data itself proves a reason (a
-// different snapshot time) or the owner records one in the decisions file.
+// A difference is "unresolved" until the owner records a reason for it in
+// the decisions file. Dates alone prove nothing: a record missing from one
+// copy is classed as a matter of time only when coverage evidence (the day
+// each copy is known to reach, per account) says it could not be there yet,
+// and then it is carried to the next comparison, where it must be present.
 // The baseline is not assumed to be right: a difference can be recorded as
 // an error in the existing data, and the engine is never bent to match it.
 
@@ -32,7 +35,9 @@ const TIMING = CLASSES[0], DEFECT = CLASSES[5], OPEN = CLASSES[6];
 
 // Tabs whose contents are compared, and tabs that are only watched for change.
 const COMPARED = ["accounts", "spending", "deadlines", "transfers", "transactions"];
-const groupOf = (tab) => (!tab ? "not read by the app" : COMPARED.includes(tab.key) ? "compared" : tab.inr ? "India" : tab.key === "household" ? "household" : tab.key === "benefits" || tab.key === "offers" ? "rewards" : "reference");
+// The engine's own tabs, which only its own file has. They are not the owner's data.
+const ENGINE = ["engine state", "engine config", "refresh health", "refresh runs", "engine summary", "staging runs", "staging records"];
+const groupOf = (tab, name) => (ENGINE.includes(norm(name)) ? "engine's own" : !tab ? "not read by the app" : COMPARED.includes(tab.key) ? "compared" : tab.inr ? "India" : tab.key === "household" ? "household" : tab.key === "benefits" || tab.key === "offers" ? "rewards" : "reference");
 const norm = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 const debt = (a) => a.type === "credit" || a.type === "loan" || a.type === "liability";
 
@@ -43,21 +48,30 @@ function read(book, today, config, hash) {
     const tab = TABS.find((t) => norm(t.name) === norm(sheet.name));
     const filled = sheet.rows.filter((r) => r.some((c) => String(c ?? "").trim() !== ""));
     if (tab) byKey[tab.key] = sheet.rows;
-    inventory.push({ tab: sheet.name, group: groupOf(tab), rows: Math.max(0, filled.length - 1), columns: (sheet.rows[0] ?? []).filter((c) => String(c ?? "").trim() !== "").length, mark: hash(JSON.stringify(filled)) });
+    inventory.push({ tab: sheet.name, group: groupOf(tab, sheet.name), rows: Math.max(0, filled.length - 1), columns: (sheet.rows[0] ?? []).filter((c) => String(c ?? "").trim() !== "").length, mark: hash(JSON.stringify(filled)) });
   }
   const doc = fromSheet(byKey, { updatedAt: `${today}T00:00:00Z`, source: "shadow comparison" });
   const model = decode(toByKey(doc).byKey);
-  return { inventory, doc, model, figures: derive(doc, today, config), warnings: model.warnings.length };
+  // What providers last delivered (holdings, statements), when the copy is the engine's own file.
+  const kept = book.sheets.find((x) => norm(x.name) === "engine state");
+  let state = {};
+  if (kept) { try { state = JSON.parse(kept.rows.map((r) => String(r[0] ?? "")).join("")) ?? {}; } catch { state = { unreadable: true }; } }
+  return { inventory, doc, model, state, figures: derive(doc, today, config, state.unreadable ? {} : state), warnings: [...model.warnings] };
 }
 
 // What one transaction adds to spending, by month and category, by the app's own test.
 const adds = (r) => (r && r.date && r.amount !== null && isSpending(r) ? { key: `${r.date.slice(0, 7)}|${r.category || "Uncategorised"}`, cents: signed(r) } : null);
 const contentKey = (r) => [r.account, r.date, r.amount, norm(r.description)].join("|");
 
-export function compare({ baseline, candidate = null, today, config = {}, decisions = {}, hash }) {
+// coverage: { baseline: { "<account>": "YYYY-MM-DD" }, candidate: { ... } }, the last day each
+//   copy is known to reach for an account, from collection or a statement. Not inferred here.
+// previous: the report of the comparison before this one, so what was waiting is followed up.
+export function compare({ baseline, candidate = null, today, config = {}, decisions = {}, coverage = {}, previous = null, hash }) {
   const single = candidate === null;
   const A = read(baseline, today, config, hash), B = single ? A : read(candidate, today, config, hash);
   const differences = [], look = [];
+  // Something to be looked at and marked as reviewed. Not a difference between the copies.
+  const review = (what, key, records = []) => look.push({ id: hash(JSON.stringify(["review", what, key])).slice(0, 12), what, key, records: records.slice(0, 50), reviewed: false, note: "" });
   // area: what was compared. key: where. records: the identifiers behind it.
   const differ = (area, key, records, was, now, extra = {}) => {
     const d = { id: hash(JSON.stringify([area, key, was, now])).slice(0, 12), area, key, records: records.filter(Boolean).slice(0, 50), baseline: was, candidate: now, class: OPEN, reason: "", disposition: "", ...extra };
@@ -72,12 +86,20 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
   for (const name of new Set([...accA.keys(), ...accB.keys()])) {
     const a = accA.get(name)?.[0], b = accB.get(name)?.[0];
     if (!a || !b) { differ(a ? "account missing from the candidate" : "account only in the candidate", name, [name], a ? a.typeLabel : null, b ? b.typeLabel : null); continue; }
-    for (const field of ["type", "institution", "id"]) if (a[field] !== b[field]) differ("account identity", `${name}: ${field}`, [name], a[field], b[field]);
-    if (a.limit !== b.limit) differ("credit limit", name, [name], a.limit, b.limit);
-    if (a.balance !== b.balance) {
-      const apart = a.snapshot !== b.snapshot;
-      moved.set(name, differ("account balance", name, [name], { cents: a.balance, snapshot: a.snapshot }, { cents: b.balance, snapshot: b.snapshot }, apart ? { class: TIMING, reason: "The two balances are from different snapshot times.", disposition: "Compare again with copies taken at the same time.", proven: true } : {}));
+    // Every column of the row as it sits in the tab, so owner, source and any
+    // other column are compared too. A column that holds a number or a link
+    // to a password manager is reported as changed, without its contents.
+    const rawA = A.doc.tables.accounts.find((r) => String(r.Account ?? "").trim() === name) ?? {}, rawB = B.doc.tables.accounts.find((r) => String(r.Account ?? "").trim() === name) ?? {};
+    for (const column of new Set([...Object.keys(rawA), ...Object.keys(rawB)])) {
+      if (/^balance|^snapshot$|credit limit/i.test(column.trim()) || String(rawA[column] ?? "") === String(rawB[column] ?? "")) continue;
+      const hidden = /number|no\.?$|routing|aba|ifsc|vault|card ref|last ?(4|four)/i.test(column);
+      differ("account identity", `${name}: ${column}`, [name], hidden ? "(not shown)" : rawA[column] ?? "", hidden ? "(changed, not shown)" : rawB[column] ?? "");
     }
+    if (a.type !== b.type) differ("account identity", `${name}: type as the app reads it`, [name], a.type, b.type);
+    if (a.limit !== b.limit) differ("credit limit", name, [name], a.limit, b.limit);
+    // Different snapshot times are shown, and settle nothing by themselves.
+    if (a.balance !== b.balance) moved.set(name, differ("account balance", name, [name], { cents: a.balance, snapshot: a.snapshot }, { cents: b.balance, snapshot: b.snapshot }));
+    else if (a.snapshot !== b.snapshot) differ("account snapshot time", name, [name], a.snapshot, b.snapshot);
   }
 
   // ---- Transactions, one by one.
@@ -90,16 +112,18 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
   const idOf = (record) => String(Object.entries(record).find(([k]) => /transaction id|^(txn|tx) id$|^id$/i.test(k.trim()))?.[1] ?? "").trim();
   const repeats = (copy) => { const m = new Map(); for (const r of copy.doc.tables.transactions ?? []) { const id = idOf(r); if (id) m.set(id, (m.get(id) ?? 0) + 1); } return [...m].filter(([, n]) => n > 1); };
   for (const [side, copy] of single ? [["baseline", A]] : [["baseline", A], ["candidate", B]]) for (const [id, n] of repeats(copy)) { if (side === "candidate" || single) duplicateIds += 1; differ("transaction identifier used more than once", `${side}: ${id}`, [id], side === "baseline" ? n : null, side === "candidate" ? n : null); }
-  // The last day each copy has anything for an account: a record after it cannot be expected there yet.
-  const reach = (model) => { const m = new Map(); for (const r of model.transactions) if (r.date && r.date > (m.get(r.account) ?? "")) m.set(r.account, r.date); return m; };
-  const reachA = reach(A.model), reachB = reach(B.model);
-  const later = (r, there) => (r.date && r.date > (there.get(r.account) ?? "") && there.has(r.account) ? { class: TIMING, reason: "Dated after the last record the other copy holds for this account.", disposition: "Expected to appear at the next comparison.", proven: true } : {});
-  const FIELDS = ["date", "amount", "account", "category", "type", "status", "kind"];
+  // A record one copy lacks is a matter of time only on evidence: the day
+  // that copy is known to reach for the account, given from outside. It is
+  // then waiting, and has to be there at a later comparison.
+  const DAY = /^\d{4}-\d{2}-\d{2}$/;
+  const reachA = coverage?.baseline ?? {}, reachB = coverage?.candidate ?? {};
+  const later = (r, there, who) => (r.date && DAY.test(String(there[r.account] ?? "")) && r.date > there[r.account] ? { class: TIMING, reason: `Dated after ${there[r.account]}, the last day the ${who} is known to cover for this account.`, disposition: "Waiting: it must be present at a later comparison.", awaiting: true } : {});
+  const FIELDS = ["date", "amount", "account", "accountId", "source", "description", "category", "subcategory", "type", "status", "kind", "reference"];
   if (!single) {
     for (const id of new Set([...txA.byId.keys(), ...txB.byId.keys()])) {
       const a = txA.byId.get(id)?.[0], b = txB.byId.get(id)?.[0];
-      if (!a) { effect(differ("transaction only in the candidate", id, [id], null, { date: b.date, cents: b.amount, account: b.account }, later(b, reachA)), null, b); continue; }
-      if (!b) { effect(differ("transaction missing from the candidate", id, [id], { date: a.date, cents: a.amount, account: a.account }, null, later(a, reachB)), a, null); continue; }
+      if (!a) { effect(differ("transaction only in the candidate", id, [id], null, { date: b.date, cents: b.amount, account: b.account }, later(b, reachA, "baseline")), null, b); continue; }
+      if (!b) { effect(differ("transaction missing from the candidate", id, [id], { date: a.date, cents: a.amount, account: a.account }, null, later(a, reachB, "candidate")), a, null); continue; }
       const changed = FIELDS.filter((f) => a[f] !== b[f]);
       if (changed.length) effect(differ("transaction differs", `${id}: ${changed.join(", ")}`, [id], Object.fromEntries(changed.map((f) => [f, a[f]])), Object.fromEntries(changed.map((f) => [f, b[f]]))), a, b);
     }
@@ -113,10 +137,11 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
   // more often in the candidate than in the baseline is a possible repeat.
   const twins = (model) => { const m = new Map(); for (const r of model.transactions) if (r.date && r.amount !== null) m.set(contentKey(r), [...(m.get(contentKey(r)) ?? []), r.id || "(no identifier)"]); return m; };
   const twinA = twins(A.model), twinB = twins(B.model);
-  for (const [key, ids] of twinB) {
-    if (ids.length < 2) continue;
-    if (single) look.push({ what: "same account, day, amount and wording more than once", key, records: ids });
-    else if (ids.length > (twinA.get(key)?.length ?? 0)) differ("possible repeated transaction", key, ids, twinA.get(key)?.length ?? 0, ids.length);
+  for (const key of new Set([...twinA.keys(), ...twinB.keys()])) {
+    const a = twinA.get(key) ?? [], b = twinB.get(key) ?? [];
+    if (Math.max(a.length, b.length) < 2) continue;
+    if (!single && b.length > a.length) differ("possible repeated transaction", key, b, a.length, b.length);
+    else review("same account, day, amount and wording more than once", key, b.length >= 2 ? b : a);
   }
   // A record that names a currency other than US dollars is reported, not converted.
   for (const [side, copy] of single ? [["baseline", A]] : [["baseline", A], ["candidate", B]]) for (const r of copy.doc.tables.transactions ?? []) { const c = String(r.Currency ?? "").trim().toUpperCase(); if (c && c !== "USD") differ("record not in US dollars", `${side}: ${idOf(r)}`, [idOf(r)], side === "baseline" ? c : null, side === "candidate" ? c : null); }
@@ -147,7 +172,63 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
     for (const label of ["repayments", "transfers"]) for (const f of ["pairs", "matchedCents", "unpairedOut", "unpairedIn"]) if ((ma[label]?.[f] ?? 0) !== (mb[label]?.[f] ?? 0)) follows(differ("money moved between own accounts", `${month}: ${label} ${f}`, [], ma[label]?.[f] ?? 0, mb[label]?.[f] ?? 0), cited, null);
   }
   // ---- The hand-kept summary against the records of the same copy. Neither is assumed right.
-  for (const [side, copy] of single ? [["baseline", A]] : [["baseline", A], ["candidate", B]]) for (const g of copy.figures.disagreements) differ("summary tab against the records", `${side}: ${g.month}|${g.category}`, [], side === "baseline" ? { summaryCents: g.summaryCents, recordsCents: g.recordsCents } : null, side === "candidate" ? { summaryCents: g.summaryCents, recordsCents: g.recordsCents } : null);
+  const sides = single ? [["baseline", A]] : [["baseline", A], ["candidate", B]];
+  const summed = (copy) => { const m = new Map(); for (const r of copy.model.summary ?? []) if (r.month && r.amount !== null) m.set(`${r.month}|${r.category}`, (m.get(`${r.month}|${r.category}`) ?? 0) + r.amount); return m; };
+  for (const [side, copy] of sides) {
+    const gap = (key, summaryCents, recordsCents) => differ("summary tab against the records", `${side}: ${key}`, [], side === "baseline" ? { summaryCents, recordsCents } : null, side === "candidate" ? { summaryCents, recordsCents } : null);
+    for (const g of copy.figures.disagreements) gap(`${g.month}|${g.category}`, g.summaryCents, g.recordsCents);
+    // A category the summary lists and the records of that month do not have at all.
+    const uncovered = new Set();
+    for (const [key, cents] of summed(copy)) {
+      const [month, category] = key.split("|");
+      if (!copy.figures.sections[month]) { uncovered.add(month); continue; }
+      if (cents !== 0 && copy.figures.months[month]?.categories?.[category] === undefined) gap(key, cents, 0);
+    }
+    for (const month of uncovered) review("summary month the records do not cover", `${side}: ${month}`);
+  }
+  // The hand-kept tabs themselves, copy against copy.
+  if (!single) {
+    const sa = summed(A), sb = summed(B);
+    for (const key of new Set([...sa.keys(), ...sb.keys()])) if ((sa.get(key) ?? null) !== (sb.get(key) ?? null)) differ("summary tab entry", key, [], sa.get(key) ?? null, sb.get(key) ?? null);
+    const moves = (copy) => { const m = new Map(); for (const t of copy.model.transfers ?? []) { const k = [t.date, norm(t.description), t.amount, norm(t.type)].join("|"); m.set(k, (m.get(k) ?? 0) + 1); } return m; };
+    const ta = moves(A), tb = moves(B);
+    for (const key of new Set([...ta.keys(), ...tb.keys()])) if ((ta.get(key) ?? 0) !== (tb.get(key) ?? 0)) differ("transfers tab row", key, [], ta.get(key) ?? 0, tb.get(key) ?? 0);
+  }
+
+  // ---- Holdings, brokerage cash and statements as providers delivered them (the engine's own file only).
+  for (const [side, copy] of sides) if (copy.state.unreadable) differ("engine state cannot be read", side, [], null, null);
+  const held = (copy) => { const m = new Map(); for (const [key, p] of Object.entries(copy.state.positions ?? {})) for (const h of p.holdings ?? []) m.set(`${key}|${h.symbol}`, { asOf: p.asOf, quantity: String(h.quantity ?? ""), valueCents: h.valueCents, cash: h.cash === true }); return m; };
+  const holdA = held(A), holdB = held(B);
+  if (!single && holdA.size && holdB.size) for (const key of new Set([...holdA.keys(), ...holdB.keys()])) {
+    const a = holdA.get(key), b = holdB.get(key);
+    if (!a || !b) { differ(a ? "holding missing from the candidate" : "holding only in the candidate", key, [key], a ?? null, b ?? null); continue; }
+    const changed = ["asOf", "quantity", "valueCents", "cash"].filter((f) => a[f] !== b[f]);
+    if (changed.length) differ("holding differs", `${key}: ${changed.join(", ")}`, [key], Object.fromEntries(changed.map((f) => [f, a[f]])), Object.fromEntries(changed.map((f) => [f, b[f]])));
+  }
+  for (const [side, copy] of sides) {
+    const at = (was, now) => [side === "baseline" ? was : null, side === "candidate" ? was : null, now];
+    const accounts = new Map(copy.model.accounts.map((a) => [a.name, a]));
+    for (const [key, p] of Object.entries(copy.state.positions ?? {})) {
+      const name = key.split("|")[0], account = accounts.get(name), total = (p.holdings ?? []).reduce((t, h) => t + h.valueCents, 0), cash = (p.holdings ?? []).filter((h) => h.cash === true).reduce((t, h) => t + h.valueCents, 0);
+      if (!account) { differ("holdings for an account that is not listed", `${side}: ${key}`, [key], ...at({ valueCents: total }).slice(0, 2)); continue; }
+      // The same day on both: the holdings have to add up to the balance shown.
+      if (account.snapshot === p.asOf && account.balance !== total) differ("holdings against the account balance", `${side}: ${key}`, [key, name], ...at({ holdingsCents: total, balanceCents: account.balance, asOf: p.asOf }).slice(0, 2));
+      // Cash inside a brokerage account that is also listed as an account of its own: one figure, counted once.
+      for (const [own, parent] of Object.entries(config.countedIn ?? {})) {
+        if (parent !== name || !accounts.has(own)) continue;
+        const listed = accounts.get(own);
+        if (listed.snapshot === p.asOf && listed.balance !== cash) differ("brokerage cash against its own account", `${side}: ${own} in ${name}`, [key, own], ...at({ cashInHoldingsCents: cash, listedCents: listed.balance, asOf: p.asOf }).slice(0, 2));
+        if (!copy.figures.totals.countedOnce.includes(own)) differ("brokerage cash counted twice", `${side}: ${own}`, [key, own], ...at({ cashCents: cash }).slice(0, 2));
+      }
+    }
+    // A statement a provider delivered, against the deadlines tab of the baseline.
+    for (const [name, l] of Object.entries(copy.state.liabilities ?? {})) {
+      const rows = A.model.deadlines.filter((d) => d.account === name), match = rows.find((d) => d.due === (l.dueDate ?? null));
+      if (!match) { differ("provider statement with no matching deadline", `${side}: ${name}|${l.dueDate ?? ""}`, [name], rows.map((d) => d.due), l.dueDate ?? null); continue; }
+      if (l.statementCents !== undefined && l.statementCents !== null && l.statementCents !== match.statement) differ("provider statement balance against the deadlines tab", `${side}: ${name}|${l.dueDate}`, [name], match.statement, l.statementCents);
+      if (l.minimumCents !== undefined && l.minimumCents !== null && l.minimumCents !== match.minimum) differ("provider minimum payment against the deadlines tab", `${side}: ${name}|${l.dueDate}`, [name], match.minimum, l.minimumCents);
+    }
+  }
 
   // ---- Statements and payment dates.
   const dueKey = (d) => `${d.account}|${d.due ?? ""}`;
@@ -173,36 +254,52 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
     const net = [...moved].reduce((sum, [name, d]) => { const a = accA.get(name)[0], sign = debt(a) ? -1 : 1; return sum + sign * ((d.candidate.cents ?? 0) - (d.baseline.cents ?? 0)); }, 0);
     follows(differ("total", f, [], was, now), cited, f === "netWorthCents" && !differences.some((x) => x.area.startsWith("account missing") || x.area.startsWith("account only")) ? net === now - was : null);
   }
-  for (const name of B.figures.repeatedAccounts) look.push({ what: "account listed more than once, so it counts more than once", key: name, records: [name] });
-  if (B.figures.totals.balancesMissing) look.push({ what: "accounts with no balance: totals are partial", key: String(B.figures.totals.balancesMissing), records: [] });
+  if (B.figures.totals.balancesMissing) review("accounts with no balance: totals are partial", String(B.figures.totals.balancesMissing));
+  // What the app's decoder warned about while reading each copy: each is looked at, none is skipped.
+  for (const [side, copy] of sides) for (const text of new Set(copy.warnings)) review("decoder warning", `${side}: ${text}`);
 
   // ---- Tabs that must not change: India, household, rewards, reference, and any the app does not read.
   const marksA = new Map(A.inventory.map((t) => [norm(t.tab), t]));
   let untouched = 0, touched = 0;
   if (!single) for (const t of B.inventory) {
-    if (t.group === "compared") continue;
+    if (t.group === "compared" || t.group === "engine's own") continue;
     const was = marksA.get(norm(t.tab));
     if (was && was.mark === t.mark) { untouched += 1; continue; }
     touched += 1;
     differ("protected tab is not the same", `${t.tab} (${t.group})`, [], was ? { rows: was.rows } : null, { rows: t.rows });
   }
-  if (!single) for (const t of A.inventory) if (t.group !== "compared" && !B.inventory.some((x) => norm(x.tab) === norm(t.tab))) look.push({ what: "tab not in the candidate copy", key: `${t.tab} (${t.group})`, records: [] });
+  // A protected tab the baseline has and the candidate does not: the same as a changed one.
+  if (!single) for (const t of A.inventory) if (t.group !== "compared" && t.group !== "engine's own" && !B.inventory.some((x) => norm(x.tab) === norm(t.tab))) { touched += 1; differ("protected tab missing from the candidate", `${t.tab} (${t.group})`, [], { rows: t.rows }, null); }
 
   // ---- The owner's recorded reasons, then what follows from them.
   let ignored = 0;
   const byId = new Map(differences.map((d) => [d.id, d]));
+  const lookById = new Map(look.map((x) => [x.id, x]));
+  // Waiting items from the comparison before this one: present now, still waiting, or overdue.
+  let confirmed = 0;
+  const now = new Map(differences.map((d) => [`${d.area}|${d.key}`, d]));
+  for (const was of (previous?.differences ?? []).filter((d) => d.awaiting === true)) {
+    const d = now.get(`${was.area}|${was.key}`);
+    if (!d) { confirmed += 1; continue; }
+    if (d.awaiting) { d.comparisonsWaiting = (was.comparisonsWaiting ?? 1) + 1; continue; }
+    Object.assign(d, { class: OPEN, reason: "", disposition: "", overdue: true });
+  }
   for (const [id, say] of Object.entries(decisions ?? {})) {
+    const item = lookById.get(id);
+    if (item) { if (say?.reviewed === true && typeof say.note === "string" && say.note.trim()) Object.assign(item, { reviewed: true, note: say.note.trim() }); else ignored += 1; continue; }
     const d = byId.get(id);
     const good = d && CLASSES.includes(say?.class) && say.class !== OPEN && typeof say.reason === "string" && say.reason.trim() && typeof say.disposition === "string" && say.disposition.trim();
     if (!good) { ignored += 1; continue; }
-    Object.assign(d, { class: say.class, reason: say.reason.trim(), disposition: say.disposition.trim(), decided: true });
+    Object.assign(d, { class: say.class, reason: say.reason.trim(), disposition: say.disposition.trim(), decided: true, awaiting: false });
   }
   for (const d of differences) {
-    if (d.class !== OPEN || !d.follows?.length || d.closes === false) continue;
+    // Only a total that the record differences explain exactly, to the cent,
+    // is settled with them. Any other needs a reason of its own.
+    if (d.class !== OPEN || !d.follows?.length || d.closes !== true) continue;
     const from = d.follows.map((id) => byId.get(id));
     if (from.some((x) => x.class === OPEN)) continue;
-    const worst = from.some((x) => x.class === DEFECT) ? DEFECT : from[0].class;
-    Object.assign(d, { class: worst, reason: d.closes === true ? "Follows to the cent from the record differences named." : "Follows from the record differences named.", disposition: "Settled with those records." });
+    const worst = from.some((x) => x.class === DEFECT) ? DEFECT : from.some((x) => x.awaiting) ? TIMING : from[0].class;
+    Object.assign(d, { class: worst, reason: "Follows to the cent from the record differences named.", disposition: "Settled with those records.", awaiting: from.some((x) => x.awaiting) });
   }
 
   const count = (test) => differences.filter(test).length;
@@ -211,14 +308,18 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
   if (byClass[OPEN]) blockers.push(`${byClass[OPEN]} difference(s) have no recorded reason.`);
   if (byClass[DEFECT]) blockers.push(`${byClass[DEFECT]} difference(s) are engine defects, to be fixed and compared again.`);
   if (duplicateIds) blockers.push(`${duplicateIds} transaction identifier(s) are used more than once.`);
-  if (touched) blockers.push(`${touched} protected tab(s) are not the same in both copies.`);
+  if (touched) blockers.push(`${touched} protected tab(s) are changed or missing in the candidate.`);
+  const unreviewed = look.filter((x) => !x.reviewed).length, waiting = count((d) => d.awaiting === true);
+  if (unreviewed) blockers.push(`${unreviewed} item(s) to look at have not been marked as reviewed.`);
   return {
     mode: single ? "one copy: hand-kept summary against its own records" : "two copies: baseline against candidate", today,
     inventory: { baseline: A.inventory.map(({ mark, ...t }) => t), candidate: single ? null : B.inventory.map(({ mark, ...t }) => t) },
-    counts: { accounts: [A.model.accounts.length, B.model.accounts.length], transactions: [A.model.transactions.length, B.model.transactions.length], deadlines: [A.model.deadlines.length, B.model.deadlines.length], decoderWarnings: [A.warnings, B.warnings], differences: differences.length, byClass, duplicateIdentifiers: duplicateIds, protectedTabsSame: untouched, protectedTabsChanged: touched, decisionsIgnored: ignored, toLookAt: look.length },
-    differences, toLookAt: look, blockers, accepted: blockers.length === 0,
+    counts: { accounts: [A.model.accounts.length, B.model.accounts.length], transactions: [A.model.transactions.length, B.model.transactions.length], deadlines: [A.model.deadlines.length, B.model.deadlines.length], decoderWarnings: [A.warnings.length, B.warnings.length], differences: differences.length, byClass, duplicateIdentifiers: duplicateIds, protectedTabsSame: untouched, protectedTabsChanged: touched, decisionsIgnored: ignored, toLookAt: look.length, notReviewed: unreviewed, waitingForALaterComparison: waiting, confirmedSinceLastComparison: confirmed },
+    differences, toLookAt: look, blockers,
+    // accepted: nothing is left without a reason or a review. settled: and nothing is still waiting to be seen at a later comparison.
+    accepted: blockers.length === 0, settled: blockers.length === 0 && waiting === 0,
   };
 }
 
 // What may be shown on screen or pasted anywhere: states and counts, no figure, no name.
-export const outline = (report) => ({ mode: report.mode, accepted: report.accepted, blockers: report.blockers, counts: report.counts, areas: report.differences.reduce((m, d) => ({ ...m, [d.area]: (m[d.area] ?? 0) + 1 }), {}) });
+export const outline = (report) => ({ mode: report.mode, accepted: report.accepted, settled: report.settled, blockers: report.blockers, counts: report.counts, areas: report.differences.reduce((m, d) => ({ ...m, [d.area]: (m[d.area] ?? 0) + 1 }), {}) });

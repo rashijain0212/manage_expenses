@@ -756,21 +756,23 @@ The script itself stores, in the same private place: the Sandbox connection's to
 ### 18.4 Order of one collection
 
 1. Take the script lock (the same lock the engine takes, so collection and a refresh never overlap). If it is held: `BUSY`.
-2. Check the stop flag, the Sandbox setting, the key, the day's budget.
-3. If the last run left a note: look for its delivery in the staging tabs. Whole: move the cursor to where that run ended. Absent: drop the note. Present but not whole: stop.
+2. Check the stop flag, the Sandbox setting, the key, the day's budget. The stop flag is asked again before every request and before staging, so a stop takes effect inside a run. Each request is counted, and the count stored, before it is made.
+3. If the last run left a note: the note carries a hash of the rows that run wrote. Look for the delivery in the staging tabs. There, and its rows hash to the same value: move the cursor to where that run ended. Absent: drop the note. There but different (altered, cut, or its run row repeated): stop. A note that cannot be read, or that is not about the stored cursor, also stops collection; it is not cleared or guessed at.
 4. Page `/transactions/sync` from the stored cursor to the end. If Plaid reports that its data moved during paging, drop everything read and start again from the stored cursor.
 5. `/accounts/get`.
 6. Shape the answer with the Plaid adapter. A record the adapter cannot stage (for example, not in US dollars) holds the whole answer back: nothing is staged and the cursor stays, because a record the cursor has passed is never offered again.
 7. Name the delivery after what it holds (a hash of the cursor before, the cursor after and every record). The same answer staged twice is one delivery.
 8. Write the note (delivery name, cursor before, cursor after).
 9. Stage the run and its records in one request, which Google applies whole or not at all.
-10. Read the staging tabs again: one run row, marked complete, with every record it declared.
+10. Read the staging tabs again and compare the delivery cell for cell with what was sent: the run row and every record row, as text. A count is not enough.
 11. Only now store the new cursor, then drop the note.
-12. Record freshness: time of this try, time of the last success, and for each account the last time it was in an answer. This is kept apart from the engine's health record.
+12. Record freshness: time of this try, time of the last success, and for each account the last time it was in an answer. This is kept apart from the engine's health record. The hourly watchdog reads it: when the engine itself has nothing worse to report, it emails once for "collection stopped", "collection overdue" (no success in 13 hours), a failed last try, or accounts missing from recent answers.
+
+A delivery the engine refuses is not lost: nothing removes rows from the staging tabs, so it stays there whole to be looked at (tested on the stand-in).
 
 ### 18.5 Mocked test results
 
-Local suite at this commit: 361 pass, 0 fail (was 326). Of these, the collector: 11 tests on the core and 3 through the built Apps Script file on the stand-in. All mocked.
+Local suite: 369 pass, 0 fail (was 326 before collection). Of these, the collector: 16 tests on the core and 3 through the built Apps Script file on the stand-in. All mocked.
 
 Covered: the address list (lookalike hosts, ports, queries, paid paths); one connection reused; cursor not moved before staging; a failed staging write; staged but cursor not stored; a delivery present but not whole; paging mutation and restart; cut-short, malformed and redirect answers; endless paging; a record that cannot be staged; busy provider and backoff; a refusal not retried; the secret never in an error; daily and time budgets; stop flag; non-Sandbox setting; freshness; and, on the stand-in, Sandbox answer to staging to the engine's commit and read-back with nobody in between.
 
@@ -843,13 +845,19 @@ A total is tied to the records behind it: the tool adds up what each record diff
 
 Every difference has an identifier, the records behind it, and one class: timing or freshness; provider coverage; pending versus posted; deliberate manual adjustment; existing database error; engine defect; unresolved.
 
-The tool sets a class itself only where the data proves it: two balances with different snapshot times, or a record dated after the last record the other copy holds for that account. Everything else is unresolved until the owner records a class, a reason and a disposition for it in the decisions file. An entry missing any of the three is ignored and counted.
+Dates alone prove nothing. A later snapshot time or a later transaction date does not settle a difference. The tool classes a record that one copy lacks as "timing or freshness" only on coverage evidence given from outside (`--coverage`: the last day each copy is known to reach, per account, from collection or a statement). Such a record is then waiting: it is carried to the next comparison (`--previous`), where it is confirmed if present, counted as waiting again if the evidence still says it cannot be there, and unresolved if the copy now reaches past its date and still lacks it. Everything else is unresolved until the owner records a class, a reason and a disposition for it in the decisions file. An entry missing any of the three is ignored and counted.
 
-Accepted means all of: no unresolved difference; no engine defect (those are fixed and the comparison run again); no transaction identifier used twice; no protected tab changed. A difference can be recorded as an error in the existing data: the engine is never changed to reproduce it.
+A total is settled with its records only when they explain it to the cent. How records were counted, money moved, and totals that cannot be tied exactly each need a reason of their own.
 
-Not covered yet, said plainly: holdings and brokerage cash are compared only through account balances and totals, because the existing spreadsheet has no US holdings tab to compare with. Pending transactions are never staged by the engine, so "pending versus posted" is a class the owner assigns, not one the tool can prove.
+Items to look at are not differences between the copies but still have to be seen: every decoder warning, every case of the same account, day, amount and wording more than once, a summary month the records do not cover, accounts with no balance. Each needs `{ "reviewed": true, "note": "..." }` in the decisions file.
 
-Tests: 9 on invented data, and 13 on the file reader. They include the cancelling pair, a one-cent difference followed through to its month, a repayment counted as spending, a refund with the wrong sign, a changed India tab, a repeated identifier, and the command writing outside the repository.
+Accepted means all of: no unresolved difference; no engine defect (those are fixed and the comparison run again); no transaction identifier used twice; no protected tab changed or missing; nothing to look at left unreviewed. Settled means accepted and nothing still waiting for a later comparison. A difference can be recorded as an error in the existing data: the engine is never changed to reproduce it.
+
+Also compared since the review of `c032a46`: every column of an account's row (owner and source included; a column holding a number or a password-manager link is reported as changed without its contents); a transaction's source, account identifier, description, subcategory and reference; the Spending tab entry by entry between copies, and categories only the summary has; the Transfers tab row by row; and, from the engine's own file, holdings one by one, holdings against the account balance of the same day, brokerage cash against its own listed account and counted once, and a provider's statement balance, minimum and due date against the Deadlines tab.
+
+Limits, said plainly: the existing spreadsheet has no US holdings tab, so holdings are checked against balances and, between two engine files, one by one; there is nothing hand-kept to compare a single holding with. Pending transactions are never staged by the engine, so "pending versus posted" is a class the owner assigns, not one the tool can prove.
+
+Tests: 12 on invented data, and 13 on the file reader. They include the cancelling pair, a one-cent difference followed through to its month, a repayment counted as spending, a refund with the wrong sign, a changed India tab, a repeated identifier, and the command writing outside the repository.
 
 ### 19.4 Stage 2: design only, not started
 
