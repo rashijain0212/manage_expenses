@@ -368,3 +368,77 @@ Each with synthetic files, after the organisation and the Google project exist:
 6. The request that leaves the device carries ciphertext only (inspected in the browser's network view).
 
 Until all six pass, the documents and the app say "separate address", not "isolated".
+
+## 15. Validation phase (2026-12-13): scope frozen, test copy, rollback, conflict limits
+
+The reference Vault's feature scope is frozen. From here: validation, security fixes and documentation only.
+
+### One-time setup: where it stands
+
+| Step | State |
+| --- | --- |
+| Protect the MoneySpace repository | **Done.** Ruleset "Protect main" is active on the default branch: no deletion, no force push, linear history, changes only by pull request, empty bypass list. A deploy is now a pull request that the owner merges |
+| Free GitHub organisation | Form opened and the name typed. GitHub's own account-verification puzzle, the contact email and the terms box are the owner's to complete |
+| Credential vault repository | Waits for the organisation |
+| Separate Google Cloud project | **Created**, with no billing account, in the same Google account as the MoneySpace project. Google Drive API enabled. The sign-in consent screen and the client ID are not made yet: they need the owner's email, the owner's agreement to Google's data policy, and the organisation's address |
+
+### Test copy for real devices
+
+`tools/staging.mjs <folder>` builds a copy of the app that differs from the release by ten listed text changes and one banner style (`tests/staging.test.mjs` checks every other file is byte-identical):
+
+- its Drive folder is `MoneySpace-Staging` and its files are `vault.staging.enc.json`, `finance.staging.json` and `manual.staging.json`. The code looks files up by these names only, so the real `vault.enc.json`, `finance.json` and `manual.json` are never searched for, opened or written by the copy;
+- its offline cache is named `moneyspace-staging-…` and it removes only caches with that prefix;
+- every page carries the line "Test copy. Invented records only. This is not your real Vault.", and the installed app is named "MoneySpace TEST".
+
+The copy is pushed to the private repository `moneyspace-automation-test`. Served from that repository's Pages address it shares the sign-in origin with MoneySpace, so the existing Google client works with no change in the Google console. Two things follow from the shared origin and are accepted for a test copy: it is not isolated from MoneySpace in the browser (it is the same code, and holds only invented records), and the live release's service worker removes the copy's offline cache whenever the live release updates (the copy then loads from the network).
+
+Pages needs that repository to be public. It holds only this app's already-public code. Making it public is the owner's decision.
+
+What the test copy protects is the real Vault. It still signs in to the real Google account, and with the private entry link it would read the real finance sheet (read-only). Open it without that link.
+
+### Device tests (the owner's hands; nothing here has been run on a device)
+
+Automated Safari was not possible on this Mac (Safari's automation driver does not start; the iPhone simulator needs a full Xcode install). Every line below is therefore **not done**. Use invented records and the synthetic archive only.
+
+| # | Test | Pass when |
+| --- | --- | --- |
+| 1 | Mac Safari: open the test copy, sign in, create the test Vault with a new passphrase | Drive shows `MoneySpace-Staging/vault.staging.enc.json`; `MoneySpace/vault.enc.json` has the same modified time as before |
+| 2 | Mac: offline credential vault from disk, import the synthetic archive, make the reference file | Preview shows names only; file handed to the browser |
+| 3 | Mac Safari: Vault → Backup and passphrase → import the reference file | "Imported and read back"; 3 records |
+| 4 | Import the same file again | Nothing added |
+| 5 | iPhone Safari: open the test copy, sign in, unlock with the same passphrase | The 3 records are there with the same values |
+| 6 | iPhone: add to Home Screen, open the installed app, unlock | Same records |
+| 7 | Edit a record on the iPhone, lock; on the Mac lock and unlock | The edit is there; no record lost |
+| 8 | Both devices unlocked. Save an edit on the Mac. Without reloading, save a different edit on the iPhone | The iPhone is told the stored Vault changed and saves nothing; after lock and unlock the Mac's edit is there |
+| 9 | Both devices: press Save within the same second | See "Conflict limits" below. Record what happens |
+| 10 | During unlock, save and import: switch app or lock the phone | The Vault is locked on return; nothing half-saved |
+| 11 | Wrong passphrase; a backup file with one character changed | Both refused; the stored Vault unchanged |
+| 12 | Download an encrypted backup, remove a record, restore the backup | The record is back; no duplicates |
+| 13 | Migration: on the live release's format. Create a Vault with the live app's code path (records with the six original details only), then open it in the test copy | It opens unchanged and stays at format version 1 until a new kind of record is saved |
+
+Test 13 is covered by unit tests today (`tests/vault-records.test.mjs`); on a device it needs a version-1 file in the staging folder, which the test copy writes as long as only original details are saved.
+
+### Conflict limits (not atomic)
+
+Before each save the app reads the stored file's revision and refuses if it is not the one it opened. That is a read followed by a write, two separate requests. Google Drive offers no "write only if unchanged" for file content. Two devices that both read, then both write, inside the same moment will each pass the check; the later write replaces the earlier one, and the earlier device's change is lost without a message at that moment. The next unlock on that device shows the other device's copy.
+
+What limits the damage: the window is the fraction of a second between the read and the write; each save holds the whole Vault, so a lost write loses one device's last change, never a mix of both; Drive keeps earlier revisions of the file for a time; and the encrypted backup restores a known state. This is conflict **detection for writes that are not simultaneous**. It is not atomic conflict protection and must not be described as such.
+
+### Rollback (earlier releases cannot read the expanded format)
+
+Facts, checked by running the live release's Vault code against a file written by the new code:
+
+- A Vault stays at format version 1 until a record is saved that the earlier release could not hold (a kind, institution, country, owner, favourite, added field, or any detail beyond the six original ones). From then on the file is version 2.
+- The earlier release, given a version 2 file, refuses to load, unlock, create or save ("What is stored is not a MoneySpace vault this version can read") and leaves the stored bytes untouched. It never replaces it with a new Vault.
+- A backup downloaded from the new release after that point is version 2 and restores only in the new release.
+
+Procedure:
+
+1. **Before deploying v35**: in the live app, unlock the Vault and download the encrypted backup. Keep it. This is the version 1 state.
+2. **Deploy** by pull request into `main`.
+3. **If v35 must be withdrawn**: first, in v35, download a fresh encrypted backup (version 2), if the Vault still opens. Then revert with a new commit that carries a higher cache number, by pull request. No reset, no force push (the ruleset blocks both).
+4. After the revert, finance pages work as before. The Vault works as before **only if the file is still version 1**. If it is version 2, the reverted app shows the "cannot read" message and changes nothing. Choose one:
+   - wait for the corrected release, which opens the version 2 file as it is (preferred: nothing is lost); or
+   - go back to the version 1 state: move `vault.enc.json` out of the MoneySpace folder in Drive into another folder (do not delete it), then in the reverted app restore the backup from step 1. Records added after step 1 are not in it; they remain in the version 2 file and its backup, readable again by the corrected release.
+5. The finance files, the spreadsheet and the daily refresh are not part of any of this and are not touched by a rollback.
+
