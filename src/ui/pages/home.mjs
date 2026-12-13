@@ -4,7 +4,7 @@ import { esc, rich, panel, empty, icon } from "../html.mjs";
 import { formatDate, formatMonth } from "../../dates.mjs";
 import { deadlines as buildDeadlines, isCardPayment, isRemittance, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
 import { insights, paymentPlan } from "../../planner.mjs";
-import { alerts, sortAlerts } from "../../alerts.mjs";
+import { alerts, ledgerAge, sortAlerts } from "../../alerts.mjs";
 import { accountFinder, accountNamer, accountTitle } from "../../accountnames.mjs";
 import { moneyMoved, section } from "../../ledger.mjs";
 import { analyze } from "../../analytics.mjs";
@@ -147,22 +147,24 @@ function cashFlow(ctx, month) {
 const SHOWN = 4;
 function needsAttention(ctx) {
   const { model, today, f, ui } = ctx;
-  const { open, reviewed, hidden } = sortAlerts(alerts(model, today, { money: f.money }), ui.alerts ?? {});
+  const { open, reviewed, hidden } = sortAlerts(alerts(model, today, { money: f.money, masked: f.masked }), ui.alerts ?? {});
   if (!open.length && !reviewed.length && !hidden.length) return "";
+  // Records that stop well before today say nothing about the days since.
+  const age = ledgerAge(model, today);
+  const stale = age.stale ? `<p class="hint">Transactions end on ${esc(formatDate(age.newest, { year: true }))}, ${age.days} days ago. Charges after that day are not checked yet.</p>` : "";
   const act = (a, status, label) => `<button type="button" class="link" data-action="alert-set" data-id="${a.id}" data-value="${status}">${label}</button>`;
   const item = (a) => {
-    const hide = f.masked && a.kind === "benefit";
     const rows = a.rows.length ? `<ul class="attn-rows">${a.rows.map((r) => `<li><span>${esc(formatDate(r.date))} · ${esc(r.name)}${r.account ? ` · ${esc(r.account)}` : ""}</span><strong class="num">${f.money(r.amount)}</strong></li>`).join("")}</ul>` : "";
     const facts = a.facts.length ? `<ul class="attn-facts">${a.facts.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
     const go = a.merchant ? `<button type="button" class="link" data-action="tx-open" data-merchant="${esc(a.merchant)}" data-month="${esc(a.month)}">See in transactions</button>` : a.page ? `<a class="link" href="#/${esc(a.page)}">Open ${a.page === "credit" ? "Credit & Bills" : "Accounts"}</a>` : "";
-    return `<li class="insight ${a.tone}"><details class="attn" data-keep="alert-${a.id}"><summary><strong>${esc(a.title)}</strong><p>${hide ? "Details hidden" : esc(a.text)}</p>${a.impact && !hide ? `<p class="meta">${esc(a.impact)}</p>` : ""}</summary>
+    return `<li class="insight ${a.tone}"><details class="attn" data-keep="alert-${a.id}"><summary><strong>${esc(a.title)}</strong><p>${esc(a.text)}</p>${a.impact ? `<p class="meta">${esc(a.impact)}</p>` : ""}</summary>
       <div class="attn-body">${facts}${rows}<p class="attn-acts">${go}${a.status === "reviewed" ? act(a, "", "Reopen") : act(a, "reviewed", "Mark reviewed")}${act(a, "resolved", "Resolved")}${act(a, "dismissed", "Dismiss")}</p></div></details></li>`;
   };
   const list = (items) => `<ul class="insights">${items.map(item).join("")}</ul>`;
   const more = open.length > SHOWN ? `<details class="more-facts" data-keep="alerts-more"><summary>${open.length - SHOWN} more</summary>${list(open.slice(SHOWN))}</details>` : "";
   const seen = reviewed.length ? `<details class="more-facts" data-keep="alerts-reviewed"><summary>Reviewed (${reviewed.length})</summary>${list(reviewed)}</details>` : "";
   const put = hidden.length ? `<p class="hint">${plural(hidden.length, "alert")} resolved or dismissed. <button type="button" class="link" data-action="alert-restore">Show again</button></p>` : "";
-  return panel("Needs attention", `${open.length ? list(open.slice(0, SHOWN)) : empty("Nothing open", "Everything raised has been reviewed, resolved or dismissed.")}${more}${seen}${put}
+  return panel("Needs attention", `${open.length ? list(open.slice(0, SHOWN)) : empty("Nothing open", "Everything raised has been reviewed, resolved or dismissed.")}${more}${seen}${put}${stale}
     <p class="hint">Worked out on this device from your records and reward rules. Nothing is changed in your sheet.</p>`, { cls: "area-alerts" });
 }
 

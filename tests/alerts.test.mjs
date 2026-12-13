@@ -2,7 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { model, TODAY } from "./fixtures.mjs";
-import { alerts, alertId, newRecurring, possibleDuplicates, priceChanges, readSaved, ruleHealth, setAlert, sortAlerts } from "../src/alerts.mjs";
+import { alerts, alertId, ledgerAge, newRecurring, possibleDuplicates, priceChanges as changes, readSaved, ruleHealth, sameBenefit, scopeKey, setAlert, sortAlerts } from "../src/alerts.mjs";
+const priceChanges = (m, today = TODAY) => changes(m, today);
 
 const HEAD = ["Date", "Description", "Amount USD", "Category", "Type", "Account", "Transaction ID", "Merchant", "Spending status", "Time"];
 let n = 0;
@@ -12,24 +13,44 @@ const OLD = tx("2026-05-02", "Corner Grocer", 31.2, { category: "Groceries" });
 const ledger = (...rows) => model({ transactions: [HEAD, OLD, ...rows] });
 const kinds = (m) => alerts(m, TODAY).map((a) => a.kind);
 
-test("a price that held for two months and then rose is one alert with its yearly cost", () => {
+test("one charge at a new price is a possible increase: no yearly figure until it repeats", () => {
   const m = ledger(tx("2026-09-04", "Pine Stream TV", 15.49), tx("2026-10-04", "Pine Stream TV", 15.49), tx("2026-11-04", "Pine Stream TV", 17.99));
   const [c, ...rest] = priceChanges(m);
   assert.equal(rest.length, 0);
-  assert.deepEqual([c.kind, c.from, c.to, c.since, c.yearly, c.held], ["change", 1549, 1799, "2026-11-04", 3000, 2]);
+  assert.deepEqual([c.kind, c.confirmed, c.from, c.to, c.since, c.yearly, c.held], ["change", false, 1549, 1799, "2026-11-04", null, 2]);
+  const a = alerts(m, TODAY).find((x) => x.kind === "price");
+  assert.equal(a.title, "Possible subscription price increase");
+  assert.match(a.text, /\$17\.99 on .* after \$15\.49 a month/);
+  assert.match(a.impact, /\$2\.50 more on this charge\. Not a confirmed price change until it repeats/);
+  assert.ok(!/a year/.test(`${a.text} ${a.impact}`), "an unconfirmed change is not projected over a year");
+  assert.equal(a.rows.length, 3, "the two old charges and the new one are shown");
+  assert.ok(!kinds(m).includes("recurring"), "the new price is not also a new subscription");
+});
+
+test("the new price charged a second month is a confirmed increase, with its yearly cost", () => {
+  const m = ledger(tx("2026-08-04", "Pine Stream TV", 15.49), tx("2026-09-04", "Pine Stream TV", 15.49), tx("2026-10-04", "Pine Stream TV", 17.99), tx("2026-11-04", "Pine Stream TV", 17.99));
+  const [c] = priceChanges(m);
+  assert.deepEqual([c.confirmed, c.yearly], [true, 3000]);
   const a = alerts(m, TODAY).find((x) => x.kind === "price");
   assert.equal(a.title, "Subscription price increased");
   assert.match(a.text, /\$15\.49 to \$17\.99/);
   assert.match(a.impact, /\$30\.00 more a year if the price stays/);
-  assert.equal(a.rows.length, 3, "the two old charges and the new one are shown");
-  assert.ok(!kinds(m).includes("recurring"), "the new price is not also a new subscription");
+});
+
+test("two equal purchases at an ordinary store are not a subscription; three months of one amount are", () => {
+  const shop = { category: "Shopping" };
+  assert.deepEqual(priceChanges(ledger(tx("2026-09-04", "Northside Store", 20, shop), tx("2026-10-04", "Northside Store", 20, shop), tx("2026-11-04", "Northside Store", 26, shop))), []);
+  const m = ledger(tx("2026-08-04", "Stillwater Gym", 40, shop), tx("2026-09-04", "Stillwater Gym", 40, shop), tx("2026-10-04", "Stillwater Gym", 40, shop), tx("2026-11-04", "Stillwater Gym", 45, shop));
+  const [c] = priceChanges(m);
+  assert.deepEqual([c.filed, c.confirmed, c.held], [false, false, 3]);
+  assert.match(alerts(m, TODAY).find((x) => x.kind === "price").facts.join(" "), /Not filed as a subscription: taken as recurring from the same amount charged each month/);
 });
 
 test("a lower price is reported, and ranked below everything that costs money", () => {
   const m = ledger(tx("2026-09-04", "Pine Stream TV", 17.99), tx("2026-10-04", "Pine Stream TV", 17.99), tx("2026-11-04", "Pine Stream TV", 12.99),
     tx("2026-11-20", "Quiet Corner Books", 24.99, { category: "Shopping" }), tx("2026-11-20", "Quiet Corner Books", 24.99, { category: "Shopping" }));
   const list = alerts(m, TODAY);
-  assert.equal(list.find((a) => a.kind === "price").title, "Subscription price went down");
+  assert.equal(list.find((a) => a.kind === "price").title, "Possible subscription price decrease");
   assert.ok(list.findIndex((a) => a.kind === "duplicate") < list.findIndex((a) => a.kind === "price"));
 });
 
@@ -64,21 +85,21 @@ test("a refund after the new price is named in the alert", () => {
 
 test("a subscription that started recently is new; one as old as the records is not", () => {
   const fresh = ledger(tx("2026-10-12", "Stillwater Gym", 40), tx("2026-11-12", "Stillwater Gym", 40));
-  assert.deepEqual(newRecurring(fresh).map((r) => [r.name, r.first]), [["Stillwater Gym", "2026-10-12"]]);
+  assert.deepEqual(newRecurring(fresh, TODAY).map((r) => [r.name, r.first]), [["Stillwater Gym", "2026-10-12"]]);
   const a = alerts(fresh, TODAY).find((x) => x.kind === "recurring");
   assert.match(a.text, /Stillwater Gym: about \$40\.00 a month since/);
   assert.match(a.impact, /\$480\.00 a year if it continues/);
   // The account's records begin with the charge itself: nothing says it is new.
   const short = model({ transactions: [HEAD, tx("2026-10-12", "Stillwater Gym", 40), tx("2026-11-12", "Stillwater Gym", 40)] });
-  assert.deepEqual(newRecurring(short), []);
+  assert.deepEqual(newRecurring(short, TODAY), []);
   // Long-standing.
   const old = ledger(...["06", "07", "08", "09", "10", "11"].map((mm) => tx(`2026-${mm}-12`, "Stillwater Gym", 40)));
-  assert.deepEqual(newRecurring(old), []);
+  assert.deepEqual(newRecurring(old, TODAY), []);
 });
 
 test("identical purchases are a possible duplicate, never more than that", () => {
   const m = ledger(tx("2026-11-20", "Quiet Corner Books", 24.99, { category: "Shopping" }), tx("2026-11-20", "Quiet Corner Books", 24.99, { category: "Shopping" }));
-  const [d] = possibleDuplicates(m);
+  const [d] = possibleDuplicates(m, TODAY);
   assert.deepEqual([d.count, d.amount, d.date], [2, 2499, "2026-11-20"]);
   const a = alerts(m, TODAY).find((x) => x.kind === "duplicate");
   assert.equal(a.title, "Possible duplicate charge");
@@ -90,11 +111,11 @@ test("identical purchases are a possible duplicate, never more than that", () =>
 
 test("not a duplicate: another card, another day, a small fare, a refund pair, an old record", () => {
   const shop = { category: "Shopping" };
-  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-20", "Quiet Corner Books", 24.99, { ...shop, account: "Blue Card" }))), []);
-  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-21", "Quiet Corner Books", 24.99, shop))), []);
-  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "City Rides", 2.75, shop), tx("2026-11-20", "City Rides", 2.75, shop))), []);
-  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-20", "Quiet Corner Books", -24.99, { ...shop, type: "Refund" }))), []);
-  assert.deepEqual(possibleDuplicates(ledger(tx("2026-06-20", "Quiet Corner Books", 24.99, shop), tx("2026-06-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-30", "Corner Grocer", 12, shop))), []);
+  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-20", "Quiet Corner Books", 24.99, { ...shop, account: "Blue Card" })), TODAY), []);
+  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-21", "Quiet Corner Books", 24.99, shop)), TODAY), []);
+  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "City Rides", 2.75, shop), tx("2026-11-20", "City Rides", 2.75, shop)), TODAY), []);
+  assert.deepEqual(possibleDuplicates(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-20", "Quiet Corner Books", -24.99, { ...shop, type: "Refund" })), TODAY), []);
+  assert.deepEqual(possibleDuplicates(ledger(tx("2026-06-20", "Quiet Corner Books", 24.99, shop), tx("2026-06-20", "Quiet Corner Books", 24.99, shop), tx("2026-11-30", "Corner Grocer", 12, shop)), TODAY), []);
 });
 
 test("records with different times are still listed, and the alert says what the times suggest", () => {
@@ -220,4 +241,112 @@ test("with figures hidden the section shows no amount", () => {
 test("no alerts, no section", () => {
   const m = model({ benefits: [["Card", "Benefit / category", "Rate", "Unit"]], offers: [["Account", "Offer / benefit"]] });
   assert.ok(!page(m).includes("Needs attention"));
+});
+
+
+// ---- Review of 4c302f6 --------------------------------------------------------
+test("recency is counted from today: an old copy of the data raises nothing as new, and says where it ends", () => {
+  const rows = [tx("2026-09-04", "Pine Stream TV", 15.49), tx("2026-10-04", "Pine Stream TV", 15.49), tx("2026-11-04", "Pine Stream TV", 17.99), tx("2026-11-20", "Quiet Corner Books", 24.99), tx("2026-11-20", "Quiet Corner Books", 24.99)];
+  const m = ledger(...rows);
+  assert.deepEqual(kinds(m).filter((k) => k === "price" || k === "duplicate").sort(), ["duplicate", "price"]);
+  const later = "2027-06-01";
+  assert.deepEqual(alerts(m, later).filter((a) => a.kind === "price" || a.kind === "duplicate" || a.kind === "recurring"), []);
+  assert.deepEqual(ledgerAge(m, TODAY), { newest: "2026-11-20", days: 21, stale: true });
+  assert.equal(ledgerAge(ledger(tx("2026-12-09", "Corner Grocer", 12)), TODAY).stale, false);
+  assert.deepEqual(ledgerAge({ transactions: [] }, TODAY), { newest: null, days: null, stale: false });
+  assert.match(page(m), /Transactions end on Nov 20, 2026, 21 days ago\. Charges after that day are not checked yet\./);
+});
+
+test("fingerprints carry the account and the records: the same charge on two cards is two alerts", () => {
+  const one = (account) => [tx("2026-09-04", "Pine Stream TV", 15.49, { account }), tx("2026-10-04", "Pine Stream TV", 15.49, { account }), tx("2026-11-04", "Pine Stream TV", 17.99, { account })];
+  const list = alerts(ledger(...one("Red Card"), tx("2026-05-03", "Corner Grocer", 9, { account: "Blue Card", category: "Groceries" }), ...one("Blue Card")), TODAY).filter((a) => a.kind === "price");
+  assert.equal(list.length, 2);
+  assert.notEqual(list[0].id, list[1].id);
+  const dups = alerts(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99), tx("2026-11-20", "Quiet Corner Books", 24.99), tx("2026-11-20", "Quiet Corner Books", 24.99, { account: "Blue Card" }), tx("2026-11-20", "Quiet Corner Books", 24.99, { account: "Blue Card" })), TODAY).filter((a) => a.kind === "duplicate");
+  assert.equal(new Set(dups.map((a) => a.id)).size, 2);
+});
+
+test("a dismissed alert comes back when what it rests on changes", () => {
+  // A third identical record.
+  const two = [tx("2026-11-20", "Quiet Corner Books", 24.99), tx("2026-11-20", "Quiet Corner Books", 24.99)];
+  const first = alerts(ledger(...two), TODAY).find((a) => a.kind === "duplicate");
+  const saved = setAlert({}, first.id, "dismissed", TODAY);
+  const again = alerts(ledger(...two, tx("2026-11-20", "Quiet Corner Books", 24.99)), TODAY);
+  assert.ok(sortAlerts(again, saved).open.some((a) => a.kind === "duplicate"), "three records is not what was dismissed");
+  // The same records again: still dismissed.
+  n -= 3; const same = alerts(ledger(tx("2026-11-20", "Quiet Corner Books", 24.99), tx("2026-11-20", "Quiet Corner Books", 24.99)), TODAY);
+  assert.equal(same.find((a) => a.kind === "duplicate").id, first.id);
+  // A possible price change that repeats is a confirmed one: a new alert.
+  const base = [tx("2026-08-04", "Pine Stream TV", 15.49), tx("2026-09-04", "Pine Stream TV", 15.49), tx("2026-10-04", "Pine Stream TV", 17.99)];
+  const possible = alerts(ledger(...base), TODAY).find((a) => a.kind === "price");
+  const confirmed = alerts(ledger(...base, tx("2026-11-04", "Pine Stream TV", 17.99)), TODAY).find((a) => a.kind === "price");
+  assert.deepEqual([possible.confirmed, confirmed.confirmed], [false, true]);
+  assert.notEqual(possible.id, confirmed.id);
+  // A third month at the confirmed price changes nothing: it stays dealt with.
+  const third = alerts(ledger(...base, tx("2026-11-04", "Pine Stream TV", 17.99), tx("2026-12-04", "Pine Stream TV", 17.99)), TODAY).find((a) => a.kind === "price");
+  assert.ok(third.confirmed);
+});
+
+test("an ended rule is followed only by a later period of the same benefit", () => {
+  const SRC2 = "https://example.com/terms";
+  const rule = (category, start, end, extra = {}) => ["Red Card", category, 5, "%", start, end, extra.cap ?? "", "", "Verified", SRC2, "2026-12-01", "", "", category];
+  const ended = (rows) => ruleHealth(model({ benefits: [RULES, ...rows] }), TODAY).flatMap((h) => h.rules).filter((r) => r.issues.some(([k]) => k === "ended")).map((r) => r.id);
+  // An unrelated benefit that starts later does not stand in for the next period.
+  assert.deepEqual(ended([rule("Summer travel bonus", "2026-07-01", "2026-09-30"), rule("Groceries", "2026-10-15", "")]), ["Summer travel bonus"]);
+  // The same benefit, next period.
+  assert.deepEqual(ended([rule("Wallet bonus (2026)", "2026-07-01", "2026-09-30"), rule("Wallet bonus (2027)", "2026-10-01", "2027-09-30")]), []);
+  // A rotating quarterly series changes category by design.
+  assert.deepEqual(ended([rule("Dining (Q3)", "2026-07-01", "2026-09-30"), rule("Utilities (Q4)", "2026-10-01", "2026-12-31")]), []);
+  assert.ok(sameBenefit({ category: "Gas", capGroup: "Gas year" }, { category: "Fuel stations", capGroup: "Gas year" }));
+  assert.ok(!sameBenefit({ category: "Hotels" }, { category: "Groceries" }));
+});
+
+test("nothing uncertain or not monthly is turned into a yearly figure", () => {
+  // A pattern only, not filed as a subscription: possible, and no yearly cost.
+  const shop = { category: "Shopping" };
+  const m = ledger(tx("2026-09-12", "Stillwater Gym", 40, shop), tx("2026-10-12", "Stillwater Gym", 40, shop), tx("2026-11-12", "Stillwater Gym", 40, shop));
+  const a = alerts(m, TODAY).find((x) => x.kind === "recurring");
+  assert.equal(a.title, "Possible new recurring charge");
+  assert.equal(a.impact, "");
+  // A change of billing period carries no yearly figure either.
+  const p = alerts(ledger(tx("2026-09-04", "Cloud Notes", 5), tx("2026-10-04", "Cloud Notes", 5), tx("2026-11-04", "Cloud Notes", 60)), TODAY).find((x) => x.kind === "period");
+  assert.ok(!/a year if/.test(p.impact));
+});
+
+test("small identical charges are raised only from three on one day, and never under a dollar", () => {
+  const fare = (k) => Array.from({ length: k }, () => tx("2026-11-20", "City Rides", 2.75, { category: "Transportation" }));
+  assert.deepEqual(possibleDuplicates(ledger(...fare(2)), TODAY), []);
+  assert.equal(possibleDuplicates(ledger(...fare(3)), TODAY)[0].count, 3);
+  assert.deepEqual(possibleDuplicates(ledger(...Array.from({ length: 4 }, () => tx("2026-11-20", "Vending", 0.75, { category: "Dining" }))), TODAY), []);
+});
+
+test("with figures hidden: no amount, rate or sheet text with a figure in any title, detail or supporting record", () => {
+  const m = model({
+    transactions: [HEAD, OLD, tx("2026-08-04", "Pine Stream TV", 15.49), tx("2026-09-04", "Pine Stream TV", 15.49), tx("2026-10-04", "Pine Stream TV", 17.99), tx("2026-11-04", "Pine Stream TV", 17.99),
+      tx("2026-09-06", "Cloud Notes", 5), tx("2026-10-06", "Cloud Notes", 5), tx("2026-11-06", "Cloud Notes", 60),
+      tx("2026-10-12", "Stillwater Gym", 40), tx("2026-11-12", "Stillwater Gym", 40),
+      tx("2026-11-20", "Quiet Corner Books", 24.99), tx("2026-11-20", "Quiet Corner Books", 24.99)],
+    benefits: [RULES, ["Red Card", "Gas", 2, "%", "", "", "$1,500 per quarter", "", "Unverified", "", "", "", "", ""], ["Red Card", "Dining", 5, "%", "2026-10-01", "2026-12-20", "", "Activation required", "Verified", SRC, "2026-12-01", "", "", ""]],
+  });
+  const open = alerts(m, TODAY);
+  assert.deepEqual([...new Set(open.map((a) => a.kind))].sort(), ["benefit", "duplicate", "period", "price", "recurring", "rules"]);
+  const masked = alerts(m, TODAY, { money: formatters(true, "USD").money, masked: true });
+  for (const a of masked) {
+    const words = `${a.title} | ${a.text} | ${a.impact} | ${a.facts.join(" | ")}`;
+    assert.ok(!/\$\s?\d|\d+\.\d\d|\d\s?%|\d\s?[x×]\b/.test(words), `${a.kind}: ${words}`);
+  }
+  const html = page(m, {}, true);
+  const part = html.slice(html.indexOf("<h2>Needs attention</h2>")), section = part.slice(0, part.indexOf("</section>"));
+  assert.ok(section.includes("Possible duplicate charge") && section.includes("attn-rows"));
+  assert.ok(!/\$\s?\d|\d+\.\d\d|\d\s?%/.test(section.replace(/<[^>]*>/g, " ")), "titles, details and supporting records show no figure");
+  assert.deepEqual(masked.map((a) => a.id), open.map((a) => a.id), "hiding figures does not change which alert is which");
+});
+
+test("alert status is kept apart for each source of data, under a key that does not hold the source's ID", () => {
+  const a = scopeKey("moneyspace.alerts", "sheet:SHEET-ONE", "us"), b = scopeKey("moneyspace.alerts", "sheet:SHEET-TWO", "us");
+  assert.notEqual(a, b);
+  assert.notEqual(a, scopeKey("moneyspace.alerts", "sheet:SHEET-ONE", "india"));
+  assert.notEqual(a, scopeKey("moneyspace.alerts", "sample", "us"));
+  assert.match(a, /^moneyspace\.alerts\.[0-9a-z]{14}$/);
+  assert.ok(!a.includes("SHEET"));
 });
