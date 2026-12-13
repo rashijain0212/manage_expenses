@@ -47,13 +47,15 @@ setInterval(() => { if (st.vault && idleFor() >= IDLE_MS) lock("Locked after two
 // Runs a step that takes time. The step changes nothing itself: it returns
 // a function that applies its result, and that function is called only if
 // the vault has not been locked and the window not hidden since the step
-// began. A failure is shown and leaves everything as it was.
+// began. A failure is shown and leaves everything as it was. The step is
+// given `live`, which it asks immediately before anything that leaves the
+// page (a file write, a download): after a lock, nothing is written.
 async function run(label, work) {
   if (st.busy || locking) return;
   const mine = epoch;
   st.busy = label; st.error = ""; draw();
   let apply = null, error = "";
-  try { apply = await work(); } catch (e) { error = e instanceof cv.CvError ? e.message : "That did not work. Nothing was changed."; }
+  try { apply = await work(() => mine === epoch); } catch (e) { error = e instanceof cv.CvError ? e.message : "That did not work. Nothing was changed."; }
   if (mine !== epoch) return;
   st.busy = "";
   if (error) st.error = error; else if (typeof apply === "function") apply();
@@ -125,7 +127,7 @@ function holdsPassphrase(vault, pass) {
 // vault called saved. Otherwise the file is handed to the browser as a
 // download, which the page cannot see: the vault stays "not confirmed"
 // until the owner chooses the saved file and it matches.
-const save = (copy = false) => run("Encrypting…", async () => {
+const save = (copy = false) => run("Encrypting…", async (live) => {
   const held = holdsPassphrase(st.vault, st.pass);
   if (held) throw new cv.CvError("refused", held);
   const version = st.version, vault = { ...st.vault, updated: today() };
@@ -134,14 +136,18 @@ const save = (copy = false) => run("Encrypting…", async () => {
   let handle = copy ? null : st.handle, written = false;
   if (!copy && window.showSaveFilePicker) {
     try {
+      if (!live()) return null;
       handle ??= await window.showSaveFilePicker({ suggestedName: name, types: [{ description: "Encrypted vault", accept: { "application/json": [".json"] } }] });
-      const w = await handle.createWritable(); await w.write(text); await w.close();
+      if (!live()) return null;
+      const w = await handle.createWritable();
+      if (!live()) { await w.abort().catch(() => {}); return null; }
+      await w.write(text); await w.close();
       if ((await (await handle.getFile()).text()) !== text) throw new cv.CvError("verify", "The file on disk does not match what was written. Save again, or save a copy.");
       written = true;
     } catch (e) { if (e instanceof cv.CvError) throw e; if (e?.name === "AbortError") return () => say("Not saved."); handle = null; }
   }
-  if (!written) download(text, name);
   return () => {
+    if (!written) download(text, name);
     if (written) { st.handle = handle; st.saved = mark; st.unconfirmed = null; if (st.version === version) st.dirty = false; say(`Saved to ${handle.name} and read back. File mark ${mark}.`); return; }
     if (copy) { say(`A backup copy named ${name} was handed to the browser. This page cannot see whether the browser saved it. Check your downloads folder. File mark ${mark}.`); return; }
     st.handle = null; st.unconfirmed = { mark, version, name };
@@ -374,8 +380,8 @@ function referenceTab() {
     run("Encrypting…", async () => {
       const text = await cv.sealFile(cv.BUNDLE, cv.referenceBundle(st.vault, today()), a), mark = await cv.fingerprint(text);
       const name = `MoneySpace-reference-${today()}.json`;
-      download(text, name);
-      return () => change({ ...st.vault, imports: st.vault.imports.map((m, i, all) => (i === all.length - 1 ? { ...m, referenceFile: mark } : m)) }, `A reference file named ${name} (mark ${mark}) was handed to the browser. This page cannot see whether it was saved: check your downloads folder. In MoneySpace, open the Vault and choose “Import a reference file”. Delete the file after MoneySpace confirms the import.`);
+      // The file is handed over only here, which runs only if the vault was not locked meanwhile.
+      return () => { download(text, name); change({ ...st.vault, imports: st.vault.imports.map((m, i, all) => (i === all.length - 1 ? { ...m, referenceFile: mark } : m)) }, `A reference file named ${name} (mark ${mark}) was handed to the browser. This page cannot see whether it was saved: check your downloads folder. In MoneySpace, open the Vault and choose “Import a reference file”. Delete the file after MoneySpace confirms the import.`); };
     });
   } },
     h("h2", {}, "Make a reference file for MoneySpace"),

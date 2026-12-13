@@ -98,13 +98,11 @@ export async function sealFile(format, data, passphrase) {
   return text;
 }
 
-// A short name for one exact file, to tell it from any other: the start of
-// the SHA-256 of its ciphertext. It reveals nothing of the contents.
+// The identity of one exact file: the full SHA-256 of every byte of it,
+// header and ciphertext together. It reveals nothing of the contents.
 export async function fingerprint(text) {
-  let body = "";
-  try { body = String(JSON.parse(String(text ?? ""))?.body ?? ""); } catch { body = ""; }
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(body)));
-  return [...hash.subarray(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(String(text ?? ""))));
+  return [...hash].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ---- Reading an archive ----------------------------------------------------
@@ -172,7 +170,11 @@ const text = (v) => (typeof v === "string" ? v : v == null ? "" : typeof v === "
 // it is kept too and reported in `problems`.
 export function splitArchive(plain, source = "") {
   if (!plain || typeof plain !== "object" || !Array.isArray(plain.institutions)) throw bad("The archive opened, but it does not hold a list of institutions.");
-  const records = [], problems = [], excluded = [], seen = new Map();
+  const records = [], problems = [], excluded = [], used = new Set();
+  // Every identifier the archive itself gives. One made here (for a record
+  // with none, or with one already used) must not be any of these.
+  const own = new Set(plain.institutions.flatMap((inst) => (Array.isArray(inst?.records) ? inst.records.map((rec) => text(rec?.id)) : [])).filter(Boolean));
+  const free = (base, first) => { let id = first ? base : `${base}~2`; for (let n = first ? 2 : 3; used.has(id) || (id !== base && own.has(id)) || (first && own.has(id)); n += 1) id = `${base}~${n}`; return id; };
   plain.institutions.forEach((inst, i) => {
     const institution = text(inst?.institution) || `Institution ${i + 1}`, country = text(inst?.country), owner = text(inst?.owner);
     const instExtra = Object.entries(inst && typeof inst === "object" ? inst : {}).filter(([k]) => !["institution", "country", "owner", "records"].includes(k));
@@ -180,8 +182,9 @@ export function splitArchive(plain, source = "") {
     if (!Array.isArray(inst?.records)) { problems.push(`${institution}: no list of records.`); return; }
     inst.records.forEach((rec, j) => {
       let id = text(rec?.id);
-      if (!id) { id = `${institution}#${j + 1}`; problems.push(`${institution}: record ${j + 1} has no identifier. It is called “${id}”.`); }
-      if (seen.has(id)) { const n = seen.get(id) + 1; seen.set(id, n); problems.push(`Two records share the identifier “${id}”. The later one is kept as “${id}~${n}”.`); id = `${id}~${n}`; } else seen.set(id, 1);
+      if (!id) { id = free(`${institution}#${j + 1}`, true); problems.push(`${institution}: record ${j + 1} has no identifier. It is called “${id}”.`); }
+      else if (used.has(id)) { const next = free(id, false); problems.push(`Two records share the identifier “${id}”. The later one is kept as “${next}”.`); id = next; }
+      used.add(id);
       const all = [];
       if (rec?.fields && typeof rec.fields === "object" && !Array.isArray(rec.fields)) all.push(...Object.entries(rec.fields));
       else if (rec?.fields != null) { all.push(["fields", rec.fields]); problems.push(`${institution} / ${id}: “fields” is not a set of named values. It is kept whole.`); }
@@ -254,13 +257,15 @@ export function planImport(vault, incoming) {
 // again is safe.
 export function applyImport(vault, incoming, choices = {}, { source = "", date = "", notes = [] } = {}) {
   const records = [...vault.records], ids = new Set(records.map((r) => r.id));
+  // An identifier made for a "both" copy must be free among the stored records and the incoming ones.
+  const taken = new Set([...ids, ...incoming.map((r) => r.id)]);
   const done = { added: 0, same: 0, kept: 0, replaced: 0, both: 0 };
   planImport(vault, incoming).forEach((plan, i) => {
     const r = incoming[i];
     if (plan.state === "new") { if (ids.has(r.id)) throw bad(`The import holds “${r.id}” twice.`); records.push(r); ids.add(r.id); done.added += 1; }
     else if (plan.state === "same") done.same += 1;
     else if (choices[r.id] === "replace") { records[records.findIndex((x) => x.id === r.id)] = r; done.replaced += 1; }
-    else if (choices[r.id] === "both") { let n = 2; while (ids.has(`${r.id}~${n}`)) n += 1; records.push({ ...r, id: `${r.id}~${n}` }); ids.add(`${r.id}~${n}`); done.both += 1; }
+    else if (choices[r.id] === "both") { let n = 2; while (taken.has(`${r.id}~${n}`)) n += 1; records.push({ ...r, id: `${r.id}~${n}` }); ids.add(`${r.id}~${n}`); taken.add(`${r.id}~${n}`); done.both += 1; }
     else done.kept += 1;
   });
   const known = new Set(vault.notes.map((n) => JSON.stringify([n.source, n.label, n.text])));

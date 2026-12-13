@@ -20,7 +20,8 @@ export const COUNTRIES = [["US", "United States"], ["IN", "India"]];
 export const CUSTOM_TYPES = [["text", "Text"], ["number", "Number"], ["date", "Date"], ["url", "Web address"], ["multiline", "Notes"]];
 
 // key: [label, longest value, masked until revealed, kind of input]
-export const CATALOG = {
+// Built without a prototype, so a detail called "constructor" finds nothing here.
+export const CATALOG = Object.assign(Object.create(null), {
   holder: ["Account holder", 120, false, "text"],
   bankAccount: ["Account number", 40, true, "numeric"],
   accountType: ["Account type", 60, false, "text"],
@@ -28,10 +29,10 @@ export const CATALOG = {
   routing: ["Routing number", 20, true, "numeric"],
   achRouting: ["ACH routing number", 20, true, "numeric"],
   wireRouting: ["Wire routing number", 20, true, "numeric"],
-  ifsc: ["IFSC", 20, false, "text"],
-  micr: ["MICR", 20, false, "numeric"],
+  ifsc: ["IFSC", 20, true, "text"],
+  micr: ["MICR", 20, true, "numeric"],
   upiId: ["UPI ID", 120, true, "text"],
-  swift: ["SWIFT / BIC", 20, false, "text"],
+  swift: ["SWIFT / BIC", 20, true, "text"],
   iban: ["IBAN", 50, true, "text"],
   branch: ["Branch", 120, false, "text"],
   branchAddress: ["Branch address", 300, false, "multiline"],
@@ -54,7 +55,7 @@ export const CATALOG = {
   loanNumber: ["Loan number", 60, true, "text"],
   support: ["Customer support contact", 200, false, "text"],
   notes: ["Notes", 2000, true, "multiline"],
-};
+});
 const UNKNOWN_MAX = 2000, MAX_CUSTOM = 40;
 export const MAX_ITEMS = 1000;
 
@@ -119,6 +120,7 @@ export function checkItem(item) {
   const fields = {};
   for (const [key, value] of Object.entries(it.fields)) {
     if (blank(value)) continue;
+    if (key === "__proto__") throw refuse("A detail cannot be named “__proto__”.");
     if (!CATALOG[key] && namesSecret(key)) throw refuse(`“${key}” looks like a sign-in secret. Passwords, PINs, security codes and recovery codes are not kept in this vault.`);
     const max = CATALOG[key]?.[1] ?? UNKNOWN_MAX;
     if (value.length > max) throw refuse(`${fieldLabel(key)} is longer than ${max} characters.`);

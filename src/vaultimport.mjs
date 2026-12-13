@@ -50,7 +50,13 @@ export async function openBundle(text, passphrase) {
 
 const body = (i) => JSON.stringify([i.kind, i.institution, i.country, i.owner, i.label, Object.entries(i.fields).sort(([a], [b]) => (a < b ? -1 : 1)), i.custom.map((c) => [c.label, c.type, c.value])]);
 const norm = (s) => String(s ?? "").trim().toLowerCase();
-const numbers = (i) => [i.fields.bankAccount, i.fields.card, i.fields.loanNumber, i.fields.policyNumber, i.fields.dematId].filter(Boolean);
+// Everything stored about a record except when it was last saved.
+const whole = (i) => JSON.stringify([i.id, i.account, i.favorite === true, body(i), i.custom.map((c) => c.id)]);
+// Account and card numbers as compared for likely duplicates: spaces,
+// hyphens and dots are ignored and letters compared without case. Only
+// the comparison uses this; stored values are never rewritten.
+const plainNumber = (v) => String(v ?? "").replace(/[\s.\-\u2010-\u2015]/g, "").toLowerCase();
+const numbers = (i) => ["bankAccount", "card", "virtualCard", "loanNumber", "policyNumber", "dematId"].map((k) => (Object.hasOwn(i.fields, k) ? plainNumber(i.fields[k]) : "")).filter(Boolean);
 
 // What bringing each record in would do. Asking changes nothing.
 //   new      nothing like it is stored
@@ -78,7 +84,9 @@ export function planBundle(stored, incoming) {
 // "likely": "skip" (default) or "add". The list is saved in one step by
 // the Vault: all of it, or none.
 export function resolveBundle(stored, incoming, choices = {}) {
-  const plan = planBundle(stored, incoming), ids = new Set(stored.map((i) => i.id));
+  // An identifier made for a "both" copy must be free among the stored records and the incoming ones.
+  const plan = planBundle(stored, incoming), ids = new Set([...stored, ...incoming].map((i) => i.id));
+  const held = (id) => stored.find((s) => s.id === id);
   const save = [], done = { added: 0, replaced: 0, both: 0, same: 0, kept: 0, skipped: 0, refused: 0 };
   plan.forEach((p, n) => {
     const item = incoming[n], choice = choices[p.id];
@@ -86,18 +94,22 @@ export function resolveBundle(stored, incoming, choices = {}) {
     else if (p.state === "same") done.same += 1;
     else if (p.state === "new" || (p.state === "likely" && choice === "add")) { save.push(item); ids.add(item.id); done.added += 1; }
     else if (p.state === "likely") done.skipped += 1;
-    else if (choice === "replace") { save.push({ ...item, favorite: stored.find((s) => s.id === item.id)?.favorite ?? false }); done.replaced += 1; }
+    else if (choice === "replace") { save.push({ ...item, favorite: held(item.id)?.favorite ?? false, account: item.account || held(item.id)?.account || "" }); done.replaced += 1; }
     else if (choice === "both") { let k = 2; while (ids.has(`${item.id}~${k}`)) k += 1; save.push({ ...item, id: `${item.id}~${k}` }); ids.add(`${item.id}~${k}`); done.both += 1; }
     else done.kept += 1;
   });
   return { save, done, plan };
 }
 
-// After saving: every record that was to be saved is stored with exactly
-// the contents that were previewed, and every other stored record is as it was.
+// After saving: every record that was to be saved is stored whole as it was
+// previewed (identifier, linked account, owner, favourite, every detail and
+// added field), and every other stored record is exactly as it was,
+// including when it was last saved.
 export function verifyBundle(before, after, saved) {
   const now = new Map(after.map((i) => [i.id, i])), wrote = new Set(saved.map((i) => i.id));
-  for (const item of saved) if (!now.has(item.id) || body(now.get(item.id)) !== body(readItem(item))) return `“${item.label || item.id}” did not read back as previewed.`;
-  for (const old of before) if (!wrote.has(old.id) && (!now.has(old.id) || body(now.get(old.id)) !== body(old))) return `“${old.label || old.id}”, which was already stored, is not as it was.`;
+  if (new Set(after.map((i) => i.id)).size !== after.length) return "Two stored records share an identifier.";
+  for (const item of saved) if (!now.has(item.id) || whole(now.get(item.id)) !== whole(readItem(item))) return `“${item.label || item.id}” did not read back as previewed.`;
+  for (const old of before) if (!wrote.has(old.id) && (!now.has(old.id) || whole(now.get(old.id)) !== whole(old) || now.get(old.id).updated !== old.updated)) return `“${old.label || old.id}”, which was already stored, is not as it was.`;
+  if (after.length !== before.filter((o) => !wrote.has(o.id)).length + saved.length) return "The Vault holds a different number of records than expected.";
   return "";
 }

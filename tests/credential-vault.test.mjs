@@ -155,7 +155,11 @@ test("a vault file and a reference file seal, read back, and refuse the wrong pa
   const ref = await cv.sealFile(cv.BUNDLE, bundle, "fourteen chars ok");
   assert.equal((await cv.openFile(ref, "fourteen chars ok", cv.BUNDLE)).items.length, 3);
   assert.notEqual(await cv.fingerprint(file), await cv.fingerprint(ref));
-  assert.match(await cv.fingerprint(file), /^[0-9a-f]{16}$/);
+  assert.match(await cv.fingerprint(file), /^[0-9a-f]{64}$/);
+  // The mark covers the whole file: the same ciphertext under a changed header is another file.
+  const parsed = JSON.parse(file), other = JSON.stringify({ ...parsed, header: { ...parsed.header, iterations: parsed.header.iterations + 1 } });
+  assert.notEqual(await cv.fingerprint(other), await cv.fingerprint(file));
+  assert.notEqual(await cv.fingerprint(`${file} `), await cv.fingerprint(file));
 });
 
 test("pasted text becomes fields exactly as written; a line without a separator is set aside", () => {
@@ -239,4 +243,23 @@ test("the offline page runs only from disk and guards every late result", () => 
   assert.match(app, /if \(mine !== epoch\) return;/);
   // No step changes the page's state before its result is accepted: st is only assigned inside apply functions, lock and the two start forms.
   assert.ok(!/await [^;]*;\s*st\.(vault|pass|incoming) =/.test(app));
+});
+
+test("an identifier made for a copy never lands on one that another record has", async () => {
+  // Inside one archive: "a" twice, and a third record really called "a~2".
+  const { records, problems } = cv.splitArchive({ schemaVersion: 1, institutions: [{ institution: "Alpha Bank", records: [
+    { id: "a", type: "bank", fields: { username: "one" } }, { id: "a", type: "bank", fields: { username: "two" } }, { id: "a~2", type: "bank", fields: { username: "three" } },
+    { type: "bank", fields: { username: "four" } }, { id: "Alpha Bank#4", type: "bank", fields: { username: "five" } },
+  ] }] });
+  assert.equal(new Set(records.map((r) => r.id)).size, 5);
+  assert.deepEqual(records.map((r) => [r.id, r.fields[0].value]), [["a", "one"], ["a~3", "two"], ["a~2", "three"], ["Alpha Bank#4~2", "four"], ["Alpha Bank#4", "five"]]);
+  assert.ok(problems.some((p) => p.includes("a~3")));
+  // On import: keeping both copies of "x" while the same import also brings a record called "x~2".
+  const rec = (id, v) => ({ id, institution: "Alpha Bank", country: "", owner: "", type: "bank", label: id, fields: [{ key: "username", value: v, class: "reference" }] });
+  const first = cv.applyImport(cv.emptyVault(), [rec("x", "old")]).vault;
+  const both = cv.applyImport(first, [rec("x", "new"), rec("x~2", "other")], { x: "both" });
+  assert.deepEqual(both.vault.records.map((r) => [r.id, r.fields[0].value]), [["x", "old"], ["x~3", "new"], ["x~2", "other"]]);
+  // The other order as well.
+  const flipped = cv.applyImport(first, [rec("x~2", "other"), rec("x", "new")], { x: "both" });
+  assert.deepEqual(flipped.vault.records.map((r) => r.id), ["x", "x~2", "x~3"]);
 });

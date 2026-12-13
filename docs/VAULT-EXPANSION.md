@@ -267,7 +267,7 @@ So the one-import path for reference details is: archive, opened once in the off
 
 | Release | Contents | State |
 | --- | --- | --- |
-| v34 | Card-network corrections, navigation | Branch `release/v34`. Tested. Waits for the owner's deploy approval. Independent of the rest |
+| v34 | Card-network corrections, navigation | **Deployed 2026-12-12** on the owner's approval: `main` = `d9d77a6`, cache `moneyspace-shell-v34`. Every served file compared with `main`: identical |
 | v35 | Reference Vault v2, page audit, reference-file import | Branch `feature/vault-expansion`. Automated tests pass. Real-device tests not done |
 | v36 | Cross-device credential vault on its own origin | Not built. Needs the organisation, the Google decision below and the security review |
 
@@ -327,3 +327,44 @@ Synthetic records only. "Automated" means run by a script in headless Chrome on 
 | Import once on the Mac, read on the iPhone | Not done; needs v35 deployed or a test deployment |
 | Edit on one device, verify on the other | Not done |
 | Credential sync between devices | Nothing to test: not built |
+
+## 14. Second review round (commit `a516a53`) and the owner's decisions of 2026-12-12 (night)
+
+**Decisions.** v34 is approved and deployed. The reference Vault and the cross-device credential vault stay on separate release tracks. A separate free GitHub organisation and a separate free Google Cloud project are approved for the credential vault, on the existing accounts, with no billing. Isolation is not to be claimed until the demonstrations below pass with synthetic files. IFSC, MICR, SWIFT and routing numbers are all masked until revealed. Cache versions only ever go up. After this work the feature scope is frozen: maintenance, security fixes and the automated refresh.
+
+### Findings and what was done
+
+| Finding | What was done | Where it is tested |
+| --- | --- | --- |
+| Save confirmation hashed the ciphertext body only, shortened | The file mark is now the full SHA-256 of every byte of the file, header included | Unit: a changed header or one added byte gives another mark. Browser: the confirmed mark equals the SHA-256 of the saved file |
+| A reference file could be handed over after a lock | The download happens only in the step's final stage, which runs only if no lock or hidden event came since the step began | Browser: window hidden during the export; no file is handed over |
+| A pending save could write after a lock | The save asks whether it is still current before the save dialog, after it, and again before the first byte is written; the download path is in the final stage too | Browser: window hidden while the save dialog is open; nothing is written. Hidden during a plain save; no file is handed over |
+| Import verification left out metadata | After an import MoneySpace compares each saved record whole (identifier, linked account, owner, favourite, kind, country, every detail, every added field and its identifier), checks that no identifier is stored twice, that the count is as expected, and that every other record is unchanged including its save time | Unit |
+| Replacing a stored record | Keeps the stored favourite mark and, when the file names none, the stored linked account | Unit |
+| Duplicate detection compared numbers literally | Account, card, virtual card, loan, policy and demat numbers are compared with spaces, hyphens and dots ignored. Leading zeros still count. Stored values are never rewritten | Unit |
+| A generated identifier could collide | An identifier made for a copy kept alongside, or for an archive record with a repeated or missing identifier, is checked against the stored records and against every other incoming record | Unit, both orders |
+| Hostile field names, both programs | Offline importer: covered in the first round. MoneySpace: the catalogue of known details has no prototype, so `constructor` and the like are plain unknown names (stored as typed, masked); a detail named `__proto__` is refused aloud, because it would otherwise vanish on assignment; secret-like names are refused as before | Unit |
+| Interrupted operations not yet tested | Added: hidden during reference export, during the save dialog, during save confirmation | Browser |
+
+One-time-code exclusion, the lock generation guard and the clock-based idle lock are unchanged from the first round.
+
+### Results (synthetic data only; run by Claude, not independently repeated)
+
+- Unit tests: 333 pass, 0 fail.
+- Offline credential vault, from disk, headless Chrome: 49 ok, 0 fail.
+- Reference import in MoneySpace sample mode, 390 px, headless Chrome: 17 ok, 0 fail.
+- MoneySpace suites, headless Chrome: main 22, drive 60, data 49, flag 4, ux 50, guide 17; 0 fail.
+- Not done: Safari on Mac, Safari on iPhone, the installed iPhone app, two real devices, the reference import against real Drive, a real stored Vault upgraded from the earlier release, an independent security review of the fixes.
+
+### What must be shown before isolation is claimed (v36)
+
+Each with synthetic files, after the organisation and the Google project exist:
+
+1. From the MoneySpace origin, the credential vault's browser storage (IndexedDB, Cache Storage, localStorage, service worker) cannot be listed or read.
+2. With MoneySpace's own Google token: a read, an overwrite and a delete of the credential vault's Drive file, by its file ID, each fail.
+3. The same encrypted vault unlocks in Safari on the Mac and on the iPhone.
+4. An edit on one device appears on the other and no record is lost.
+5. Two edits made at once are detected; neither silently replaces the other.
+6. The request that leaves the device carries ciphertext only (inspected in the browser's network view).
+
+Until all six pass, the documents and the app say "separate address", not "isolated".

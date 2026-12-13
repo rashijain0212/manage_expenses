@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as cv from "../credential-vault/core.mjs";
 import { BUNDLE, openBundle, planBundle, resolveBundle, verifyBundle } from "../src/vaultimport.mjs";
-import { checkItem, readItem } from "../src/vaultrecords.mjs";
+import { CATALOG, checkItem, fieldLabel, isMasked, readItem } from "../src/vaultrecords.mjs";
 
 const ARCHIVE = readFileSync(new URL("./fixtures-archive/synthetic-archive.json", import.meta.url), "utf8");
 const PASS = "reference pass 22";
@@ -93,4 +93,81 @@ test("verification notices a record that changed and a stored record that was di
   assert.equal(verifyBundle([old], good, items), "");
   assert.match(verifyBundle([old], good.map((i) => (i.id === "m:sample-in" ? { ...i, fields: { ...i.fields, ifsc: "X" } } : i)), items), /Example savings.*did not read back/);
   assert.match(verifyBundle([old], good.filter((i) => i.id !== "x:1"), items), /Old.*not as it was/);
+});
+
+const rec = (id, fields, more = {}) => checkItem(readItem({ id, label: id, kind: "bank", institution: "Meridian Bank", country: "US", owner: "Me", fields, custom: [], ...more }));
+
+test("verification covers the whole record: identifier, linked account, favourite, owner, added fields and the save time of untouched records", () => {
+  const old = { ...rec("x:1", { bankAccount: "0001" }, { account: "acct-7", favorite: true }), updated: "2026-01-01T00:00:00Z" };
+  const add = rec("m:new", { bankAccount: "0002" }, { owner: "Partner", custom: [{ id: "c0", label: "Locker", type: "text", value: "B-12" }] });
+  const after = [old, { ...add, updated: "2026-12-12T00:00:00Z" }];
+  assert.equal(verifyBundle([old], after, [add]), "");
+  const swap = (id, change) => after.map((i) => (i.id === id ? { ...i, ...change } : i));
+  assert.match(verifyBundle([old], swap("x:1", { favorite: false }), [add]), /x:1.*not as it was/);
+  assert.match(verifyBundle([old], swap("x:1", { account: "" }), [add]), /x:1.*not as it was/);
+  assert.match(verifyBundle([old], swap("x:1", { updated: "2026-12-12T00:00:00Z" }), [add]), /x:1.*not as it was/);
+  assert.match(verifyBundle([old], swap("m:new", { owner: "Me" }), [add]), /m:new.*did not read back/);
+  assert.match(verifyBundle([old], swap("m:new", { account: "acct-9" }), [add]), /m:new.*did not read back/);
+  assert.match(verifyBundle([old], swap("m:new", { favorite: true }), [add]), /m:new.*did not read back/);
+  assert.match(verifyBundle([old], swap("m:new", { custom: [{ id: "c9", label: "Locker", type: "text", value: "B-12" }] }), [add]), /m:new.*did not read back/);
+  assert.match(verifyBundle([old], [...after, { ...add }], [add]), /share an identifier/);
+  assert.match(verifyBundle([old], [...after, rec("stray", { bankAccount: "9" })], [add]), /different number/);
+});
+
+test("replacing a stored record keeps its favourite mark and its linked account", () => {
+  const old = rec("m:a", { bankAccount: "0001" }, { account: "acct-7", favorite: true });
+  const { save } = resolveBundle([old], [rec("m:a", { bankAccount: "0002" })], { "m:a": "replace" });
+  assert.deepEqual([save[0].favorite, save[0].account, save[0].fields.bankAccount], [true, "acct-7", "0002"]);
+});
+
+test("likely duplicates are found whatever the spacing or hyphens, and no stored value is rewritten", () => {
+  const stored = [rec("x:1", { card: "4000 0000 0000 0002" }), rec("x:2", { bankAccount: "00-12.34 56" }), rec("x:3", { bankAccount: "123456" })];
+  const frozen = JSON.stringify(stored);
+  const incoming = [rec("m:a", { card: "4000-0000-0000-0002" }), rec("m:b", { bankAccount: "00123456" }), rec("m:c", { bankAccount: "0123456" }), rec("m:d", { virtualCard: "4000000000000002" })];
+  const plan = planBundle(stored, incoming);
+  assert.deepEqual(plan.map((p) => p.state), ["likely", "likely", "new", "likely"]);
+  assert.equal(plan[1].match, "x:2");
+  assert.equal(JSON.stringify(stored), frozen);
+  // Leading zeros are part of the number: 0123456 is neither 123456 nor 00123456.
+  const { save } = resolveBundle(stored, incoming, { "m:a": "add" });
+  assert.deepEqual(save.map((i) => [i.id, i.fields.card ?? i.fields.bankAccount]), [["m:a", "4000-0000-0000-0002"], ["m:c", "0123456"]]);
+  // The same identifier with other spacing is not "the same": the owner chooses, and the stored spelling stays by default.
+  assert.equal(planBundle(stored, [rec("x:1", { card: "4000000000000002" })])[0].state, "differs");
+  assert.equal(resolveBundle(stored, [rec("x:1", { card: "4000000000000002" })]).save.length, 0);
+});
+
+test("a copy kept alongside never takes an identifier another incoming record has", () => {
+  const stored = [rec("m:x", { bankAccount: "1" })];
+  for (const incoming of [[rec("m:x", { bankAccount: "2" }), rec("m:x~2", { bankAccount: "3" })], [rec("m:x~2", { bankAccount: "3" }), rec("m:x", { bankAccount: "2" })]]) {
+    const { save } = resolveBundle(stored, incoming, { "m:x": "both" });
+    assert.deepEqual(save.map((i) => i.id).sort(), ["m:x~2", "m:x~3"]);
+    assert.equal(save.find((i) => i.id === "m:x~3").fields.bankAccount, "2");
+    assert.equal(verifyBundle(stored, store(stored, save), save), "");
+  }
+});
+
+test("hostile detail names in the reference Vault are stored as plain names, refused, or treated as secrets, never mistaken for a known detail", () => {
+  assert.equal(Object.getPrototypeOf(CATALOG), null);
+  for (const name of ["constructor", "toString", "hasOwnProperty", "valueOf", "prototype", "__defineGetter__"]) {
+    assert.equal(CATALOG[name], undefined);
+    assert.equal(fieldLabel(name), name);
+    assert.equal(isMasked(name), true);
+    const kept = rec("h:1", { [name]: "0042 " });
+    assert.ok(Object.hasOwn(kept.fields, name));
+    assert.equal(kept.fields[name], "0042 ");
+  }
+  // "__proto__" as a detail name would vanish on assignment: it is refused aloud, never dropped.
+  const raw = JSON.parse('{"id":"h:2","label":"L","kind":"bank","institution":"Meridian Bank","fields":{"__proto__":"x","bankAccount":"1"},"custom":[]}');
+  assert.ok(Object.hasOwn(readItem(raw).fields, "__proto__"));
+  assert.throws(() => checkItem(raw), /__proto__/);
+  assert.equal(planBundle([], [readItem(raw)])[0].state, "refused");
+  assert.equal(Object.prototype.x, undefined);
+  for (const name of ["card_pin", "CVV", "netbankingPassword", "recovery-codes", "securityAnswer", "OTP"]) assert.throws(() => rec("h:3", { [name]: "1" }), /secret/);
+  for (const label of ["Card PIN", "pass word", "Security answer"]) assert.throws(() => rec("h:4", {}, { custom: [{ id: "c0", label, type: "text", value: "1" }] }), /secret/);
+  // A number field that only exists on the prototype is never read as an account number.
+  assert.equal(planBundle([rec("s:1", { bankAccount: "1" })], [rec("m:1", { constructor: "1" })])[0].state, "new");
+});
+
+test("bank codes are masked until revealed, like routing numbers", () => {
+  for (const k of ["routing", "achRouting", "wireRouting", "ifsc", "micr", "swift", "iban"]) assert.equal(isMasked(k), true, k);
 });
