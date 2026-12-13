@@ -9,7 +9,7 @@ Recency is counted from today's date, never from the newest record. When the ind
 | Alert | Raised when | Not raised when |
 | --- | --- | --- |
 | Possible subscription price increase, or decrease | There is evidence the charge is recurring: the sheet files the store under subscriptions or memberships and one exact amount was charged once a month two months running; or nothing files it so, and one exact amount was charged once a month three months running. Then the next month has exactly one charge from that store on that account at an amount it was not charging before, between half and double the old one, different by at least 2% and 25 cents, within 100 days of today. No yearly figure | Two equal purchases at an ordinary store. The amount moves every month (usage). A difference under 2% or 25 cents (tax, rounding). A skipped month. Two different new charges that month. The old price still being charged. The charge moved to another card |
-| Subscription price increased, or went down | The above, and the new amount has been charged a second month running. Shows the difference over a year | |
+| Subscription price increased, or went down | The above, and the new amount has been charged a second month running. Where the sheet files the charge as a subscription: shows the difference over a year. Where it is a pattern only: titled "Recurring charge increased", shows the difference per charge, no yearly figure | |
 | Billing period may have changed | As a possible change, but the new charge is six times the old one or more, or a sixth or less. No yearly figure | |
 | New recurring charge | The existing recurring-charge rule (`recurring` in `src/analytics.mjs`) finds a monthly charge the sheet files as a subscription, first charged within 100 days of today, on an account whose records start at least 31 days earlier. Shows a year's cost | The account's records begin with the charge. The charge is the new price of an older one |
 | Possible new recurring charge | The same, where the charge is a pattern only (not filed as a subscription) or not monthly. No yearly figure | |
@@ -36,7 +36,7 @@ Each alert opens to the records or rules it rests on. Three actions:
 - Mark reviewed: kept in the section under "Reviewed", no longer among the open ones.
 - Resolved, Dismiss: no longer listed. "Show again" brings both back.
 
-An alert's fingerprint is made from what it rests on: the account, the records' own transaction IDs (or day and amount where there is none) and, for a price, whether it is possible or confirmed. So an alert that was dismissed comes back when the evidence changes: a third identical record, a possible price change that repeats, another rule on the card. More months at an already confirmed price change nothing.
+An alert's fingerprint is made from what it rests on: the account and the records' own transaction IDs (or day and amount where there is none). For a price: the old-price charges shown, the first charge at the new price, the charge that confirmed it, any refund since, whether it is possible or confirmed, and whether the sheet files it as a subscription. For a duplicate: every identical record. For a recurring charge: its first three charges. For reward rules: each rule and what is wrong with it. So an alert that was dismissed comes back when the evidence changes: a third identical record, a possible price change that repeats, a refund after the change, another rule on the card. Further months at a price already confirmed are not new evidence and do not bring it back.
 
 ## What is stored
 

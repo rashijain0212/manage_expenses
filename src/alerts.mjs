@@ -103,8 +103,10 @@ export function priceChanges(model, today) {
       const confirmed = kind === "change" && monthly(since) && since.length >= 2 && run(since) === since.length;
       const refund = m.rows.filter((r) => signed(r) < 0 && r.date >= next.date).sort((a, b) => a.date.localeCompare(b.date))[0] ?? null;
       out.push({ name: m.name, kind, confirmed, filed, from, to, since: next.date, account: next.account, accountKey: accountOf(next), held,
-        // A year's difference only for a monthly price that has repeated.
-        yearly: confirmed ? (to - from) * 12 : null, refund, before: last, first: next, rows: [...rows.slice(-Math.min(held, 3)), ...since] });
+        // A year's difference only for a monthly price that has repeated, on
+        // a charge the sheet itself files as a subscription. A pattern in
+        // the amounts is not enough to project a year.
+        yearly: confirmed && filed ? (to - from) * 12 : null, refund, before: last, first: next, rows: [...rows.slice(-Math.min(held, 3)), ...since] });
     }
   }
   return out;
@@ -210,7 +212,12 @@ export function alerts(model, today, { money = (c) => `$${(c / 100).toFixed(2)}`
     const up = c.to > c.from;
     const note = c.refund ? [`A refund from ${c.name} is recorded on ${on(c.refund.date)}. Check it before acting.`] : [];
     const why = c.filed ? "Filed under subscriptions or memberships in your sheet." : "Not filed as a subscription: taken as recurring from the same amount charged each month.";
-    const id = alertId(c.kind === "period" ? "period" : "price", c.confirmed ? "confirmed" : "possible", c.name, c.accountKey, c.from, c.to, idOf(c.before), idOf(c.first));
+    // What the alert rests on: the old-price charges shown, the first charge
+    // at the new price, the charge that confirmed it, and any refund since.
+    // Further months at a price already confirmed say nothing new, so they
+    // do not bring a dismissed alert back.
+    const id = alertId(c.kind === "period" ? "period" : "price", c.confirmed ? "confirmed" : "possible", c.filed ? "filed" : "pattern", c.name, c.accountKey, c.from, c.to,
+      c.rows.filter((r) => r.date < c.since).map(idOf), c.rows.filter((r) => r.date >= c.since).slice(0, 2).map(idOf), c.refund ? idOf(c.refund) : "");
     if (c.kind === "period") {
       out.push({ id, kind: "period", rank: 35, tone: "", title: "Billing period may have changed",
         text: `${c.name}: ${money(c.from)} a month, then ${money(c.to)} on ${on(c.since)}.`, impact: "Check whether this is now billed yearly, or is a different product",
@@ -219,9 +226,11 @@ export function alerts(model, today, { money = (c) => `$${(c / 100).toFixed(2)}`
     }
     const diff = money(Math.abs(c.to - c.from));
     out.push({ id, kind: "price", confirmed: c.confirmed, rank: up ? (c.confirmed ? 10 : 12) : 60, tone: up ? "warn" : "",
-      title: c.confirmed ? (up ? "Subscription price increased" : "Subscription price went down") : up ? "Possible subscription price increase" : "Possible subscription price decrease",
+      title: c.confirmed ? (c.filed ? (up ? "Subscription price increased" : "Subscription price went down") : up ? "Recurring charge increased" : "Recurring charge went down") : up ? "Possible subscription price increase" : "Possible subscription price decrease",
       text: c.confirmed ? `${c.name}: monthly charge went from ${money(c.from)} to ${money(c.to)}.` : `${c.name}: ${money(c.to)} on ${on(c.since)}, after ${money(c.from)} a month.`,
-      impact: c.confirmed ? `${money(Math.abs(c.yearly))} ${up ? "more" : "less"} a year if the price stays` : `${diff} ${up ? "more" : "less"} on this charge. Not a confirmed price change until it repeats`,
+      impact: c.yearly !== null ? `${money(Math.abs(c.yearly))} ${up ? "more" : "less"} a year if the price stays`
+        : c.confirmed ? `${diff} ${up ? "more" : "less"} each time. Not filed as a subscription, so no yearly figure is given`
+        : `${diff} ${up ? "more" : "less"} on this charge. Not a confirmed price change until it repeats`,
       facts: [`Charged ${money(c.from)} for ${c.held} months running, then ${money(c.to)} from ${on(c.since)}.`, why,
         c.confirmed ? "The new amount has been charged more than one month running." : "One different charge can also be an add-on, a change of plan or a one-off. No yearly figure is given until the new amount is charged again.", ...note],
       rows: rowsOf(c.rows), merchant: c.name, month: monthOf(c.since) });
@@ -237,7 +246,8 @@ export function alerts(model, today, { money = (c) => `$${(c / 100).toFixed(2)}`
   for (const r of newRecurring(model, today)) {
     // A year's cost only for a monthly charge the sheet itself files as a subscription.
     const sure = r.kind === "confirmed" && r.monthly;
-    out.push({ id: alertId("recurring", r.kind, r.name, accountOf(r.rows[0]), idOf(r.rows[0])), kind: "recurring", rank: 30, tone: "", title: sure ? "New recurring charge" : "Possible new recurring charge",
+    // The first charges it rests on (up to the three that make a pattern) and whether the sheet files it.
+    out.push({ id: alertId("recurring", r.kind, r.monthly, r.name, accountOf(r.rows[0]), r.rows.slice(0, 3).map(idOf)), kind: "recurring", rank: 30, tone: "", title: sure ? "New recurring charge" : "Possible new recurring charge",
       text: `${r.name}: about ${money(r.typical)}${r.monthly ? " a month" : ""} since ${on(r.first)}.`,
       impact: sure ? `${money(r.typical * 12)} a year if it continues` : "",
       facts: [r.kind === "confirmed" ? "Filed under subscriptions or memberships in your sheet." : "Not filed as a subscription: a pattern in the amounts and dates only.", `Seen in ${r.months} months.`],

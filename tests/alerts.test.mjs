@@ -350,3 +350,33 @@ test("alert status is kept apart for each source of data, under a key that does 
   assert.match(a, /^moneyspace\.alerts\.[0-9a-z]{14}$/);
   assert.ok(!a.includes("SHEET"));
 });
+
+
+// ---- Review of 72ae7f0 --------------------------------------------------------
+test("a yearly figure only for a confirmed change on a charge the sheet files as a subscription", () => {
+  const shop = { category: "Shopping" };
+  // Pattern only, and the new price has repeated: confirmed, but no year is projected.
+  const m = ledger(tx("2026-06-04", "Stillwater Gym", 40, shop), tx("2026-07-04", "Stillwater Gym", 40, shop), tx("2026-08-04", "Stillwater Gym", 40, shop), tx("2026-10-04", "Stillwater Gym", 45, shop), tx("2026-11-04", "Stillwater Gym", 45, shop), tx("2026-09-04", "Stillwater Gym", 40, shop));
+  const [c] = priceChanges(m);
+  assert.deepEqual([c.confirmed, c.filed, c.yearly], [true, false, null]);
+  const a = alerts(m, TODAY).find((x) => x.kind === "price");
+  assert.equal(a.title, "Recurring charge increased");
+  assert.match(a.impact, /\$5\.00 more each time\. Not filed as a subscription, so no yearly figure is given/);
+  assert.ok(!/a year if/.test(`${a.text} ${a.impact} ${a.facts.join(" ")}`));
+  // Filed and confirmed: the year is shown.
+  const f = ledger(tx("2026-08-04", "Pine Stream TV", 15.49), tx("2026-09-04", "Pine Stream TV", 15.49), tx("2026-10-04", "Pine Stream TV", 17.99), tx("2026-11-04", "Pine Stream TV", 17.99));
+  assert.match(alerts(f, TODAY).find((x) => x.kind === "price").impact, /\$30\.00 more a year if the price stays/);
+});
+
+test("a price alert's fingerprint follows its evidence: a refund reopens it, more months at a confirmed price do not", () => {
+  const base = () => [tx("2026-08-04", "Pine Stream TV", 15.49), tx("2026-09-04", "Pine Stream TV", 15.49), tx("2026-10-04", "Pine Stream TV", 17.99), tx("2026-11-04", "Pine Stream TV", 17.99)];
+  const start = n;
+  const idOfPrice = (...extra) => { n = start; return alerts(ledger(...base(), ...extra.map((make) => make())), TODAY).find((x) => x.kind === "price").id; };
+  const confirmed = idOfPrice();
+  assert.equal(idOfPrice(), confirmed, "the same records give the same fingerprint");
+  assert.equal(idOfPrice(() => tx("2026-12-04", "Pine Stream TV", 17.99)), confirmed, "a third month at the confirmed price is nothing new");
+  assert.notEqual(idOfPrice(() => tx("2026-11-09", "Pine Stream TV", -2.5, { type: "Refund" })), confirmed, "a refund since the change is new evidence");
+  // An earlier charge at the old price that arrives late is part of what is shown, so it counts.
+  n = start; const late = alerts(ledger(tx("2026-07-04", "Pine Stream TV", 15.49), ...base()), TODAY).find((x) => x.kind === "price").id;
+  assert.notEqual(late, confirmed);
+});
