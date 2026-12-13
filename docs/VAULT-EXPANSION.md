@@ -386,7 +386,7 @@ The reference Vault's feature scope is frozen. From here: validation, security f
 
 `tools/staging.mjs <folder>` builds a copy of the app that differs from the release by ten listed text changes and one banner style (`tests/staging.test.mjs` checks every other file is byte-identical):
 
-- its Drive folder is `MoneySpace-Staging` and its files are `vault.staging.enc.json`, `finance.staging.json` and `manual.staging.json`. The code looks files up by these names only, so the real `vault.enc.json`, `finance.json` and `manual.json` are never searched for, opened or written by the copy;
+- its Drive folder is `MoneySpace-Staging` and its files are `vault.staging.enc.json`, `finance.staging.json` and `manual.staging.json`. (As first built this was the only separation, which was not enough: see section 16 for the defect and the correction.)
 - its offline cache is named `moneyspace-staging-…` and it removes only caches with that prefix;
 - every page carries the line "Test copy. Invented records only. This is not your real Vault.", and the installed app is named "MoneySpace TEST".
 
@@ -394,7 +394,7 @@ The copy is pushed to the private repository `moneyspace-automation-test`. Serve
 
 Pages needs that repository to be public. It holds only this app's already-public code. Making it public is the owner's decision.
 
-What the test copy protects is the real Vault. It still signs in to the real Google account, and with the private entry link it would read the real finance sheet (read-only). Open it without that link.
+The test copy signs in to the real Google account. Since the correction in section 16 it reads no spreadsheet and accepts no entry link.
 
 ### Device tests (the owner's hands; nothing here has been run on a device)
 
@@ -439,6 +439,44 @@ Procedure:
 3. **If v35 must be withdrawn**: first, in v35, download a fresh encrypted backup (version 2), if the Vault still opens. Then revert with a new commit that carries a higher cache number, by pull request. No reset, no force push (the ruleset blocks both).
 4. After the revert, finance pages work as before. The Vault works as before **only if the file is still version 1**. If it is version 2, the reverted app shows the "cannot read" message and changes nothing. Choose one:
    - wait for the corrected release, which opens the version 2 file as it is (preferred: nothing is lost); or
-   - go back to the version 1 state: move `vault.enc.json` out of the MoneySpace folder in Drive into another folder (do not delete it), then in the reverted app restore the backup from step 1. Records added after step 1 are not in it; they remain in the version 2 file and its backup, readable again by the corrected release.
+   - go back to the version 1 state: rename `vault.enc.json` in Drive, for example to `vault-v2-kept.enc.json` (do not delete it; the app finds the Vault by its name, so moving it to another folder is not enough), then in the reverted app restore the backup from step 1. Records added after step 1 are not in it; they remain in the version 2 file and its backup, readable again by the corrected release.
 5. The finance files, the spreadsheet and the daily refresh are not part of any of this and are not touched by a rollback.
+
+## 16. Test-copy isolation defect and its correction (2026-12-13)
+
+**The defect (found by ChatGPT in `34e9327`, confirmed).** The first test copy changed only the Drive names. The app also keeps a few values in the browser's `localStorage`, among them the ID of the Vault's Drive file, and the test copy would have been served from the same address as the real app, where `localStorage` is shared. The test copy could therefore have read the real Vault's remembered file ID and attached to the real file, whatever the file was called. The same sharing applied to the remembered spreadsheet, the preferences and the sign-in state; and on sign-in the test copy would have looked for the real spreadsheet by name. The earlier statement in section 15 that the real files "are never searched for, opened or written by the copy" was wrong. The copy was never served and the repository holding it was private throughout, so nothing real was touched.
+
+**What was changed**
+
+| Gap | Correction | In |
+| --- | --- | --- |
+| Remembered Vault file ID trusted | Before every read and every write the app asks Drive what the file is. It must be named as this copy names its Vault, not be in the Trash, and sit in this copy's folder. Otherwise the app refuses with "wrong file", reads and writes nothing, and drops the remembered ID. This is in the real app as well, so each copy refuses the other's file | `src/vaultstore.mjs` (`checkVaultFile`), `src/vaultapp.mjs` |
+| Shared storage keys | Every key the test copy keeps (`sheet`, `vault`, `vault.rev`, `source`, `masked`, `installHint`, `region`, `noHousing`, `autoSignOut`, sign-in state) starts with `moneyspace-staging.` instead of `moneyspace.`. The build fails if the number of keys it expects is not the number it finds, and a test fails if any real key name remains | `tools/staging.mjs` |
+| Real spreadsheet reachable | The test copy never looks for a spreadsheet, reads none, and accepts no link or ID. Signed in, it shows the invented sample figures. Its page rule no longer allows the Sheets address, so the browser blocks such a request | `tools/staging.mjs` |
+| Cache cleanup one way only | The real app's service worker now removes only caches named `moneyspace-shell-…`; the test copy's only `moneyspace-staging-…` | `sw.js`, `tools/staging.mjs` |
+| Installed-app identity | Test copy: name "MoneySpace TEST", start address and scope its own folder. Page titles carry TEST | `tools/staging.mjs` |
+
+**Limits that remain, stated plainly**
+
+- The two copies still share one browser address. Separate key names prevent accidents; they are not a security boundary. Code in either copy could read the other's keys if written to. The keys hold identifiers and preferences, never tokens, passphrases or records.
+- The live release (v34) still removes every cache but its own when it updates, so until v35 is deployed a production update clears the test copy's offline cache (the copy then loads from the network). The reverse no longer happens.
+- The full-page sign-in fallback needs the page's address registered with Google. The test copy's address is not registered, so only the pop-up sign-in works there. Nothing was added in the Google console.
+- The test copy signs in with the same Google client, so its token can reach the files the real app created. What stops it is the code above (names, the Drive check), tested below, not Google.
+
+**Repository history audit of the test repository** (every ref, every commit, every blob; run on a mirror clone)
+
+- 1 branch, 2 commits, no tags, no other refs, no unreachable objects.
+- 50 blobs: 39 are byte-identical to files already in this public repository; 9 differ from them only by the test-copy edits (2 to 4 lines each); 2 are READMEs (one line, and a five-line description); 1 is an empty `.nojekyll`.
+- Scan of every blob and commit message for access tokens, private keys, client secrets, spreadsheet links and IDs, email addresses, long digit runs and the project number: no hit.
+- Commit author email: one address that is not a no-reply address; it is the same one already public in this repository's history.
+- GitHub side: no issues, pull requests, releases, deployments, webhooks, deploy keys, Actions runs, artifacts, secrets or variables; no wiki, discussions or forks; one collaborator (the owner).
+- Result: pass. The earlier commit in that history holds the defective first test copy: code only, nothing private.
+
+**Isolation tests** (headless Chrome, both copies served from one address, one profile; invented values)
+
+21 ok, 0 fail: the real app keeps a sheet, a Vault file ID and preferences; the test copy reads none of them, stores its own under its own names, and leaves the real ones byte-for-byte as they were; an entry link given to the test copy stores nothing; no spreadsheet link or ID is accepted; a request to Sheets is blocked by the page; each has its own installed-app name, start address and scope; both offline caches exist side by side and an update of either removes only its own old cache.
+
+Unit (fake Drive): the test copy, handed the real Vault's file ID, is refused on load, create, read and write, asks Drive for metadata only, and the real file's bytes are unchanged; the reverse likewise; a file in the Trash, renamed, outside the folder, or a folder, is refused.
+
+Not tested: any of this in Safari or on an iPhone; against real Google Drive; with the live v34 release as the other copy.
 

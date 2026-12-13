@@ -70,7 +70,11 @@ export function wireVault({ state, render, store, $, download, explain, now = ()
   };
   const drive = async (work) => {
     try { return await work(); }
-    catch (error) { if (!(error instanceof VaultError) && DRIVE[error?.code]) throw new VaultError(error.code, DRIVE[error.code]); throw error; }
+    catch (error) {
+      // The remembered file turned out not to be this app's vault: the hint is dropped, the file left alone.
+      if (error?.code === "wrong_file") { store.remove(KEY_VAULT); store.remove(KEY_VAULT_REV); }
+      if (!(error instanceof VaultError) && DRIVE[error?.code]) throw new VaultError(error.code, DRIVE[error.code]); throw error;
+    }
   };
   const liveStorage = (id) => { const inner = driveVaultStorage(driveToken, id); return { read: () => drive(inner.read), write: (rows) => drive(() => inner.write(rows)) }; };
 
