@@ -687,7 +687,7 @@ Not decided by this section: real institutions, Plaid's production approval, and
 
 ## 17. Shadow testing against the existing data: plan
 
-Status: a plan. Nothing is built, and nothing here writes to the production spreadsheet.
+Status: Stage 1 is built and tested on invented data (section 19). It has not been run on the real spreadsheet. Stage 2 is designed (section 19.4) and not started.
 
 Aim: show that the engine's figures agree with the hand-kept tabs before anything is migrated.
 
@@ -709,3 +709,157 @@ Stage 2, on Google, still read-only for production:
 Only after Stage 2 passes is migration put to the owner as a separate decision. This plan does not cover it.
 
 Coordination: the comparison rules (which hand-kept figure corresponds to which engine figure) are to be agreed with ChatGPT before Stage 1 is built, because ChatGPT maintains the hand-kept tabs.
+
+## 18. Sandbox collection on Google (option A): built, tested on the stand-in
+
+Status: approved by the owner for the Sandbox only (13 Dec 2026). Code and mocked tests are done. Nothing in this section has run on Google or against Plaid yet; section 18.6 says what is still to be shown there.
+
+### 18.1 What was added
+
+| File | What it is |
+| --- | --- |
+| `refresh-engine/collector.mjs` | The collection step itself. No network or Google code of its own: everything is handed in, so the tests can stand in for both |
+| `refresh-engine/apps-script/collect.js` | The part that runs on Google: the one place the script reaches the internet, the staging write, the lock, the timer, the stop switch |
+| `refresh-engine/apps-script/appsscript.json` | A fourth permission, `script.external_request`, and `urlFetchWhitelist` |
+| `tests/refresh-engine-collect.test.mjs`, `tests/fakeplaid.mjs` | Mocked tests |
+
+The engine's core (staging, engine, commit, derive) is unchanged.
+
+### 18.2 Permissions and where secrets live
+
+Permissions, now four: `drive.file`, `script.scriptapp`, `script.send_mail`, `script.external_request`. Google will show a consent screen once for the fourth.
+
+The Sandbox key is typed by the owner into the script project's own settings (Project Settings, Script Properties), never into a file, a spreadsheet or a chat:
+
+| Property | Holds |
+| --- | --- |
+| `collect.env` | the word `sandbox` |
+| `plaid.sandbox.client_id` | the client id |
+| `plaid.sandbox.secret` | the Sandbox secret |
+
+The script itself stores, in the same private place: the Sandbox connection's token and item id, the cursor, a note for recovery, the day's request count, and the freshness record. Script Properties are readable by anyone who can edit the script project, so the project stays owner-only. They are not a vault: this is accepted for Sandbox values, which reach invented data only. Real access tokens are not to be stored there without a separate decision.
+
+### 18.3 Controls
+
+| Control | How it is done |
+| --- | --- |
+| Addresses | Four, exact: `sandbox.plaid.com` with `/sandbox/public_token/create`, `/item/public_token/exchange`, `/transactions/sync`, `/accounts/get`. The script checks its own list before every request; the manifest gives Google the same list |
+| HTTPS, redirects | `https` only; no port, user, query or fragment; redirects are not followed and a redirect answer is a failure |
+| Paid or on-demand requests | Not in the list. `/transactions/refresh`, `/investments/refresh`, `/accounts/balance/get` are named in a test as refused |
+| Sandbox only | The address is fixed in code. `collect.env` must say `sandbox`. The spreadsheet must be the synthetic test one. There is no production setting and nothing to fall back to |
+| Way in from outside | None: no web app, no `doGet`/`doPost`, no API executable |
+| Logs | Collection writes nothing to the log. Errors carry the provider's error code only, never its message |
+| Emergency stop | `collectionStop()` sets a flag and removes the collection timer. Spreadsheet, staged deliveries, cursor and key are left as they are. `collectionResume()` is by hand only |
+| Budgets | 120 requests a day, 240 seconds a run, 50 pages a run, 3 retries with waits of 2, 4, 8 seconds, 3 restarts of paging |
+| Timer | Every six hours (`installCollection()`), apart from the engine's own 15-minute timer, which only reads the staging tabs |
+
+### 18.4 Order of one collection
+
+1. Take the script lock (the same lock the engine takes, so collection and a refresh never overlap). If it is held: `BUSY`.
+2. Check the stop flag, the Sandbox setting, the key, the day's budget.
+3. If the last run left a note: look for its delivery in the staging tabs. Whole: move the cursor to where that run ended. Absent: drop the note. Present but not whole: stop.
+4. Page `/transactions/sync` from the stored cursor to the end. If Plaid reports that its data moved during paging, drop everything read and start again from the stored cursor.
+5. `/accounts/get`.
+6. Shape the answer with the Plaid adapter. A record the adapter cannot stage (for example, not in US dollars) holds the whole answer back: nothing is staged and the cursor stays, because a record the cursor has passed is never offered again.
+7. Name the delivery after what it holds (a hash of the cursor before, the cursor after and every record). The same answer staged twice is one delivery.
+8. Write the note (delivery name, cursor before, cursor after).
+9. Stage the run and its records in one request, which Google applies whole or not at all.
+10. Read the staging tabs again: one run row, marked complete, with every record it declared.
+11. Only now store the new cursor, then drop the note.
+12. Record freshness: time of this try, time of the last success, and for each account the last time it was in an answer. This is kept apart from the engine's health record.
+
+### 18.5 Mocked test results
+
+Local suite at this commit: 361 pass, 0 fail (was 326). Of these, the collector: 11 tests on the core and 3 through the built Apps Script file on the stand-in. All mocked.
+
+Covered: the address list (lookalike hosts, ports, queries, paid paths); one connection reused; cursor not moved before staging; a failed staging write; staged but cursor not stored; a delivery present but not whole; paging mutation and restart; cut-short, malformed and redirect answers; endless paging; a record that cannot be staged; busy provider and backoff; a refusal not retried; the secret never in an error; daily and time budgets; stop flag; non-Sandbox setting; freshness; and, on the stand-in, Sandbox answer to staging to the engine's commit and read-back with nobody in between.
+
+One thing the end-to-end test shows that is the engine's existing rule, not a defect: the first balance from a new source has no earlier balance to be checked against, so that run reports `PARTIAL` ("1 balances could not be checked against transactions"). The second delivery is checked and reports `SUCCESS`.
+
+### 18.6 Still to be shown on Google and against Plaid
+
+| What | Needs |
+| --- | --- |
+| Google refuses an unapproved address, by hand and from a timer (`allowlistTest`, `allowlistTestStart`) | The owner's consent to the fourth permission. No key |
+| Real Sandbox answers: paging, balances, pending, modified, removed | The Sandbox key in Script Properties |
+| The Sandbox accounts on the engine's list | The engine stops on an account that is not on its list. The Sandbox item's accounts have to be added to the synthetic spreadsheet's Accounts tab and config before the first real collection. Not built yet: the real account list is needed first |
+| Unattended collection to commit on Google's timers | Both of the above |
+| SnapTrade | Its key, and a first run on the Mac to confirm the response shapes. Its addresses are not in the allowlist yet |
+
+### 18.7 Before any real institution: open security requirements
+
+Not approved, listed so they are decided on purpose:
+1. Where a real access token lives. Script Properties are plain text to anyone with edit access to the script project and to Google. Options to weigh: keep real tokens on the Mac only (collection by launchd), or accept Script Properties with the project owner-only and two-step sign-in on the Google account.
+2. A separate script project and spreadsheet for production, so Sandbox and production share no settings.
+3. Plaid production access is a paid or limited plan: what it costs and which products are billed per call.
+4. A rule for rotating the key and for removing a connection.
+
+## 19. Shadow comparison tool (Stage 1): built, tested on invented data
+
+Status: approved by the owner (13 Dec 2026) as a local, read-only comparison from an .xlsx download. Built and tested on invented data. It has not been run on the real spreadsheet: that is the owner's to do, on their Mac.
+
+### 19.1 What it is
+
+| File | What it is |
+| --- | --- |
+| `refresh-engine/xlsx.mjs` | Reads an .xlsx file with Node's built-ins only. No package, no network |
+| `refresh-engine/shadow.mjs` | The comparison |
+| `refresh-engine/shadow-cli.mjs` | The command |
+
+It has no code that writes to a spreadsheet or opens the internet. No financial rule is written in it: both copies are read by the app's own decoder and turned into figures by the engine's own `derive`; what counts as spending is the app's own test.
+
+```bash
+node refresh-engine/shadow-cli.mjs --baseline ~/Downloads/existing.xlsx --out ~/MoneySpace-Shadow
+```
+
+```bash
+node refresh-engine/shadow-cli.mjs --baseline ~/Downloads/existing.xlsx --candidate ~/Downloads/engine.xlsx --decisions ~/MoneySpace-Shadow/decisions.json --out ~/MoneySpace-Shadow
+```
+
+With one file it sets the hand-kept Spending tab against the records of the same file and looks for repeats inside it. With two it compares them.
+
+Privacy: the report holds real figures. The command refuses to write it inside a git repository, refuses a spreadsheet kept inside one, and writes the file readable by the owner only. The screen shows counts and area names, never a figure, an account or a merchant.
+
+### 19.2 What is compared
+
+| Area | How |
+| --- | --- |
+| Accounts | By name: missing, extra, listed twice; type, institution, identifier, credit limit; balance, with the snapshot time of each side |
+| Transactions | By identifier: missing, extra, and field by field (date, amount, account, category, type, status, kind). Records with no identifier are matched by account, day, amount and wording, count for count |
+| Repeats | An identifier used twice. The same account, day, amount and wording more often in the candidate than in the baseline |
+| Spending | By month and by category, from the records, in whole cents |
+| How records are counted | Per month: spending, review, repayments, income, transfers, left out. This is where a repayment counted as spending, or income counted as a refund, shows |
+| Money between own accounts | Pairs, matched cents, unpaired out and in, for repayments and for transfers and investment funding |
+| Hand-kept summary | The Spending tab against the records of the same copy. Neither is assumed right |
+| Statements | Statement balance, minimum payment, due date, the pay-by date in the tab |
+| Payment reminder | The engine's date, and that it is the due date less two calendar days |
+| Totals | Cash, investments, debt, loans, net worth |
+| Currency | A record that names a currency other than US dollars is reported. Nothing is converted |
+| Protected tabs | India, household, rewards, reference tabs and any tab the app does not read: compared only as a mark of their contents. Their contents are not copied into the report. Any change stops acceptance |
+
+A total is tied to the records behind it: the tool adds up what each record difference does to a month or category and says whether that equals the difference in the total, to the cent. A total that follows exactly is as explained as its records, and no more. This is what catches a missing record and a repeated one that cancel: the totals agree and the records do not.
+
+### 19.3 Classes and acceptance
+
+Every difference has an identifier, the records behind it, and one class: timing or freshness; provider coverage; pending versus posted; deliberate manual adjustment; existing database error; engine defect; unresolved.
+
+The tool sets a class itself only where the data proves it: two balances with different snapshot times, or a record dated after the last record the other copy holds for that account. Everything else is unresolved until the owner records a class, a reason and a disposition for it in the decisions file. An entry missing any of the three is ignored and counted.
+
+Accepted means all of: no unresolved difference; no engine defect (those are fixed and the comparison run again); no transaction identifier used twice; no protected tab changed. A difference can be recorded as an error in the existing data: the engine is never changed to reproduce it.
+
+Not covered yet, said plainly: holdings and brokerage cash are compared only through account balances and totals, because the existing spreadsheet has no US holdings tab to compare with. Pending transactions are never staged by the engine, so "pending versus posted" is a class the owner assigns, not one the tool can prove.
+
+Tests: 9 on invented data, and 13 on the file reader. They include the cancelling pair, a one-cent difference followed through to its month, a repayment counted as spending, a refund with the wrong sign, a changed India tab, a repeated identifier, and the command writing outside the repository.
+
+### 19.4 Stage 2: design only, not started
+
+No real provider connection is made for this stage until the owner approves it.
+
+1. A second script project and a spreadsheet it makes itself ("shadow"), separate from the Sandbox one. Production stays hand-made and is only ever downloaded.
+2. Once, the owner pastes the production tabs' values into the shadow file. The engine adopts them.
+3. Collection and the engine run on the shadow file on their timers for two statement cycles.
+4. Each week the owner downloads both files at the same time and runs the comparison with both. The decisions file carries forward; a difference whose figures change gets a new identifier and has to be looked at again.
+5. Acceptance at each weekly run is the rule in 19.3. Two full cycles accepted, with every balance verified by the engine, is the condition for putting migration to the owner as a separate decision.
+
+The existing daily refresh and the rewards automation are not changed by any of this.
+
