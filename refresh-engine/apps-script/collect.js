@@ -33,15 +33,15 @@ function collectDeps_() {
     http: collectHttp_,
     props: { get: function (k) { return props.getProperty(k); }, set: function (k, v) { props.setProperty(k, v); }, del: function (k) { props.deleteProperty(k); } },
     sleep: function (ms) { Utilities.sleep(ms); }, now: function () { return new Date().toISOString(); }, clock: function () { return Date.now(); }, hash: hex_,
-    // Looked up in the file itself, fresh each time: one run row, marked complete, with every record it declared.
+    // The delivery as it sits in the file, read fresh each time: every run
+    // row with that name, then its record rows, as text. Null when there is none.
     staged: function (runId) {
       var b = book(); b.reload();
+      var text = function (r, width) { var out = []; for (var i = 0; i < width; i += 1) out.push(String(r[i] == null ? "" : r[i])); return out; };
       var runs = values_(b, ENGINE_TABS.runs).filter(function (r) { return String(r[0]) === runId; });
-      if (!runs.length) return { present: false, whole: false };
-      var run = __m.staging.runFromRow(runs[0].map(String)), declared = 0;
-      Object.keys(run.declared || {}).forEach(function (k) { declared += Number(run.declared[k]) || 0; });
-      var held = values_(b, ENGINE_TABS.records).filter(function (r) { return String(r[0]) === runId; }).length;
-      return { present: true, whole: runs.length === 1 && run.complete === true && run.declared !== null && declared === held };
+      if (!runs.length) return null;
+      var records = values_(b, ENGINE_TABS.records).filter(function (r) { return String(r[0]) === runId; });
+      return runs.map(function (r) { return text(r, __m.staging.RUN_COLUMNS.length); }).concat(records.map(function (r) { return text(r, __m.staging.RECORD_COLUMNS.length); }));
     },
     // The run and its records in one request: Google applies all of it or none.
     stage: function (run, records) {

@@ -237,6 +237,12 @@ function watchdogRun() {
   var ss = book_(), props = PropertiesService.getScriptProperties();
   var config = config_(ss);
   var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
+  // When the engine has nothing worse to report, collection is looked at
+  // too: stopped, overdue or failing. Its own record, kept apart from the engine's.
+  if (out.state === "current" || out.state === "partial") {
+    var c = __m.collector.watchdogNote({ props: { get: function (k) { return props.getProperty(k); } }, now: function () { return new Date().toISOString(); } });
+    if (c) { var told = props.getProperty("lastNotified") || ""; out = { state: c.state, message: c.message, notify: c.state !== told }; }
+  }
   // Without an address the state is still returned, and it is not marked as told.
   props.setProperty("watchdogCheckedAt", new Date().toISOString());
   if (out.notify && config.notify) { MailApp.sendEmail(String(config.notify), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }

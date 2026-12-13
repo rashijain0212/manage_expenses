@@ -4,18 +4,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { allowed, collectPlaid, setupSandbox, freshness, KEYS, LIMITS, NEVER, WHITELIST, PATHS } from "../refresh-engine/collector.mjs";
+import { allowed, collectPlaid, setupSandbox, freshness, watchdogNote, rowsOf, KEYS, LIMITS, NEVER, WHITELIST, PATHS } from "../refresh-engine/collector.mjs";
 import { fakePlaid, txn } from "./fakeplaid.mjs";
 
 // Settings, staging tabs and a clock, as the collector is handed them.
 function world(plaid, { set = true } = {}) {
   const props = new Map(set ? [[KEYS.env, "sandbox"], [KEYS.clientId, "client-x"], [KEYS.secret, "sandbox-secret-x"]] : []);
-  const w = { props, runs: [], records: [], slept: [], time: Date.parse("2026-12-13T12:00:00Z"), failStage: 0, failSet: null, events: [] };
+  const w = { props, runs: [], records: [], slept: [], time: Date.parse("2026-12-13T12:00:00Z"), failStage: 0, failSet: null, events: [], onHttp: null, onStage: null };
   w.d = {
-    http: (url, body) => { w.time += 1000; return plaid.http(url, body); },
+    http: (url, body) => { w.time += 1000; if (w.onHttp) w.onHttp(url); return plaid.http(url, body); },
     props: { get: (k) => props.get(k) ?? null, set: (k, v) => { if (w.failSet === k) { w.failSet = null; throw new Error("Service unavailable"); } props.set(k, v); }, del: (k) => { props.delete(k); } },
-    staged: (runId) => { const runs = w.runs.filter((r) => r.runId === runId); if (!runs.length) return { present: false, whole: false }; const declared = Object.values(runs[0].declared).reduce((a, b) => a + b, 0); return { present: true, whole: runs.length === 1 && declared === w.records.filter((r) => r.runId === runId).length }; },
-    stage: (run, records) => { w.events.push({ cursor: props.get(KEYS.cursor), pending: props.get(KEYS.pending) }); if (w.failStage > 0) { w.failStage -= 1; throw new Error("Service unavailable"); } w.runs.push(run); w.records.push(...records); },
+    staged: (runId) => { const runs = w.runs.filter((r) => r.runId === runId); if (!runs.length) return null; return [...runs.slice(1).map((r) => rowsOf(r, [])[0]), ...rowsOf(runs[0], w.records.filter((r) => r.runId === runId))]; },
+    stage: (run, records) => { w.events.push({ cursor: props.get(KEYS.cursor), pending: props.get(KEYS.pending) }); if (w.failStage > 0) { w.failStage -= 1; throw new Error("Service unavailable"); } w.runs.push(run); w.records.push(...records.map((r) => ({ ...r }))); if (w.onStage) { const f = w.onStage; w.onStage = null; f(); } },
     sleep: (ms) => { w.slept.push(ms); w.time += ms; }, now: () => new Date(w.time).toISOString(), clock: () => w.time,
     hash: (text) => createHash("sha256").update(text).digest("hex"),
   };
@@ -71,10 +71,81 @@ test("staged but the cursor could not be stored: the next run finds the delivery
   const out = collectPlaid(w.d);
   assert.equal(out.status, "STAGED"); assert.deepEqual(plaid.syncs(), ["", "c1"], "the second run started after the staged delivery");
   assert.equal(w.runs.length, 2); assert.deepEqual(w.records.filter((r) => r.kind === "transaction").map((r) => r.sourceId), ["t-1", "t-2"]);
-  // A note for a delivery that is in the tabs but not whole stops collection.
-  w.props.set(KEYS.pending, JSON.stringify({ runId: w.runs[0].runId, from: "", next: "c1" })); w.records.splice(0, w.records.length);
-  const stuck = collectPlaid(w.d);
-  assert.equal(stuck.status, "FAILED"); assert.match(stuck.why, /not whole/); assert.equal(w.cursor(), "c2");
+});
+
+test("staged means every cell: a delivery that was altered, cut or repeated in the tabs is never taken as written", () => {
+  // Altered between the write and the read-back: same number of rows, one amount changed.
+  const a = ready([{ added: [txn("t-1", 25.99)], next_cursor: "c1" }]);
+  a.w.onStage = () => { const r = a.w.records.find((x) => x.kind === "transaction"); r.payload = r.payload.replace("2599", "2598"); };
+  const out = collectPlaid(a.w.d);
+  assert.equal(out.status, "FAILED"); assert.match(out.why, /not read back as it was written/); assert.equal(a.w.cursor(), "", "the cursor did not move");
+  // The next run finds the note, finds the delivery is not what the note says, and stops. It does not move the cursor or stage again.
+  const calls = a.plaid.calls.length, again = collectPlaid(a.w.d);
+  assert.equal(again.status, "FAILED"); assert.match(again.why, /not what was written/); assert.equal(a.w.cursor(), ""); assert.ok(a.w.props.has(KEYS.pending)); assert.equal(a.plaid.calls.length, calls, "no request");
+  // Staged whole, cursor not stored, then a record removed, or the run row repeated, before the next run.
+  for (const harm of [(w) => w.records.pop(), (w) => w.runs.push({ ...w.runs[0] }), (w) => { w.records[0].asOf = "2026-12-09"; }]) {
+    const b = ready([{ added: [txn("t-1", 25.99)], next_cursor: "c1" }]);
+    b.w.failSet = KEYS.cursor;
+    assert.throws(() => collectPlaid(b.w.d), /Service unavailable/);
+    harm(b.w);
+    const stuck = collectPlaid(b.w.d);
+    assert.equal(stuck.status, "FAILED"); assert.match(stuck.why, /not what was written/); assert.equal(b.w.cursor(), "");
+  }
+  // The same answer again, but the copy in the tabs has been changed: refused, not counted as "nothing new".
+  const c = ready([]);
+  assert.equal(collectPlaid(c.w.d).status, "STAGED");
+  c.w.records[0].payload = c.w.records[0].payload.replace("87401", "87400");
+  const changed = collectPlaid(c.w.d);
+  assert.equal(changed.status, "FAILED"); assert.match(changed.why, /not what was written/);
+});
+
+test("a note from an interrupted run that cannot be read stops collection; it is not guessed at or cleared", () => {
+  for (const bad of ["{", "null", JSON.stringify({ runId: "plaid-x", from: "", next: "c9" }), JSON.stringify({ runId: "plaid-x", from: "other", next: "c9", mark: "m" }), JSON.stringify({ runId: 5, from: "", next: "c9", mark: "m" })]) {
+    const { plaid, w } = ready([{ added: [txn("t-1", 25.99)], next_cursor: "c1" }]);
+    w.props.set(KEYS.pending, bad);
+    const calls = plaid.calls.length, out = collectPlaid(w.d);
+    assert.equal(out.status, "FAILED", bad); assert.match(out.why, /cannot be read/); assert.equal(w.props.get(KEYS.pending), bad); assert.equal(w.cursor(), ""); assert.equal(plaid.calls.length, calls); assert.equal(w.runs.length, 0);
+  }
+});
+
+test("the stop switch takes effect inside a run: before the next request, and before staging", () => {
+  const a = ready([{ added: [txn("t-1", 25.99)], next_cursor: "c1", has_more: true }, { added: [txn("t-2", 4)], next_cursor: "c2" }]);
+  a.w.onHttp = () => { if (a.plaid.syncs().length === 0) a.w.props.set(KEYS.disabled, "true"); };
+  assert.equal(collectPlaid(a.w.d).status, "DISABLED");
+  assert.equal(a.plaid.syncs().length, 1, "the second page was never asked for"); assert.equal(a.w.runs.length, 0); assert.equal(a.w.cursor(), ""); assert.equal(a.w.props.has(KEYS.pending), false);
+  // Stopped while the last request was in flight: nothing is staged.
+  const b = ready([{ added: [txn("t-1", 25.99)], next_cursor: "c1" }]);
+  b.w.onHttp = (url) => { if (url.endsWith("/accounts/get")) b.w.props.set(KEYS.disabled, "true"); };
+  assert.equal(collectPlaid(b.w.d).status, "DISABLED"); assert.equal(b.w.runs.length, 0); assert.equal(b.w.cursor(), ""); assert.equal(b.w.props.has(KEYS.pending), false);
+  // Switched on again: the same ground is covered, once.
+  b.w.onHttp = null; b.w.props.delete(KEYS.disabled); b.plaid.script.push({ added: [txn("t-1", 25.99)], next_cursor: "c1" });
+  assert.equal(collectPlaid(b.w.d).status, "STAGED"); assert.equal(b.w.records.filter((r) => r.kind === "transaction").length, 1);
+});
+
+test("a request is counted before it is made, so a run that is cut off cannot have made one that was not counted", () => {
+  const { w } = ready([{ added: [txn("t-1", 25.99)], next_cursor: "c1" }]);
+  const before = JSON.parse(w.props.get(KEYS.budget)).requests;
+  w.onHttp = () => { assert.equal(JSON.parse(w.props.get(KEYS.budget)).requests, before + 1, "already stored when the request goes out"); throw new Error("the script was terminated"); };
+  assert.throws(() => collectPlaid(w.d), /terminated/);
+  assert.equal(JSON.parse(w.props.get(KEYS.budget)).requests, before + 1);
+});
+
+test("the watchdog is told when collection is stopped, overdue or failing, and nothing before it is set up", () => {
+  const bare = world(fakePlaid());
+  assert.equal(watchdogNote(bare.d), null, "not set up: nothing to say");
+  const { w } = ready([{ added: [txn("t-1", 25.99)], next_cursor: "c1" }]);
+  assert.equal(watchdogNote(w.d).state, "collection overdue", "set up and never collected");
+  collectPlaid(w.d);
+  assert.equal(watchdogNote(w.d), null);
+  w.props.set(KEYS.pending, "{"); collectPlaid(w.d);
+  assert.equal(watchdogNote(w.d).state, "collection failed");
+  w.props.delete(KEYS.pending); collectPlaid(w.d);
+  assert.equal(watchdogNote(w.d), null);
+  w.time += 14 * 3600000;
+  const late = watchdogNote(w.d);
+  assert.equal(late.state, "collection overdue"); assert.doesNotMatch(late.message, /\d+\.\d\d|chk|t-1/);
+  w.props.set(KEYS.disabled, "true");
+  assert.equal(watchdogNote(w.d).state, "collection stopped");
 });
 
 test("the provider says its data moved while paging: everything read is dropped and paging starts again from the stored cursor", () => {

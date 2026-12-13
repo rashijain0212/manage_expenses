@@ -329,6 +329,19 @@ test("collection stages invented money into the synthetic spreadsheet only; the 
   assert.equal(g.call("collectRun"), "DISABLED"); assert.equal(g.log.fetches.length, fetches, "no request while stopped");
   assert.equal(JSON.stringify(g.sheets), before); assert.equal(g.props[KEYS.secret], key); assert.equal(g.props[KEYS.cursor], cursor);
   assert.equal(g.call("collectionResume"), "resumed"); assert.equal(g.call("collectRun"), "STAGED");
+  // The watchdog says so once when collection is stopped, with the engine's own data in order.
+  g.call("adoptCurrent"); g.call("refreshRun"); g.props.lastNotified = "current";
+  g.call("collectionStop");
+  assert.equal(g.call("watchdogRun"), "collection stopped"); assert.equal(g.call("watchdogRun"), "collection stopped");
+  assert.equal(g.log.mail.length, 1); assert.match(g.log.mail[0].subject, /collection stopped/); assert.doesNotMatch(g.log.mail[0].body, /\d+\.\d\d/);
+  g.call("collectionResume");
+  // A delivery the engine refuses stays in the staging tabs, whole: nothing prunes them.
+  g.log.plaid.script.push({ added: [txn("t-x", 7, { account_id: "not-on-the-list" })], next_cursor: "c2" });
+  assert.equal(g.call("collectRun"), "STAGED");
+  const stagedRows = JSON.stringify([g.tab("Staging Runs"), g.tab("Staging Records")]);
+  assert.equal(g.call("refreshRun"), "FAILED");
+  assert.equal(JSON.stringify([g.tab("Staging Runs"), g.tab("Staging Records")]), stagedRows, "the refused delivery is still there to be looked at");
+  assert.equal(g.tab("Staging Records").filter((r) => r[3] === "t-x").length, 1);
   // The allowlist test for Google, on the stand-in: refused by the script, refused by the list, approved address reached.
   const line = g.call("allowlistTest");
   assert.equal(line[1], true, line[3]); assert.match(line[0], /by hand/);

@@ -2457,7 +2457,8 @@ __m.collector = (function () {
 //
 //   http(url, body)  -> { status, text }     one POST, redirects not followed
 //   props            -> { get, set, del }    private settings (Script Properties)
-//   staged(runId)    -> { present, whole }   is this delivery in the staging tabs
+//   staged(runId)    -> rows | null          the delivery as it sits in the staging tabs:
+//                                            every run row with that name, then its record rows
 //   stage(run, records)                      one write: all of it or none
 //   sleep(ms), now() -> ISO time, clock() -> milliseconds, hash(text)
 //
@@ -2467,7 +2468,7 @@ __m.collector = (function () {
 // token or anything a provider sent.
 
 const { fromPlaid } = __m.plaid;
-const { checkRun } = __m.staging;
+const { checkRun, runToRow, recordToRow, RUN_COLUMNS } = __m.staging;
 
 // Every address collection may call. Anything else is refused before a
 // request is made. The manifest's urlFetchWhitelist holds the same list, so
@@ -2493,6 +2494,15 @@ const KEYS = {
 const LIMITS = { requestsPerDay: 120, runMs: 240000, pages: 50, retries: 3, restarts: 3, firstWaitMs: 2000 };
 const MUTATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION";
 
+// A delivery as the text of its rows: the run row first, then every record
+// row in order. This is what is written, what is read back, and what the
+// mark is taken over, so "staged whole" means every cell, not a count.
+const rowsOf = (run, records) => [runToRow(run), ...records.map(recordToRow)].map((r) => r.map((c) => String(c == null ? "" : c)));
+const TIMES = [RUN_COLUMNS.indexOf("started_at"), RUN_COLUMNS.indexOf("finished_at")];
+// The same answer fetched twice differs only in when it was fetched.
+const timeless = (rows) => rows.map((r, i) => (i === 0 ? r.filter((_, c) => !TIMES.includes(c)) : r));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 class Stop extends Error { constructor(status, why) { super(why); this.status = status; } }
 const json = (text, fallback) => { try { return text ? JSON.parse(text) : fallback; } catch { return fallback; } };
 const list = (v) => Array.isArray(v);
@@ -2500,7 +2510,10 @@ const list = (v) => Array.isArray(v);
 // The part shared by setup and collection: settings, the budget, one request.
 function open(d, limits) {
   const P = d.props, started = d.clock(), day = d.now().slice(0, 10);
-  if (P.get(KEYS.disabled) === "true") throw new Stop("DISABLED", "Collection is switched off.");
+  // Asked again before every request and before staging, so a stop takes
+  // effect inside a run that has already started.
+  const halt = () => { if (P.get(KEYS.disabled) === "true") throw new Stop("DISABLED", "Collection is switched off."); };
+  halt();
   if (P.get(KEYS.env) !== "sandbox") throw new Stop("REFUSED", "Collection runs against the Sandbox only, and this script is not set to it.");
   const clientId = P.get(KEYS.clientId), secret = P.get(KEYS.secret);
   if (!clientId || !secret) throw new Stop("NOT SET UP", "The Sandbox key is not in the script's private settings.");
@@ -2512,7 +2525,10 @@ function open(d, limits) {
     for (let tries = 0; ; tries += 1) {
       if (budget.requests >= limits.requestsPerDay) throw new Stop("BUDGET", "Today's limit on requests is used up.");
       if (d.clock() - started > limits.runMs) throw new Stop("BUDGET", "The run reached its time limit.");
-      budget.requests += 1;
+      halt();
+      // The request is counted, and the count stored, before it is made: a
+      // run that is cut off cannot have made a request that was not counted.
+      budget.requests += 1; P.set(KEYS.budget, JSON.stringify(budget));
       const res = d.http(url, { client_id: clientId, secret, ...body });
       if (res.status >= 300 && res.status < 400) throw new Stop("FAILED", "The provider answered with a redirect, which is not followed.");
       const data = json(res.text, null);
@@ -2525,7 +2541,7 @@ function open(d, limits) {
       d.sleep(limits.firstWaitMs * 2 ** tries);
     }
   };
-  return { P, post, budget, save: () => P.set(KEYS.budget, JSON.stringify(budget)) };
+  return { P, post, halt };
 }
 
 // The record of how collection is going, apart from the engine's own
@@ -2553,7 +2569,7 @@ function setupSandbox(d, { limits = LIMITS, institution = "ins_109508" } = {}) {
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
     return { status: e.status, why: e.message };
-  } finally { if (o) o.save(); }
+  }
 }
 
 // collectPlaid(d) -> { status, ... counts }
@@ -2567,15 +2583,19 @@ function collectPlaid(d, { limits = LIMITS } = {}) {
     // A run that staged its delivery and then could not store the cursor
     // left a note. If the delivery is there, whole, the cursor moves now. If
     // it is not there, the note is dropped and the same ground is covered again.
-    const left = json(P.get(KEYS.pending), null);
-    if (left) {
-      const s = d.staged(left.runId);
-      if (s.present && !s.whole) throw new Stop("FAILED", "A delivery is in the staging tabs but not whole. Collection waits until it has been looked at.");
-      if (s.present) P.set(KEYS.cursor, JSON.stringify({ at: left.next }));
-      P.del(KEYS.pending);
-    }
     const from = json(P.get(KEYS.cursor), null);
     if (!from || typeof from.at !== "string") throw new Stop("FAILED", "The stored cursor cannot be read. Collection waits until it has been looked at.");
+    const noteText = P.get(KEYS.pending);
+    if (noteText) {
+      // A note that cannot be read, or that is not about the stored cursor, is
+      // not guessed at: collection stops until a person has looked.
+      const left = json(noteText, null);
+      if (!left || typeof left.runId !== "string" || typeof left.from !== "string" || typeof left.next !== "string" || typeof left.mark !== "string" || left.from !== from.at) throw new Stop("FAILED", "The note left by an interrupted run cannot be read. Collection waits until it has been looked at.");
+      const there = d.staged(left.runId);
+      if (there && d.hash(JSON.stringify(there)) !== left.mark) throw new Stop("FAILED", "A delivery is in the staging tabs but is not what was written. Collection waits until it has been looked at.");
+      if (there) { P.set(KEYS.cursor, JSON.stringify({ at: left.next })); from.at = left.next; }
+      P.del(KEYS.pending);
+    }
 
     // Every page, or nothing. If the provider says its data moved while
     // being paged, everything read so far is dropped and paging starts
@@ -2614,22 +2634,25 @@ function collectPlaid(d, { limits = LIMITS } = {}) {
     if (checkRun(out.run, out.records).length) throw new Stop("FAILED", "The delivery did not pass its own checks. Nothing was staged.");
 
     const counts = { records: out.records.length, pages: sync.pages, removed: sync.removed.length, pendingSkipped: out.run.pendingSkipped, accounts: got.accounts.length };
-    const before = d.staged(runId);
-    if (before.present && !before.whole) throw new Stop("FAILED", "A delivery is in the staging tabs but not whole. Collection waits until it has been looked at.");
-    if (!before.present) {
-      P.set(KEYS.pending, JSON.stringify({ runId, from: from.at, next }));
+    const rows = rowsOf(out.run, out.records), before = d.staged(runId);
+    // The same answer already staged: it must be the same in every cell but the two times.
+    if (before && !same(timeless(before), timeless(rows))) throw new Stop("FAILED", "A delivery is in the staging tabs but is not what was written. Collection waits until it has been looked at.");
+    if (!before) {
+      o.halt();
+      P.set(KEYS.pending, JSON.stringify({ runId, from: from.at, next, mark: d.hash(JSON.stringify(rows)) }));
       d.stage(out.run, out.records);
-      if (!d.staged(runId).whole) throw new Stop("FAILED", "The staged delivery could not be read back whole. The cursor did not move.");
+      // Read back and compared cell for cell with what was sent.
+      if (!same(d.staged(runId), rows)) throw new Stop("FAILED", "The staged delivery was not read back as it was written. The cursor did not move.");
     }
     P.set(KEYS.cursor, JSON.stringify({ at: next }));
     P.del(KEYS.pending);
-    note(d, before.present ? "NOTHING NEW" : "STAGED", got.accounts.map((a) => String(a.account_id)));
-    return { status: before.present ? "NOTHING NEW" : "STAGED", runId, ...counts };
+    note(d, before ? "NOTHING NEW" : "STAGED", got.accounts.map((a) => String(a.account_id)));
+    return { status: before ? "NOTHING NEW" : "STAGED", runId, ...counts };
   } catch (e) {
     if (!(e instanceof Stop)) { try { note(d, "FAILED"); } catch { /* the first fault is the one to report */ } throw e; }
     if (e.status !== "DISABLED") note(d, e.status);
     return { status: e.status, why: e.message };
-  } finally { if (o) o.save(); }
+  }
 }
 
 // How collection is going, for a person or the watchdog: times and counts.
@@ -2640,7 +2663,19 @@ function freshness(d, { staleHours = 13 } = {}) {
   return { disabled: d.props.get(KEYS.disabled) === "true", lastAttemptAt: f?.attemptAt ?? "", lastSuccessAt: f?.successAt ?? "", lastStatus: f?.status ?? "", stale: old(f?.successAt), accounts: accounts.length, accountsStale: accounts.filter(old).length };
 }
 
-return { ORIGIN, PATHS, WHITELIST, NEVER, allowed, KEYS, LIMITS, setupSandbox, collectPlaid, freshness };
+// What the watchdog says about collection, or null when there is nothing
+// to say. Only once collection has been set up; times and states, no data.
+function watchdogNote(d, { staleHours = 13 } = {}) {
+  if (d.props.get(KEYS.env) !== "sandbox" || !d.props.get(KEYS.token)) return null;
+  const f = freshness(d, { staleHours });
+  if (f.disabled) return { state: "collection stopped", message: "Collection is switched off. The last verified data is still in place." };
+  if (f.stale) return { state: "collection overdue", message: `Nothing has been collected for more than ${staleHours} hours. The last try ended as: ${f.lastStatus || "never tried"}.` };
+  if (f.lastStatus !== "STAGED" && f.lastStatus !== "NOTHING NEW" && f.lastStatus !== "BUSY") return { state: `collection ${f.lastStatus.toLowerCase()}`, message: `The last collection ended as: ${f.lastStatus}. Nothing was lost; the cursor did not move.` };
+  if (f.accountsStale > 0) return { state: "collection partial", message: `${f.accountsStale} of ${f.accounts} accounts were not in a recent answer.` };
+  return null;
+}
+
+return { ORIGIN, PATHS, WHITELIST, NEVER, allowed, KEYS, LIMITS, rowsOf, setupSandbox, collectPlaid, freshness, watchdogNote };
 })();
 
 // ---- refresh-engine/apps-script/main.js
@@ -2883,6 +2918,12 @@ function watchdogRun() {
   var ss = book_(), props = PropertiesService.getScriptProperties();
   var config = config_(ss);
   var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
+  // When the engine has nothing worse to report, collection is looked at
+  // too: stopped, overdue or failing. Its own record, kept apart from the engine's.
+  if (out.state === "current" || out.state === "partial") {
+    var c = __m.collector.watchdogNote({ props: { get: function (k) { return props.getProperty(k); } }, now: function () { return new Date().toISOString(); } });
+    if (c) { var told = props.getProperty("lastNotified") || ""; out = { state: c.state, message: c.message, notify: c.state !== told }; }
+  }
   // Without an address the state is still returned, and it is not marked as told.
   props.setProperty("watchdogCheckedAt", new Date().toISOString());
   if (out.notify && config.notify) { MailApp.sendEmail(String(config.notify), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
@@ -2935,15 +2976,15 @@ function collectDeps_() {
     http: collectHttp_,
     props: { get: function (k) { return props.getProperty(k); }, set: function (k, v) { props.setProperty(k, v); }, del: function (k) { props.deleteProperty(k); } },
     sleep: function (ms) { Utilities.sleep(ms); }, now: function () { return new Date().toISOString(); }, clock: function () { return Date.now(); }, hash: hex_,
-    // Looked up in the file itself, fresh each time: one run row, marked complete, with every record it declared.
+    // The delivery as it sits in the file, read fresh each time: every run
+    // row with that name, then its record rows, as text. Null when there is none.
     staged: function (runId) {
       var b = book(); b.reload();
+      var text = function (r, width) { var out = []; for (var i = 0; i < width; i += 1) out.push(String(r[i] == null ? "" : r[i])); return out; };
       var runs = values_(b, ENGINE_TABS.runs).filter(function (r) { return String(r[0]) === runId; });
-      if (!runs.length) return { present: false, whole: false };
-      var run = __m.staging.runFromRow(runs[0].map(String)), declared = 0;
-      Object.keys(run.declared || {}).forEach(function (k) { declared += Number(run.declared[k]) || 0; });
-      var held = values_(b, ENGINE_TABS.records).filter(function (r) { return String(r[0]) === runId; }).length;
-      return { present: true, whole: runs.length === 1 && run.complete === true && run.declared !== null && declared === held };
+      if (!runs.length) return null;
+      var records = values_(b, ENGINE_TABS.records).filter(function (r) { return String(r[0]) === runId; });
+      return runs.map(function (r) { return text(r, __m.staging.RUN_COLUMNS.length); }).concat(records.map(function (r) { return text(r, __m.staging.RECORD_COLUMNS.length); }));
     },
     // The run and its records in one request: Google applies all of it or none.
     stage: function (run, records) {
