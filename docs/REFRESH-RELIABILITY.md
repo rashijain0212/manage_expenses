@@ -635,3 +635,77 @@ All real, on Google, with three scopes, in the spreadsheet the script made. Synt
 | | Sharing of the script-made file (looked at in the Share dialog) | Owner only; general access "Restricted" | |
 
 Not tested on Google: a real email from the watchdog (no address is set in the test config), the retry after a rate-limit refusal (the second run did not hit the limit), more than one scheduled firing, the hourly watchdog timer firing. The hand-made host spreadsheet and the production spreadsheet were not touched; the script holds no permission that reaches either.
+
+### 15.5 Follow-up tests on Google (13 Dec 2026, commit `24e7502`)
+
+All real, on Google, three scopes, synthetic records only.
+
+| Test | Result | Time | Detail |
+| --- | --- | --- | --- |
+| One real watchdog email for a refresh that never came; a second check does not repeat it | Pass | | Google's own count of emails sent went down by exactly 1. The message was not opened by Claude |
+| A refresh that runs into the read limit waits and completes once | Pass | 62 s | Google refused after 78 reads; 4 waits of 15 s; status SUCCESS; the record landed once |
+| A write that runs into the write limit waits, reads the file again, and writes once | Pass | 48 s | Google refused after 56 writes; 3 waits; status SUCCESS; the record landed once |
+| Setup run again on the existing file (moves its timezone to America/Chicago) | Completed | 2 s | The timezone was not looked at in the file's settings by eye |
+| Timers alone for 78 minutes: a feeder staged a delivery every 15 minutes, the refresh timer took them, the hourly watchdog ran | Pass | 78 min | 6 deliveries staged, each taken exactly once, in 5 committed runs (so one run took two deliveries); the watchdog timer ran. Nobody touched the script between start (12:48) and check (14:06). The check removed all three timers; the Triggers page then showed 0 triggers |
+
+What changed in the code for these:
+- A write that had to wait for the limit reads the whole file again before it is repeated. If anything moved, the write is given up ("The spreadsheet changed while waiting for Google's limit. Nothing was written.") and the run reports a failure; the delivery stays staged for the next run. The "file moved during the wait" branch is tested on the stand-in only: it cannot be forced on Google from one script.
+- The engine's spreadsheet is made in America/Chicago, and the setup moves an existing file there. The manifest template is America/Chicago too. Days ("today", snapshot dates) are counted in that zone. Times from providers are kept as they came, as ISO text with their own offset, in the staging tabs.
+- The watchdog leaves the time it last ran in Script Properties (`watchdogCheckedAt`).
+
+Local: suite 326 pass, 0 fail.
+
+## 16. Collection without the Mac: options, for a decision
+
+Status: a proposal. Nothing in this section is built. It needs the owner's approval because every option that removes the Mac adds a permission or a place where a secret is kept.
+
+What is true today: processing runs on Google with nobody present (section 15.4). Collection does not. The Plaid collector is a Node script on the Mac that reads its key from the Mac's keychain, so collection stops when the Mac sleeps.
+
+| Option | Mac needed | Cost | New permission | Where the secrets live | Main weakness |
+| --- | --- | --- | --- | --- | --- |
+| A. The Apps Script project collects for itself, on its own timer | No | Free | One more OAuth scope: `script.external_request` (lets the script call web addresses) | Script Properties of the private script project | The scope allows calls to any address; the secrets are readable by anyone who can edit the script (today: the owner only) |
+| B. A scheduled GitHub Actions job | No | Free on a public repository | A Google credential held by GitHub that can write to the engine's spreadsheet | GitHub Actions secrets | The repository is public, so its job logs are public; schedules are delayed and are switched off after 60 days without commits; needs a long-lived Google credential outside Google |
+| C. Keep the Mac collector, run by `launchd` | Yes (awake) | Free | None on Google; the Mac needs a way to write staging rows | Mac keychain | Not automatic when the Mac is closed |
+| D. Another hosted service (Cloudflare Workers and similar) | No | Free tier | A new account | That service | A new account and a new party holding the keys. Not approved |
+
+Recommendation: A, with C kept as the fallback.
+
+Why A:
+- Everything stays in the one Google account that already holds the data. No new account, no new party.
+- Free, and already shown to run unattended.
+- The engine is unchanged: the collector only writes rows to the two staging tabs, exactly as the test feeder does.
+
+What A requires, stated before it is built:
+1. Scope `script.external_request`. Google's consent screen words it as connecting to an external service. The manifest can also carry `urlFetchWhitelist`, a list of address prefixes the script may call; with it the script can reach only the providers named (Plaid's Sandbox host, SnapTrade's API host). This must be checked on Google before it is relied on.
+2. Secrets in Script Properties: Plaid client id and secret, one access token per Item, one cursor per Item; SnapTrade client id, consumer key, user id and user secret. Script Properties are private to the script project and are not in the spreadsheet, the repository or any log. They are not encrypted with a key of the owner's; anyone given edit access to the script could read them, so the script must stay unshared.
+3. Cursor rule: the next cursor is written to Script Properties only after the delivery's rows are in the staging tabs (one atomic request). If staging fails, the old cursor stays and the same pages are fetched again; the engine already ignores records it has seen.
+4. Plaid Sandbox Items can be made without a browser (`/sandbox/public_token/create`). A real institution later needs Plaid Link, which is a web page the owner opens once per institution; that step is not part of this proposal.
+5. SnapTrade requests are signed with HMAC-SHA256, which Apps Script provides (`Utilities.computeHmacSha256Signature`). No extra library.
+6. Apps Script limits that apply: 6 minutes per run, 20,000 web calls a day on a free account, 90 minutes of timer run time a day. A 15-minute refresh that takes 5 seconds uses about 8 minutes a day.
+
+Not decided by this section: real institutions, Plaid's production approval, and where the production spreadsheet lives.
+
+## 17. Shadow testing against the existing data: plan
+
+Status: a plan. Nothing is built, and nothing here writes to the production spreadsheet.
+
+Aim: show that the engine's figures agree with the hand-kept tabs before anything is migrated.
+
+The limit that shapes the plan: the production spreadsheet was made by hand, so the engine cannot open it under `drive.file` (section 15.1). The plan does not ask for a wider permission.
+
+Stage 1, on the Mac, no Google permission at all:
+1. The owner downloads the production spreadsheet as an `.xlsx` file (File, Download). The file stays on the Mac, outside the repository folder.
+2. A local script reads the file and runs the engine's own calculation (`derive`, `summaryOf`) on the transactions and accounts as they stand. It writes nothing back.
+3. It compares, tab by tab: monthly spending by category, account balances, upcoming deadlines, transfers. It prints only differences: the place, the two figures, and the rows that explain the gap.
+4. The output stays on the Mac. No figure goes to the repository, the handover, or chat unless the owner pastes it.
+5. Pass: every difference is explained as a hand-entry slip, a deliberate hand adjustment, or an engine defect. Engine defects are fixed and the comparison is run again.
+
+Stage 2, on Google, still read-only for production:
+1. The engine makes a second spreadsheet of its own ("shadow"). The owner copies the production tabs into it by hand (copy and paste of values). Production is only read.
+2. Collection and the engine run on the shadow file on their timers for at least two statement cycles.
+3. Each week the Stage 1 comparison is run between a fresh download of production and the shadow file.
+4. Pass: two cycles in which every balance verifies to the cent and every difference from the hand-kept tabs is explained.
+
+Only after Stage 2 passes is migration put to the owner as a separate decision. This plan does not cover it.
+
+Coordination: the comparison rules (which hand-kept figure corresponds to which engine figure) are to be agreed with ChatGPT before Stage 1 is built, because ChatGPT maintains the hand-kept tabs.
