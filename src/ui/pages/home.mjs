@@ -4,7 +4,7 @@ import { esc, rich, panel, empty, icon } from "../html.mjs";
 import { formatDate, formatMonth } from "../../dates.mjs";
 import { deadlines as buildDeadlines, isCardPayment, isRemittance, isPartialMonth, regionSetting, monthSpending, periodMonths, periodSpending, months, openDeadlines, totals } from "../../calc.mjs";
 import { insights, paymentPlan } from "../../planner.mjs";
-import { benefitActions } from "../../benefits.mjs";
+import { alerts, sortAlerts } from "../../alerts.mjs";
 import { accountFinder, accountNamer, accountTitle } from "../../accountnames.mjs";
 import { moneyMoved, section } from "../../ledger.mjs";
 import { analyze } from "../../analytics.mjs";
@@ -140,6 +140,32 @@ function cashFlow(ctx, month) {
     <p class="hint">Money moved, not money spent. A card repayment settles spending that is already counted. A transfer may go between your own accounts, to family, abroad or into investments. These lines are not added together or to spending. Two records are treated as one movement only when they are the single possible match on amount, accounts and dates; that match is inferred from the records, not confirmed by a payment reference.</p>`, { cls: "area-flow" }) : ""}${bank}`;
 }
 
+// Needs attention: price changes, new recurring charges, possible duplicates,
+// reward rules that need checking, and the fee, offer and reward-date
+// reminders. Each one opens to the records or rules it rests on. Marking one
+// reviewed, resolved or dismissed changes only this list, never a record.
+const SHOWN = 4;
+function needsAttention(ctx) {
+  const { model, today, f, ui } = ctx;
+  const { open, reviewed, hidden } = sortAlerts(alerts(model, today, { money: f.money }), ui.alerts ?? {});
+  if (!open.length && !reviewed.length && !hidden.length) return "";
+  const act = (a, status, label) => `<button type="button" class="link" data-action="alert-set" data-id="${a.id}" data-value="${status}">${label}</button>`;
+  const item = (a) => {
+    const hide = f.masked && a.kind === "benefit";
+    const rows = a.rows.length ? `<ul class="attn-rows">${a.rows.map((r) => `<li><span>${esc(formatDate(r.date))} · ${esc(r.name)}${r.account ? ` · ${esc(r.account)}` : ""}</span><strong class="num">${f.money(r.amount)}</strong></li>`).join("")}</ul>` : "";
+    const facts = a.facts.length ? `<ul class="attn-facts">${a.facts.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+    const go = a.merchant ? `<button type="button" class="link" data-action="tx-open" data-merchant="${esc(a.merchant)}" data-month="${esc(a.month)}">See in transactions</button>` : a.page ? `<a class="link" href="#/${esc(a.page)}">Open ${a.page === "credit" ? "Credit & Bills" : "Accounts"}</a>` : "";
+    return `<li class="insight ${a.tone}"><details class="attn" data-keep="alert-${a.id}"><summary><strong>${esc(a.title)}</strong><p>${hide ? "Details hidden" : esc(a.text)}</p>${a.impact && !hide ? `<p class="meta">${esc(a.impact)}</p>` : ""}</summary>
+      <div class="attn-body">${facts}${rows}<p class="attn-acts">${go}${a.status === "reviewed" ? act(a, "", "Reopen") : act(a, "reviewed", "Mark reviewed")}${act(a, "resolved", "Resolved")}${act(a, "dismissed", "Dismiss")}</p></div></details></li>`;
+  };
+  const list = (items) => `<ul class="insights">${items.map(item).join("")}</ul>`;
+  const more = open.length > SHOWN ? `<details class="more-facts" data-keep="alerts-more"><summary>${open.length - SHOWN} more</summary>${list(open.slice(SHOWN))}</details>` : "";
+  const seen = reviewed.length ? `<details class="more-facts" data-keep="alerts-reviewed"><summary>Reviewed (${reviewed.length})</summary>${list(reviewed)}</details>` : "";
+  const put = hidden.length ? `<p class="hint">${plural(hidden.length, "alert")} resolved or dismissed. <button type="button" class="link" data-action="alert-restore">Show again</button></p>` : "";
+  return panel("Needs attention", `${open.length ? list(open.slice(0, SHOWN)) : empty("Nothing open", "Everything raised has been reviewed, resolved or dismissed.")}${more}${seen}${put}
+    <p class="hint">Worked out on this device from your records and reward rules. Nothing is changed in your sheet.</p>`, { cls: "area-alerts" });
+}
+
 export function home(ctx) {
   const { model, today, f } = ctx;
   const sums = totals(model);
@@ -195,8 +221,8 @@ export function home(ctx) {
     ? `<ul class="insights todo">${todo.map((t) => `<li class="insight ${t.tone}"><a href="#/${esc(t.page === "credit" ? "credit/health" : t.page || "credit/payments")}"><strong>${esc(t.title)}</strong><p>${esc(t.action)}</p></a></li>`).join("")}</ul>`
     : empty("Nothing needs attention", "No rule flagged anything in the current data."), { cls: "area-insights" });
 
-  const perks = benefitActions(model, today);
-  const perkPanel = perks.length ? panel("Don't miss your benefits", `<ul class="insights">${perks.map((p) => `<li class="insight mint-tone ${p.tone}"><a href="#/${p.page}"><strong>${esc(p.title)}</strong><p>${f.masked ? "Details hidden" : esc(p.text)}</p></a></li>`).join("")}</ul>`) : "";
+  // Fee, offer and reward-date reminders are part of Needs attention.
+  const attentionPanel = needsAttention(ctx);
 
   // Refunds being waited for, as the sheet's Settings tab records them by
   // hand: a row named "Refund follow-up - store" with what is expected.
@@ -204,5 +230,5 @@ export function home(ctx) {
   const refundPanel = waiting.length ? panel("Refunds to follow up", `<ul class="followups">${waiting.map(([key, value]) => `<li><strong>${esc(key.replace(/^(refund (follow.?up|due|pending|expected|to chase)|(outstanding|pending|expected|open) refund)s?\s*[-–—:·]*\s*/i, "") || "Refund")}</strong><span>${note(value, f)}</span></li>`).join("")}</ul>
     <p class="hint">Tracked by hand in your sheet. Not counted as received until the refund appears in your transactions.</p>`, { cls: "area-refunds" }) : "";
 
-  return `${summary}<div class="home-grid"><div class="stack">${cashFlow(ctx, month)}${todoPanel}${spending}</div><div class="stack home-side">${attention}${refundPanel}${perkPanel}</div></div>`;
+  return `${summary}<div class="home-grid"><div class="stack">${cashFlow(ctx, month)}${todoPanel}${spending}</div><div class="stack home-side">${attention}${attentionPanel}${refundPanel}</div></div>`;
 }
