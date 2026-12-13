@@ -77,6 +77,10 @@ export function checkRun(run, records) {
     if (record?.runId !== run.runId) { out.push(`Record ${i + 1} belongs to another run.`); return; }
     const read = readRecord(record);
     if (!read.ok) { out.push(`Record ${i + 1}: ${read.why}.`); return; }
+    // Every figure here is US dollars to the cent. A record that names its
+    // currency must name that one; nothing is converted or assumed.
+    const currency = read.value?.payload?.currency;
+    if (currency !== undefined && currency !== "USD") { out.push(`Record ${i + 1} is not in US dollars.`); return; }
     const key = `${record.kind}|${record.accountId}|${record.sourceId}`;
     if (seen.has(key)) out.push(`Record ${i + 1} repeats an identifier in the same run.`);
     seen.add(key);

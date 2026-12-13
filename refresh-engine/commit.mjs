@@ -24,14 +24,13 @@ const count = (v) => (Array.isArray(v) ? v.length : 0);
 export function healthOf(p, { now, committed, readBack, previous, note }) {
   const outside = p.checks?.outside === true, stopped = p.checks?.stopped === true;
   const failed = p.status === "FAILED" || readBack === "failed";
-  const verified = !failed && count(p.checks?.accepted) > 0;
   return {
     state: outside ? "changed outside the engine" : stopped ? "stopped" : failed ? "failed" : p.status === "SUCCESS" ? "current" : "partial",
     status: failed ? "FAILED" : p.status,
     outcome: failed ? "failed" : p.outcome,
     checkedAt: now,
     lastDeliveryAt: count(p.checks?.accepted) > 0 && p.deliveredAt ? p.deliveredAt : previous?.lastDeliveryAt ?? "",
-    lastVerifiedAt: verified ? p.deliveredAt || now : previous?.lastVerifiedAt ?? "",
+    lastVerifiedAt: !failed && p.verifiedAt ? p.verifiedAt : previous?.lastVerifiedAt ?? "",
     lastCommitAt: committed ? now : previous?.lastCommitAt ?? "",
     revision: failed ? previous?.revision ?? p.nextState.revision : p.nextState.revision,
     runsAccepted: count(p.checks?.accepted), runsRefused: count(p.checks?.refused),
@@ -109,13 +108,23 @@ export function run({ store, config, today, now, hash, dryRun = false }) {
   const expected = healthOf(p, { now, committed: p.changed, readBack: "passed", previous });
   // The figures that follow from the records, written with them or not at all.
   const summary = summaryOf(p.proposal ?? first.doc, state, today, config, now);
+  // Figures that cannot be worked out mean the records are not committed either.
+  if (summary.error) {
+    const health = kept(`The figures could not be calculated (${summary.error}). Nothing was written.`);
+    try { store.apply({ health }); } catch { /* as above */ }
+    return report(health);
+  }
   let threw = false;
   try { store.apply({ doc: p.proposal ?? undefined, state, health: expected, audit, summary }); } catch { threw = true; }
 
   // Read back. The write either landed whole, or not at all, or was altered by someone else.
   const third = store.read();
   const landed = !third.problem && third.state?.chain === audit.mark;
-  const exact = landed && wholeMark(third.doc, hash) === wholeMark(p.proposal ?? first.doc, hash) && canonical(third.state) === canonical(state);
+  // Everything the batch wrote is compared, not only the records: the
+  // health record, the figures, and the audit line.
+  const same = (got, sent) => got === undefined || canonical(JSON.parse(JSON.stringify(got))) === canonical(JSON.parse(JSON.stringify(sent)));
+  const exact = landed && wholeMark(third.doc, hash) === wholeMark(p.proposal ?? first.doc, hash) && canonical(third.state) === canonical(state)
+    && same(third.health, expected) && same(third.summary, summary) && same(Array.isArray(third.audit) ? third.audit[third.audit.length - 1] : undefined, audit);
   if (exact) return { status: expected.status, committed: p.changed, health: expected, plan: p, recovered: threw, summary };
   if (!landed) {
     // Nothing was written. The deliveries are still waiting; the next run takes them.

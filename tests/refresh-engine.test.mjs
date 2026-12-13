@@ -44,14 +44,15 @@ const go = (doc, deliveries, state = null, cfg = config) => plan({ doc, state, d
 const ids = (doc) => doc.tables.transactions.map((r) => r["Transaction ID"]);
 
 function memory(doc, deliveries = [], state = null) {
-  const s = { doc: copy(doc), state, deliveries, health: null, audit: [], fail: "", applied: 0, between: null };
+  const s = { doc: copy(doc), state, deliveries, health: null, summary: undefined, audit: [], fail: "", applied: 0, between: null };
   return { s,
-    read() { const out = copy({ doc: s.doc, state: s.state, deliveries: s.deliveries, health: s.health }); if (s.between) { const f = s.between; s.between = null; f(s); } return out; },
+    read() { const out = copy({ doc: s.doc, state: s.state, deliveries: s.deliveries, health: s.health }); if (s.summary !== undefined) out.summary = copy(s.summary); if (s.between) { const f = s.between; s.between = null; f(s); } return out; },
     apply(change) {
       if (s.fail === "before") { s.fail = ""; throw new Error("stopped"); }
       if (change.doc) s.doc = copy(change.doc);
       if (change.state) s.state = copy(change.state);
       if (change.health) s.health = copy(change.health);
+      if (change.summary) s.summary = copy(change.summary);
       if (change.audit) s.audit.push(copy(change.audit));
       s.applied += 1;
       if (s.fail === "after") { s.fail = ""; throw new Error("answer lost"); }
@@ -374,7 +375,7 @@ test("the watchdog reports a refresh that never came", () => {
 
 test("Plaid's answer becomes staged records; pending is left out; a duplicate link is refused", () => {
   const accounts = [{ account_id: "red", type: "credit", balances: { current: 146.49, iso_currency_code: "USD" } }, { account_id: "chk", type: "depository", balances: { current: null } }];
-  const sync = { added: [{ transaction_id: "p-1", account_id: "red", amount: 25.99, date: "2026-12-11", name: "CORNER GROCER 12", pending: false }, { transaction_id: "p-2", account_id: "red", amount: 3, date: "2026-12-12", name: "HOLD", pending: true }, { transaction_id: "p-3", account_id: "red", amount: -10, date: "2026-12-12", name: "REFUND", pending: false, pending_transaction_id: "p-0" }], modified: [], removed: [{ transaction_id: "p-old" }], pages: 2, reachedEnd: true };
+  const sync = { added: [{ transaction_id: "p-1", iso_currency_code: "USD", account_id: "red", amount: 25.99, date: "2026-12-11", name: "CORNER GROCER 12", pending: false }, { transaction_id: "p-2", iso_currency_code: "USD", account_id: "red", amount: 3, date: "2026-12-12", name: "HOLD", pending: true }, { transaction_id: "p-3", iso_currency_code: "USD", account_id: "red", amount: -10, date: "2026-12-12", name: "REFUND", pending: false, pending_transaction_id: "p-0" }], modified: [], removed: [{ transaction_id: "p-old" }], pages: 2, reachedEnd: true };
   const out = fromPlaid({ runId: "r1", itemId: "item", accounts, sync, startedAt: NOW, finishedAt: NOW });
   assert.deepEqual(out.problems, []); assert.deepEqual(checkRun(out.run, out.records), []);
   assert.deepEqual(out.run.declared, { balance: 1, transaction: 2 }); assert.equal(out.run.pendingSkipped, 1); assert.deepEqual(out.run.removedBySource, ["p-old"]);
@@ -557,11 +558,61 @@ test("SnapTrade's published shapes become staged records; amounts flip to money-
   const out = fromSnapTrade({ runId: "r1", accountId: "inv", startedAt: NOW, finishedAt: NOW,
     balances: { net_value: { amount: "5123.45", currency: "USD" }, cash: [{ amount: "400.00", currency: "USD" }] },
     positions: [{ instrument: { symbol: "ABC", kind: "stock" }, units: "10", price: "472.345", currency: "USD" }],
-    transactions: { pages: 1, reachedEnd: true, data: [{ transaction_id: "s-1", type: "BUY", date: "2026-12-11T15:42:18Z", description: "Bought ABC", instrument: { symbol: "ABC" }, amount: "-472.35", units: "1", price: "472.35", fee: "0" }, { transaction_id: "s-2", type: "DIVIDEND", date: "2026-12-12T00:00:00Z", description: "Dividend", amount: "3.10" }, { type: "FEE", date: "2026-12-12T00:00:00Z", amount: "-1.00" }] } });
+    transactions: { pages: 1, reachedEnd: true, data: [{ transaction_id: "s-1", currency: { code: "USD" }, type: "BUY", date: "2026-12-11T15:42:18Z", description: "Bought ABC", instrument: { symbol: "ABC" }, amount: "-472.35", units: "1", price: "472.35", fee: "0" }, { transaction_id: "s-2", currency: "USD", type: "DIVIDEND", date: "2026-12-12T00:00:00Z", description: "Dividend", amount: "3.10" }, { type: "FEE", date: "2026-12-12T00:00:00Z", amount: "-1.00" }] } });
   assert.deepEqual(out.problems, ["A transaction has no stable identifier and was left out."]);
   assert.deepEqual(checkRun(out.run, out.records), []); assert.deepEqual(out.run.declared, { balance: 1, holding: 2, transaction: 2 });
   const pay = (i) => JSON.parse(out.records[i].payload);
   assert.equal(pay(0).balanceCents, 512345); assert.equal(pay(1).cash, true); assert.equal(pay(2).valueCents, 472345);
   assert.equal(pay(3).outflowCents, 47235); assert.equal(pay(3).type, "BUY"); assert.equal(pay(3).units, "1"); assert.equal(pay(4).outflowCents, -310);
   assert.equal(pay(3).evidence.amount, "-472.35");
+});
+
+// ---- Targeted checks from the review of fb25c6d
+
+test("a figure in another currency is never recorded as dollars: left out by the adapters, refused by staging", () => {
+  const snap = fromSnapTrade({ runId: "r1", accountId: "inv", startedAt: NOW, finishedAt: NOW,
+    balances: { net_value: { amount: "900.00", currency: "CAD" }, cash: [{ amount: "5.00", currency: { code: "EUR" } }, { amount: "7.00", currency: "USD" }] },
+    positions: [{ instrument: { symbol: "XYZ" }, units: "1", price: "10.00", currency: "CAD" }, { instrument: { symbol: "ABC" }, units: "1", price: "10.00" }],
+    transactions: { pages: 1, reachedEnd: true, data: [{ transaction_id: "s-1", currency: { code: "CAD" }, type: "BUY", date: "2026-12-11T00:00:00Z", amount: "-10.00" }, { transaction_id: "s-2", type: "FEE", date: "2026-12-11T00:00:00Z", amount: "-1.00" }] } });
+  assert.equal(snap.problems.length, 6); assert.ok(snap.problems.every((p) => /not stated in US dollars/.test(p)));
+  assert.deepEqual(snap.run.declared, { holding: 1 }); assert.equal(JSON.parse(snap.records[0].payload).valueCents, 700);
+  const plaid = fromPlaid({ runId: "r2", itemId: "i", startedAt: NOW, finishedAt: NOW, expected: ["red"], accounts: [{ account_id: "red", type: "credit", balances: { current: 10, iso_currency_code: "GBP" } }],
+    sync: { added: [{ transaction_id: "p-9", account_id: "red", amount: 4, date: "2026-12-11", name: "X", pending: false, iso_currency_code: null, unofficial_currency_code: "ABC" }], modified: [], removed: [], pages: 1, reachedEnd: true } });
+  assert.equal(plaid.records.length, 0); assert.equal(plaid.problems.length, 2);
+  // Whatever staged it, a record that names another currency refuses its whole delivery.
+  const bad = delivery("r3", "alpha", [stage("r3", "transaction", "red", "n-1", "2026-12-11", { date: "2026-12-11", outflowCents: 100, description: "X", currency: "EUR" })]);
+  const p = go(baseDoc(), [bad]);
+  assert.equal(p.status, "FAILED"); assert.equal(p.changed, false); assert.match(p.checks.refused[0].problems[0], /not in US dollars/);
+});
+
+test("a delivery whose every account is held back verifies nothing", () => {
+  const D = "2026-12-13";
+  const store = memory(baseDoc(), [delivery("r1", "alpha", [bal("r1", "red", D, 12050)], { finishedAt: "2026-12-13T10:00:00Z" })]);
+  const first = exec(store);
+  assert.equal(first.health.lastVerifiedAt, "2026-12-13T10:00:00Z");
+  store.s.deliveries.push(delivery("r2", "alpha", [tx("r2", "red", "n-1", D, 700), bal("r2", "red", D, 99999)], { finishedAt: "2026-12-13T14:00:00Z" }));
+  const blocked = exec(store);
+  assert.equal(blocked.health.accountsHeldBack, 1); assert.equal(blocked.health.runsAccepted, 1);
+  assert.equal(blocked.health.lastDeliveryAt, "2026-12-13T14:00:00Z", "it was delivered");
+  assert.equal(blocked.health.lastVerifiedAt, "2026-12-13T10:00:00Z", "but it verified nothing");
+});
+
+test("figures that cannot be calculated stop the commit; nothing is written", () => {
+  const store = memory(baseDoc(), [delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 100)])]);
+  const planned = plan({ doc: baseDoc(), state: null, deliveries: store.s.deliveries, config, today: TODAY, now: NOW, hash });
+  assert.equal(planned.changed, true);
+  const failed = run({ store, config: new Proxy(config, { get: (t, k) => (k === "countedIn" ? (() => { throw new Error("no figures"); })() : t[k]), ownKeys: (t) => Reflect.ownKeys(t), getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k) }), today: TODAY, now: NOW, hash });
+  assert.equal(failed.status, "FAILED"); assert.equal(failed.committed, false); assert.deepEqual(ids(store.s.doc), ["a-1", "a-2"]); assert.equal(store.s.state, null);
+  assert.match(store.s.health.reasons[0], /figures could not be calculated/);
+});
+
+test("read-back covers the health record, the figures and the audit line", () => {
+  for (const spoil of ["health", "summary", "audit"]) {
+    const store = memory(baseDoc(), [delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 100)])]);
+    const read = store.read, apply = store.apply;
+    store.read = () => ({ ...read(), audit: copy(store.s.audit) });
+    store.apply = (change) => { apply(change); if (!change.audit) return; if (spoil === "health") store.s.health.recordsAdded = 9; if (spoil === "summary") store.s.summary.revision = 99; if (spoil === "audit") store.s.audit[store.s.audit.length - 1].note = "x"; };
+    const out = exec(store);
+    assert.equal(out.status, "FAILED", spoil); assert.equal(out.health.writeVerification, "failed", spoil);
+  }
 });

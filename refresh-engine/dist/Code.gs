@@ -1644,6 +1644,10 @@ function checkRun(run, records) {
     if (record?.runId !== run.runId) { out.push(`Record ${i + 1} belongs to another run.`); return; }
     const read = readRecord(record);
     if (!read.ok) { out.push(`Record ${i + 1}: ${read.why}.`); return; }
+    // Every figure here is US dollars to the cent. A record that names its
+    // currency must name that one; nothing is converted or assumed.
+    const currency = read.value?.payload?.currency;
+    if (currency !== undefined && currency !== "USD") { out.push(`Record ${i + 1} is not in US dollars.`); return; }
     const key = `${record.kind}|${record.accountId}|${record.sourceId}`;
     if (seen.has(key)) out.push(`Record ${i + 1} repeats an identifier in the same run.`);
     seen.add(key);
@@ -1924,6 +1928,7 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
 
   const held = [];
   const stillBlocked = [];
+  const verifiedRuns = [];
   // Corrections waiting from earlier runs, by the account of their record.
   // Each goes through its account's comparison, or is taken on its own if
   // the account is not in any delivery this time.
@@ -1943,6 +1948,7 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
 
   for (const { run, read } of good) {
     accepted.push(run.runId); consumed.add(run.runId);
+    let passed = 0;
     checks.pendingSkipped += run.pendingSkipped ?? 0;
     for (const id of run.accountsExpected) if (!run.accountsReturned.includes(id)) checks.missing.push(nameOf(run.provider, id) ?? "an account");
     const finishedDay = String(run.finishedAt).slice(0, 10);
@@ -2003,7 +2009,7 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
         for (const w of fresh) stillBlocked.push({ ...w, reason: "reconciliation" });
         continue;
       }
-      take(draft);
+      take(draft); passed += 1;
       const things = mine.filter((r) => r.kind === "holding");
       if (things.length) positions[`${name}|${run.provider}`] = { asOf: things[0].asOf, holdings: things.map((r) => r.payload) };
       const owed = mine.filter((r) => r.kind === "liability").sort((x, y) => (x.asOf < y.asOf ? 1 : -1))[0];
@@ -2018,6 +2024,8 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
       row["Balance USD"] = value; row.Snapshot = b.asOf;
       if (!changes.balances.includes(name)) changes.balances.push(name);
     }
+    // A delivery in which every account was held back verified nothing.
+    if (passed > 0 || accountIds.length === 0) verifiedRuns.push(String(run.finishedAt));
   }
   // An account blocked earlier and not delivered again stays blocked, unless the owner accepted it.
   for (const [key, list] of deferred) {
@@ -2065,7 +2073,7 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
   const outcome = status === "FAILED" ? "failed" : !accepted.length ? (changed ? "decisions applied" : "no delivery") : changed ? "refreshed" : "delivery with nothing new";
   const deliveredAt = good.map((g) => String(g.run.finishedAt)).sort().pop() ?? "";
   const handEdits = Boolean(st.classMark) && st.classMark !== classMarkOf(doc, cfg, hash);
-  return { status, outcome, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, deferred: stillBlocked.length, correctionsWaiting, accepted, handEdits }, before, after, deliveredAt };
+  return { status, outcome, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, deferred: stillBlocked.length, correctionsWaiting, accepted, handEdits }, before, after, deliveredAt, verifiedAt: verifiedRuns.sort().pop() ?? "" };
 }
 
 // What must be true of any proposal, whatever led to it.
@@ -2220,14 +2228,13 @@ const count = (v) => (Array.isArray(v) ? v.length : 0);
 function healthOf(p, { now, committed, readBack, previous, note }) {
   const outside = p.checks?.outside === true, stopped = p.checks?.stopped === true;
   const failed = p.status === "FAILED" || readBack === "failed";
-  const verified = !failed && count(p.checks?.accepted) > 0;
   return {
     state: outside ? "changed outside the engine" : stopped ? "stopped" : failed ? "failed" : p.status === "SUCCESS" ? "current" : "partial",
     status: failed ? "FAILED" : p.status,
     outcome: failed ? "failed" : p.outcome,
     checkedAt: now,
     lastDeliveryAt: count(p.checks?.accepted) > 0 && p.deliveredAt ? p.deliveredAt : previous?.lastDeliveryAt ?? "",
-    lastVerifiedAt: verified ? p.deliveredAt || now : previous?.lastVerifiedAt ?? "",
+    lastVerifiedAt: !failed && p.verifiedAt ? p.verifiedAt : previous?.lastVerifiedAt ?? "",
     lastCommitAt: committed ? now : previous?.lastCommitAt ?? "",
     revision: failed ? previous?.revision ?? p.nextState.revision : p.nextState.revision,
     runsAccepted: count(p.checks?.accepted), runsRefused: count(p.checks?.refused),
@@ -2305,13 +2312,23 @@ function run({ store, config, today, now, hash, dryRun = false }) {
   const expected = healthOf(p, { now, committed: p.changed, readBack: "passed", previous });
   // The figures that follow from the records, written with them or not at all.
   const summary = summaryOf(p.proposal ?? first.doc, state, today, config, now);
+  // Figures that cannot be worked out mean the records are not committed either.
+  if (summary.error) {
+    const health = kept(`The figures could not be calculated (${summary.error}). Nothing was written.`);
+    try { store.apply({ health }); } catch { /* as above */ }
+    return report(health);
+  }
   let threw = false;
   try { store.apply({ doc: p.proposal ?? undefined, state, health: expected, audit, summary }); } catch { threw = true; }
 
   // Read back. The write either landed whole, or not at all, or was altered by someone else.
   const third = store.read();
   const landed = !third.problem && third.state?.chain === audit.mark;
-  const exact = landed && wholeMark(third.doc, hash) === wholeMark(p.proposal ?? first.doc, hash) && canonical(third.state) === canonical(state);
+  // Everything the batch wrote is compared, not only the records: the
+  // health record, the figures, and the audit line.
+  const same = (got, sent) => got === undefined || canonical(JSON.parse(JSON.stringify(got))) === canonical(JSON.parse(JSON.stringify(sent)));
+  const exact = landed && wholeMark(third.doc, hash) === wholeMark(p.proposal ?? first.doc, hash) && canonical(third.state) === canonical(state)
+    && same(third.health, expected) && same(third.summary, summary) && same(Array.isArray(third.audit) ? third.audit[third.audit.length - 1] : undefined, audit);
   if (exact) return { status: expected.status, committed: p.changed, health: expected, plan: p, recovered: threw, summary };
   if (!landed) {
     // Nothing was written. The deliveries are still waiting; the next run takes them.
@@ -2411,7 +2428,8 @@ function store_(ss) {
       var records = values_(ss, ENGINE_TABS.records).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.recordFromRow(r.map(String)); });
       var deliveries = runs.map(function (run) { return { run: run, records: records.filter(function (r) { return r.runId === run.runId; }) }; });
       seen = { byKey: byKey, doc: doc };
-      return { doc: doc, state: state, deliveries: deliveries, health: health, audit: audit, problem: problem };
+      var summary = json_(chunks_(ss, ENGINE_TABS.summary), null);
+      return { doc: doc, state: state, deliveries: deliveries, health: health, audit: audit, summary: summary, problem: problem };
     },
     // Everything in one request: Google applies all of it or none of it.
     apply: function (change) {
@@ -2503,8 +2521,14 @@ function watchdogRun() {
   if (out.notify) { MailApp.sendEmail(Session.getEffectiveUser().getEmail(), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
   return out.state;
 }
+// Only the triggers this engine installed, known by the function they call.
+// Any other trigger in the project is left alone.
+var OWN_TRIGGERS = ["refreshRun", "watchdogRun"];
+function removeTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (OWN_TRIGGERS.indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t); });
+}
 function installTriggers() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  removeTriggers();
   ScriptApp.newTrigger("refreshRun").timeBased().everyMinutes(15).create();
   ScriptApp.newTrigger("watchdogRun").timeBased().everyHours(1).create();
 }

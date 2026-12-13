@@ -16,7 +16,7 @@ const built = build(), builtTest = buildTest();
 
 function standIn(tabs) {
   const sheets = Object.entries(tabs).map(([name, rows], i) => ({ name, id: i + 1, rows }));
-  const log = { mail: [], batches: 0, failNext: false, triggers: [] };
+  const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [] };
   const width = (rows) => Math.max(1, ...rows.map((r) => r.length));
   const api = (s) => ({ getSheetId: () => s.id, getLastRow: () => s.rows.length, getDataRange: () => ({ getValues: () => (s.rows.length ? s.rows.map((r) => Array.from({ length: width(s.rows) }, (_, i) => r[i] ?? "")) : [[""]]) }),
     getRange: (row, col) => ({ getValue: () => s.rows[row - 1][col - 1], setValue: (v) => { while (s.rows.length < row) s.rows.push([]); s.rows[row - 1][col - 1] = v; } }) });
@@ -45,7 +45,7 @@ function standIn(tabs) {
     MailApp: { sendEmail: (to, subject, body) => log.mail.push({ to, subject, body }) },
     Session: { getEffectiveUser: () => ({ getEmail: () => "owner@example.test" }) },
     Logger: { log() {} },
-    ScriptApp: { getProjectTriggers: () => [], deleteTrigger() {}, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
+    ScriptApp: { getProjectTriggers: () => log.existing, deleteTrigger(t) { log.deleted.push(t.getHandlerFunction()); }, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
   });
   vm.runInContext(built, context);
   vm.runInContext(builtTest, context);
@@ -175,17 +175,19 @@ test("the watchdog emails once when no refresh was verified, with no figures", (
   assert.equal(g.call("watchdogRun"), "never verified");
   assert.equal(g.call("watchdogRun"), "never verified");
   assert.equal(g.log.mail.length, 1); assert.doesNotMatch(g.log.mail[0].body, /\d+\.\d\d|\$/);
+  // Another trigger in the same project is not the engine's to remove.
+  g.log.existing.push({ getHandlerFunction: () => "someoneElses" }, { getHandlerFunction: () => "refreshRun" });
   g.call("installTriggers");
-  assert.deepEqual(g.log.triggers, ["refreshRun", "watchdogRun"]);
+  assert.deepEqual(g.log.triggers, ["refreshRun", "watchdogRun"]); assert.deepEqual(g.log.deleted, ["refreshRun"]);
 });
 
 test("the Sandbox collector pages to the end, talks only to the Sandbox, and never prints the key", async () => {
   const calls = [];
-  const pages = [{ added: [{ transaction_id: "p-1", account_id: "red", amount: 5, date: "2026-12-11", name: "A", pending: false }], has_more: true, next_cursor: "c1" }, { added: [{ transaction_id: "p-2", account_id: "red", amount: 6.5, date: "2026-12-12", name: "B", pending: false }], has_more: false, next_cursor: "c2" }];
+  const pages = [{ added: [{ transaction_id: "p-1", iso_currency_code: "USD", account_id: "red", amount: 5, date: "2026-12-11", name: "A", pending: false }], has_more: true, next_cursor: "c1" }, { added: [{ transaction_id: "p-2", iso_currency_code: "USD", account_id: "red", amount: 6.5, date: "2026-12-12", name: "B", pending: false }], has_more: false, next_cursor: "c2" }];
   const fetchImpl = async (url, init) => {
     calls.push({ url, body: JSON.parse(init.body) });
     const path = url.slice(HOST.length);
-    const data = path === "/sandbox/public_token/create" ? { public_token: "public-sandbox-x" } : path === "/item/public_token/exchange" ? { access_token: "access-sandbox-x", item_id: "item-1" } : path === "/transactions/sync" ? pages.shift() : { accounts: [{ account_id: "red", type: "credit", balances: { current: 11.5 } }] };
+    const data = path === "/sandbox/public_token/create" ? { public_token: "public-sandbox-x" } : path === "/item/public_token/exchange" ? { access_token: "access-sandbox-x", item_id: "item-1" } : path === "/transactions/sync" ? pages.shift() : { accounts: [{ account_id: "red", type: "credit", balances: { current: 11.5, iso_currency_code: "USD" } }] };
     return { ok: true, status: 200, json: async () => data };
   };
   const out = await collect({ clientId: "id", secret: "sandbox-secret", fetchImpl, runId: "r1" });

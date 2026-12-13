@@ -175,3 +175,37 @@ function integrationTest() {
   Sheets.Spreadsheets.batchUpdate({ requests: [append("Test Results", [[new Date().toISOString(), "", "", "run"]].concat(results))] }, ss.getId());
   return results;
 }
+
+/**
+ * Scheduled execution, which no single run can show.
+ * 1. scheduledTestStart()   stages one delivery and installs the triggers; then leave it alone
+ * 2. after 20 minutes or more: scheduledTestCheck()   says whether a trigger took the delivery, and removes the triggers
+ */
+function scheduledTestStart() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
+  var today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd"), at = new Date().toISOString(), id = "sched-" + Date.now(), runId = "s-" + Date.now();
+  var records = [__m.staging.stage(runId, "transaction", "chk", id, today, { date: today, outflowCents: 1234, description: "SCHEDULED RUN CHECK" })];
+  var run = __m.staging.manifest({ runId: runId, provider: "alpha", source: "scheduled test", startedAt: at, finishedAt: at, accountsExpected: ["chk"], accountsReturned: ["chk"], pages: [{ request: "t", pages: 1, reachedEnd: true }] }, records);
+  var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } }; };
+  var append = function (name, rows) { return { appendCells: { sheetId: ss.getSheetByName(name).getSheetId(), rows: rows.map(function (r) { return { values: r.map(cell) }; }), fields: "userEnteredValue" } }; };
+  Sheets.Spreadsheets.batchUpdate({ requests: [append(ENGINE_TABS.runs, [__m.staging.runToRow(run)]), append(ENGINE_TABS.records, records.map(__m.staging.recordToRow))] }, ss.getId());
+  PropertiesService.getScriptProperties().setProperty("scheduledTest", JSON.stringify({ id: id, at: at }));
+  installTriggers();
+  return "staged " + id + "; triggers installed; check after 20 minutes";
+}
+
+function scheduledTestCheck() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
+  var t = json_(PropertiesService.getScriptProperties().getProperty("scheduledTest") || "", null);
+  if (!t) throw new Error("Run scheduledTestStart first.");
+  var rows = ss.getSheetByName("US Transactions").getDataRange().getValues(), taken = rows.some(function (r) { return String(r[8]) === t.id; });
+  var h = json_(chunks_(ss, ENGINE_TABS.health), {}), ran = String(h.checkedAt || "") > t.at;
+  var own = ScriptApp.getProjectTriggers().filter(function (x) { return OWN_TRIGGERS.indexOf(x.getHandlerFunction()) >= 0; }).length;
+  var minutes = Math.round((Date.now() - Date.parse(t.at)) / 60000);
+  removeTriggers();
+  var line = ["scheduled trigger took a staged delivery with nobody running it", taken && ran, minutes * 60000, "taken " + taken + ", health moved " + ran + ", triggers that were installed " + own + ", minutes waited " + minutes];
+  ss.getSheetByName("Test Results").appendRow(line);
+  return line;
+}

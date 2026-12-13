@@ -535,3 +535,21 @@ Run on the synthetic spreadsheet as in 12.3 (the setup now also makes the "Engin
 5. The app does not read the summary or the health record yet.
 6. Archiving of consumed staging rows; size of the engine-state tab.
 7. ChatGPT's unattended delivery to staging tabs.
+
+## 14. Review of `fb25c6d`: five targeted fixes
+
+ChatGPT read `fb25c6d` and listed five remaining defects. All five were real. No rewrite; each is a small change with a test. Local results only.
+
+| Issue | What changed |
+| --- | --- |
+| A foreign-currency amount could be recorded as dollars | Three layers. The SnapTrade adapter stages a balance, cash line, position or transaction only when its currency is stated as USD; anything else, or no currency at all, is left out and reported. The Plaid adapter does the same. Staging refuses a whole delivery if any record names a currency other than USD. Nothing is converted |
+| A delivery with every account held back still moved the last verified time | The last verified time now moves only when at least one account of a delivery passed. The last delivery time still moves, so the two differ visibly |
+| A calculation failure produced an error summary and the commit went ahead | If the figures cannot be worked out, nothing is written: the run is FAILED and the deliveries wait |
+| Read-back compared only records and engine state | Read-back also compares the health record, the summary and the audit line as stored. Any difference is reported as a failed write verification |
+| `installTriggers` removed every trigger in the project | It removes only triggers that call `refreshRun` or `watchdogRun` |
+
+Added to the integration file: `scheduledTestStart()` stages one delivery and installs the triggers; `scheduledTestCheck()`, run twenty minutes or more later, records whether a trigger took the delivery with nobody running it, then removes the engine's triggers. This is the test of scheduled execution.
+
+The summary stays in the engine's own tab. It does not replace the hand-kept tabs until its figures have been compared with production in a read-only shadow run, which has not been designed yet.
+
+Results: engine and stand-in tests 49 pass, 0 fail; whole suite 319 pass, 0 fail. Google, Plaid Sandbox and SnapTrade Sandbox: still not run.

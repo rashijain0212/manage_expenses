@@ -17,6 +17,7 @@ export function fromPlaid({ runId, itemId, accounts, sync, startedAt, finishedAt
     if (value === null || value === undefined) continue; // unknown stays unknown
     const balanceCents = toCentsExact(value);
     if (balanceCents === null) { problems.push(`Balance of account ${String(a.account_id).slice(0, 8)} is not an amount to the cent.`); continue; }
+    if (a.balances?.iso_currency_code !== "USD") { problems.push(`Balance of account ${String(a.account_id).slice(0, 8)} is not in US dollars and was left out.`); continue; }
     records.push(stage(runId, "balance", a.account_id, `balance:${a.account_id}:${asOfDay}`, asOfDay, { balanceCents, role: DEBT.has(a.type) ? "debt" : "asset", currency: a.balances?.iso_currency_code ?? "" }));
   }
   let pendingSkipped = 0;
@@ -25,6 +26,7 @@ export function fromPlaid({ runId, itemId, accounts, sync, startedAt, finishedAt
   for (const t of [...(sync?.added ?? []), ...(sync?.modified ?? [])]) {
     const outflowCents = toCentsExact(t.amount); // Plaid: positive when money moves out of the account
     if (outflowCents === null) { problems.push(`Amount of transaction ${String(t.transaction_id).slice(0, 8)} is not an amount to the cent.`); continue; }
+    if (t.iso_currency_code !== "USD") { problems.push(`Transaction ${String(t.transaction_id).slice(0, 8)} is not in US dollars and was left out.`); continue; }
     if (t.pending === true) {
       // Not staged as a record, but its size is kept: it can explain a balance.
       pendingSkipped += 1;

@@ -242,6 +242,7 @@ export function plan({ doc, state, deliveries = [], config = {}, today, now, has
 
   const held = [];
   const stillBlocked = [];
+  const verifiedRuns = [];
   // Corrections waiting from earlier runs, by the account of their record.
   // Each goes through its account's comparison, or is taken on its own if
   // the account is not in any delivery this time.
@@ -261,6 +262,7 @@ export function plan({ doc, state, deliveries = [], config = {}, today, now, has
 
   for (const { run, read } of good) {
     accepted.push(run.runId); consumed.add(run.runId);
+    let passed = 0;
     checks.pendingSkipped += run.pendingSkipped ?? 0;
     for (const id of run.accountsExpected) if (!run.accountsReturned.includes(id)) checks.missing.push(nameOf(run.provider, id) ?? "an account");
     const finishedDay = String(run.finishedAt).slice(0, 10);
@@ -321,7 +323,7 @@ export function plan({ doc, state, deliveries = [], config = {}, today, now, has
         for (const w of fresh) stillBlocked.push({ ...w, reason: "reconciliation" });
         continue;
       }
-      take(draft);
+      take(draft); passed += 1;
       const things = mine.filter((r) => r.kind === "holding");
       if (things.length) positions[`${name}|${run.provider}`] = { asOf: things[0].asOf, holdings: things.map((r) => r.payload) };
       const owed = mine.filter((r) => r.kind === "liability").sort((x, y) => (x.asOf < y.asOf ? 1 : -1))[0];
@@ -336,6 +338,8 @@ export function plan({ doc, state, deliveries = [], config = {}, today, now, has
       row["Balance USD"] = value; row.Snapshot = b.asOf;
       if (!changes.balances.includes(name)) changes.balances.push(name);
     }
+    // A delivery in which every account was held back verified nothing.
+    if (passed > 0 || accountIds.length === 0) verifiedRuns.push(String(run.finishedAt));
   }
   // An account blocked earlier and not delivered again stays blocked, unless the owner accepted it.
   for (const [key, list] of deferred) {
@@ -383,7 +387,7 @@ export function plan({ doc, state, deliveries = [], config = {}, today, now, has
   const outcome = status === "FAILED" ? "failed" : !accepted.length ? (changed ? "decisions applied" : "no delivery") : changed ? "refreshed" : "delivery with nothing new";
   const deliveredAt = good.map((g) => String(g.run.finishedAt)).sort().pop() ?? "";
   const handEdits = Boolean(st.classMark) && st.classMark !== classMarkOf(doc, cfg, hash);
-  return { status, outcome, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, deferred: stillBlocked.length, correctionsWaiting, accepted, handEdits }, before, after, deliveredAt };
+  return { status, outcome, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, deferred: stillBlocked.length, correctionsWaiting, accepted, handEdits }, before, after, deliveredAt, verifiedAt: verifiedRuns.sort().pop() ?? "" };
 }
 
 // What must be true of any proposal, whatever led to it.

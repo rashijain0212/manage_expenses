@@ -52,7 +52,8 @@ function store_(ss) {
       var records = values_(ss, ENGINE_TABS.records).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.recordFromRow(r.map(String)); });
       var deliveries = runs.map(function (run) { return { run: run, records: records.filter(function (r) { return r.runId === run.runId; }) }; });
       seen = { byKey: byKey, doc: doc };
-      return { doc: doc, state: state, deliveries: deliveries, health: health, audit: audit, problem: problem };
+      var summary = json_(chunks_(ss, ENGINE_TABS.summary), null);
+      return { doc: doc, state: state, deliveries: deliveries, health: health, audit: audit, summary: summary, problem: problem };
     },
     // Everything in one request: Google applies all of it or none of it.
     apply: function (change) {
@@ -144,8 +145,14 @@ function watchdogRun() {
   if (out.notify) { MailApp.sendEmail(Session.getEffectiveUser().getEmail(), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
   return out.state;
 }
+// Only the triggers this engine installed, known by the function they call.
+// Any other trigger in the project is left alone.
+var OWN_TRIGGERS = ["refreshRun", "watchdogRun"];
+function removeTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (OWN_TRIGGERS.indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t); });
+}
 function installTriggers() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  removeTriggers();
   ScriptApp.newTrigger("refreshRun").timeBased().everyMinutes(15).create();
   ScriptApp.newTrigger("watchdogRun").timeBased().everyHours(1).create();
 }
