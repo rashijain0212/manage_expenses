@@ -4,7 +4,11 @@
  *
  * @OnlyCurrentDoc
  *
- * Needs the advanced Sheets service switched on (Services, Sheets API).
+ * Needs the advanced Sheets service switched on (Services, Sheets API), and
+ * the manifest beside this file (appsscript.json), which names the only four
+ * permissions the engine asks for: this spreadsheet, files used with this
+ * script, its own timers, and sending email. It does not ask who the user
+ * is: the watchdog's address is "notify" in the private config.
  * Holds no secret and no account data: the private lists are read from the
  * "Engine Config" tab of the spreadsheet it is attached to.
  *
@@ -142,7 +146,8 @@ function watchdogRun() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties();
   var config = config_(ss);
   var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
-  if (out.notify) { MailApp.sendEmail(Session.getEffectiveUser().getEmail(), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
+  // Without an address the state is still returned, and it is not marked as told.
+  if (out.notify && config.notify) { MailApp.sendEmail(String(config.notify), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
   return out.state;
 }
 // Only the triggers this engine installed, known by the function they call.

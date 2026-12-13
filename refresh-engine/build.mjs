@@ -39,5 +39,6 @@ export const buildTest = () => readFileSync(join(here, "apps-script/integration.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   writeFileSync(join(here, "dist/Code.gs"), build());
   writeFileSync(join(here, "dist/IntegrationTest.gs"), buildTest());
+  writeFileSync(join(here, "dist/appsscript.json"), readFileSync(join(here, "apps-script/appsscript.json"), "utf8"));
   console.log("wrote refresh-engine/dist/Code.gs and IntegrationTest.gs");
 }

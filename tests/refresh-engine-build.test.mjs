@@ -43,7 +43,6 @@ function standIn(tabs) {
     Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 }, computeDigest: (_, text) => [...createHash("sha256").update(text).digest()].map((b) => (b > 127 ? b - 256 : b)), formatDate: (d) => d.toISOString().slice(0, 10) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
     MailApp: { sendEmail: (to, subject, body) => log.mail.push({ to, subject, body }) },
-    Session: { getEffectiveUser: () => ({ getEmail: () => "owner@example.test" }) },
     Logger: { log() {} },
     ScriptApp: { getProjectTriggers: () => log.existing, deleteTrigger(t) { log.deleted.push(t.getHandlerFunction()); }, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
   });
@@ -52,7 +51,7 @@ function standIn(tabs) {
   return { context, sheets, log, call: (name) => vm.runInContext(`${name}()`, context), tab: (name) => sheets.find((s) => s.name === name).rows };
 }
 
-const config = { spreadsheet: "stand-in", accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } }, overdueHours: 36 };
+const config = { spreadsheet: "stand-in", accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } }, overdueHours: 36, notify: "owner@example.test" };
 const today = new Date().toISOString().slice(0, 10);
 const HEAD = ["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Account ID", "Transaction ID", "Spending status", "Currency"];
 const tabs = () => ({
@@ -73,7 +72,7 @@ test("the integration test for Google runs clean on the stand-in, and only in a 
   assert.equal(g.call("setupSyntheticSpreadsheet"), "ready");
   const results = g.call("integrationTest");
   assert.equal(JSON.stringify(results.filter((r) => r[1] !== true)), "[]", JSON.stringify(results));
-  assert.equal(results.length, 18); assert.equal(g.log.mail.length, 1);
+  assert.equal(results.length, 18); assert.equal(g.log.mail.length, 0, "the synthetic config has no address until the owner adds one");
   assert.throws(() => g.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
   // In a spreadsheet with data, or one set up for something else, it refuses.
   const real = standIn(tabs());
@@ -175,6 +174,7 @@ test("the watchdog emails once when no refresh was verified, with no figures", (
   assert.equal(g.call("watchdogRun"), "never verified");
   assert.equal(g.call("watchdogRun"), "never verified");
   assert.equal(g.log.mail.length, 1); assert.doesNotMatch(g.log.mail[0].body, /\d+\.\d\d|\$/);
+  assert.equal(g.log.mail[0].to, "owner@example.test", "the address comes from the private config");
   // Another trigger in the same project is not the engine's to remove.
   g.log.existing.push({ getHandlerFunction: () => "someoneElses" }, { getHandlerFunction: () => "refreshRun" });
   g.call("installTriggers");
@@ -203,4 +203,11 @@ test("the Sandbox collector pages to the end, talks only to the Sandbox, and nev
 test("the built file has no number written with separators, which Google's editor refuses", () => {
   assert.doesNotMatch(built, /\b\d[\d_]*_\d/);
   assert.match(built, /\/ 86400000;/);
+});
+
+test("the manifest asks for four permissions and no more; the code does not ask who the user is", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../refresh-engine/apps-script/appsscript.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifest.oauthScopes, ["https://www.googleapis.com/auth/spreadsheets.currentonly", "https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/script.send_mail"]);
+  assert.equal(manifest.runtimeVersion, "V8"); assert.equal(manifest.dependencies.enabledAdvancedServices[0].serviceId, "sheets");
+  assert.doesNotMatch(built + builtTest, /Session\.|DriveApp|UrlFetchApp|openById|GmailApp|getUi\(/);
 });

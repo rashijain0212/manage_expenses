@@ -14,7 +14,7 @@ function setupSyntheticSpreadsheet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), sheets = ss.getSheets();
   if (sheets.length !== 1 || sheets[0].getLastRow() > 0) throw new Error("Only for a new, empty spreadsheet.");
   var today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
-  var config = { spreadsheet: ss.getId(), mark: TEST_MARK, overdueHours: 36, decisions: {}, accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" }, "beta:red-b": { name: "Red Card" }, "alpha:partner": { protected: true } } };
+  var config = { spreadsheet: ss.getId(), mark: TEST_MARK, notify: "", overdueHours: 36, decisions: {}, accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" }, "beta:red-b": { name: "Red Card" }, "alpha:partner": { protected: true } } };
   var tabs = {
     "Accounts": [["Account", "Institution", "Type", "Balance USD", "Snapshot"], ["Red Card", "Alpha Bank", "Credit", 120.5, today], ["Meridian Checking", "Meridian Bank", "Bank", 900, today]],
     "Spending": [["Month", "Category", "Net USD"]], "Deadlines": [["Account", "Due date"]], "Transfers": [["Date", "Description", "Amount USD"]], "Settings": [["Key", "Value"], ["currency", "USD"]],
@@ -161,7 +161,7 @@ function integrationTest() {
     store_(ss).apply({ health: h });
     PropertiesService.getScriptProperties().setProperty("lastNotified", "current");
     var state = watchdogRun();
-    return expect(state === "overdue", state + " (an email should arrive, with no figures)");
+    return expect(state === "overdue", state + (config_(ss).notify ? " (an email should arrive, with no figures)" : " (no address in the config, so no email)"));
   });
   step("300 records in one delivery", function () {
     var before = ids().length, items = [];
