@@ -24,8 +24,14 @@ function wrap(path) {
 
 export function build() {
   const head = "// MoneySpace refresh engine for Google Apps Script.\n// Built by refresh-engine/build.mjs. Do not edit: change the modules and build again.\n\nconst __m = {};\n";
-  return head + MODULES.map(wrap).join("\n") + "\n// ---- refresh-engine/apps-script/main.js\n" + readFileSync(join(here, "apps-script/main.js"), "utf8");
+  return plain(head + MODULES.map(wrap).join("\n") + "\n// ---- refresh-engine/apps-script/main.js\n" + readFileSync(join(here, "apps-script/main.js"), "utf8"));
 }
+
+// Found on the first save in Google's editor (13 Dec 2026): its parser
+// refuses a number written with separators, such as 86_400_000, with
+// "Unexpected token ILLEGAL". The app's modules keep them; the built file
+// has them written out.
+const plain = (code) => code.replace(/\b\d[\d_]*_\d[\d_]*\b/g, (n) => n.replaceAll("_", ""));
 
 // The test file that goes beside it in a synthetic spreadsheet only.
 export const buildTest = () => readFileSync(join(here, "apps-script/integration.js"), "utf8");

@@ -199,3 +199,8 @@ test("the Sandbox collector pages to the end, talks only to the Sandbox, and nev
   await assert.rejects(collect({ clientId: "id", secret: "sandbox-secret", fetchImpl: failing }), (e) => /INVALID_API_KEYS/.test(e.message) && !/sandbox-secret/.test(e.message));
   await assert.rejects(collect({ clientId: "", secret: "" }), /No Sandbox key/);
 });
+
+test("the built file has no number written with separators, which Google's editor refuses", () => {
+  assert.doesNotMatch(built, /\b\d[\d_]*_\d/);
+  assert.match(built, /\/ 86400000;/);
+});

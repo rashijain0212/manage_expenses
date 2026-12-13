@@ -339,7 +339,7 @@ function section(row) {
 // account, or null when it cannot be told.
 const PAIR_DAYS = 5;
 function moneyMoved(rows, month, accountOf = () => null) {
-  const day = (d) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
+  const day = (d) => Date.parse(`${d}T00:00:00Z`) / 86400000;
   const known = rows.filter((r) => r.date && r.amount !== null && r.amount !== 0);
   const reversed = known.filter((r) => r.kind === "reversal"), plain = known.filter((r) => r.kind !== "reversal");
   const outs = plain.filter((r) => r.amount > 0).sort((a, b) => a.date.localeCompare(b.date)), ins = plain.filter((r) => r.amount < 0);
@@ -1067,11 +1067,11 @@ const { TABS } = __m.schema;
 const FINANCE_FILE = "finance.json";
 const FORMAT = "moneyspace-finance";
 const SCHEMA = 1;
-const MAX_RECORDS = 50_000, MAX_FIELDS = 80, MAX_TEXT = 4_000;
+const MAX_RECORDS = 50000, MAX_FIELDS = 80, MAX_TEXT = 4000;
 // Column names across one table, and the length of a name. Without these a
 // small file could describe a table too wide to hold in memory.
 const MAX_COLUMNS = 200, MAX_NAME = 80;
-const MAX_FILE_BYTES = 20_000_000;
+const MAX_FILE_BYTES = 20000000;
 const KEYS = TABS.map((t) => t.key);
 const REQUIRED = TABS.filter((t) => !t.optional).map((t) => t.key);
 
@@ -1726,7 +1726,7 @@ const emptyState = () => ({ engine: ENGINE_VERSION, revision: 0, digest: "", cla
 const copy = (v) => JSON.parse(JSON.stringify(v));
 // Keys in a fixed order, so the same data always gives the same text.
 const canonical = (v) => JSON.stringify(v, (_, x) => (x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
-const dayNumber = (iso) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 86_400_000);
+const dayNumber = (iso) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 86400000);
 const apart = (a, b) => Math.abs(dayNumber(a) - dayNumber(b));
 const dateOf = (record) => String(record.Date ?? "");
 // A record's signed cents. Older rows may hold a purchase or refund as its size, with the type giving the direction.
@@ -2358,7 +2358,7 @@ function summaryOf(doc, state, today, config, now) {
 // The watchdog. It runs on its own timer and needs no delivery to arrive.
 // Returns the state to show and whether to tell the owner (only when it changes).
 function watchdog(health, { now, overdueHours = 36, lastNotified = "" }) {
-  const age = (t) => (t ? (Date.parse(now) - Date.parse(t)) / 3_600_000 : Infinity);
+  const age = (t) => (t ? (Date.parse(now) - Date.parse(t)) / 3600000 : Infinity);
   let state = "current", message = "The finance data is current.";
   if (!health || !health.lastVerifiedAt) { state = "never verified"; message = "No refresh has been verified yet."; }
   else if (age(health.lastVerifiedAt) > overdueHours) { state = "overdue"; message = `No verified refresh for ${Math.floor(age(health.lastVerifiedAt))} hours. The last verified data is still in place.`; }
