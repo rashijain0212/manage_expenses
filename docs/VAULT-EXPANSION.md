@@ -480,3 +480,42 @@ Unit (fake Drive): the test copy, handed the real Vault's file ID, is refused on
 
 Not tested: any of this in Safari or on an iPhone; against real Google Drive; with the live v34 release as the other copy.
 
+## 17. Test copy deployed (2026-12-13) and the acceptance checklist
+
+**Deployment.** On the owner's approval the test repository was made public and Pages turned on (branch `main`, root). Before the change its history was audited again with the newest commit included: 3 commits, 58 blobs, no hit; its head is byte-identical to a fresh build from `79df2ab`. After the build, all 49 served files were compared with that build: identical. The test copy's cache is `moneyspace-staging-v38`. Production was not touched: `main` is `d9d77a6`, served cache `moneyspace-shell-v34`.
+
+Address: the owner's GitHub Pages address followed by `/moneyspace-automation-test/`.
+
+**The real Vault file before any test** (read in Google Drive's own page): one file named `vault.enc.json`, in the folder MoneySpace, 6 KB, last modified 12 December 2026 at 2:09 PM, private to the owner. No folder named MoneySpace-Staging existed. After the tests these must read the same, and Drive's version history for the file must show no new version. Its ciphertext was not downloaded or hashed; size, modified time and version history are the evidence.
+
+**Not done by Claude:** signing in. Google's sign-in window opens only from the owner's own click, so the real-Drive run below is the owner's.
+
+### Checklist (invented records, a new test passphrase, the synthetic archive only)
+
+Mac, Safari:
+1. Open the address. The red line "Test copy. Invented records only." must show. If it does not, stop.
+2. Continue with Google. Sample figures appear (never your own).
+3. Vault → Create a new vault → a new test passphrase (not your real one).
+4. Add one record by hand: any invented bank name and number. Save.
+5. In Google Drive: a folder **MoneySpace-Staging** now holds `vault.staging.enc.json`. In folder **MoneySpace**, `vault.enc.json` still shows 6 KB and 12 Dec, 2:09 PM.
+6. Open `credential-vault/MoneySpace-Credential-Vault.html` from disk. Create a vault there, import the synthetic archive (`tests/fixtures-archive/synthetic-archive.json`, passphrase in ChatGPT's note), then Reference file → make the file with another test passphrase.
+7. Back in the test copy: Vault → Backup and passphrase → Import a reference file → choose it, type its passphrase → Import. Expect "Imported and read back" and 4 records in all.
+8. Import the same file again. Expect nothing added.
+9. Lock.
+
+iPhone, Safari:
+10. Open the same address. Red line shows. Continue with Google.
+11. Vault → Already have a vault? → find it → unlock with the test passphrase. Expect the same 4 records, same values.
+12. Change one detail of one record. Save. Lock.
+13. Share → Add to Home Screen. Open "MS TEST" from the Home Screen, sign in, unlock. Expect the 4 records with the change.
+
+Both:
+14. Mac: lock and unlock. Expect the iPhone's change.
+15. Both unlocked. Save a change on the Mac. Without reloading, save a different change on the iPhone. Expect the iPhone to say the stored vault changed and to save nothing.
+16. On the iPhone, start a save or an unlock and switch to another app at once. Come back: the Vault must be locked, nothing half-saved.
+17. Wrong passphrase on either device: refused.
+18. Mac: Download encrypted backup; delete one record; Restore a backup with that file. Expect the record back, no duplicates.
+19. Open the real MoneySpace in the same browser. Your own figures, your own Vault, your own settings, all as before. In Drive, `vault.enc.json` still 6 KB, 12 Dec 2:09 PM (unless you yourself saved in the real Vault since).
+
+Report each number as pass or fail. A fail at 1, 5 or 19 means stop and tell Claude before anything else.
+
