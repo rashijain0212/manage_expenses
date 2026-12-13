@@ -1,0 +1,271 @@
+# MoneySpace: making the refresh reliable
+
+Feasibility assessment and plan. Written 2026-12-13. Nothing here is built, deployed or tested unless a line says so. The Vault freeze is not affected.
+
+Goal: the finance data stays correct and current at no added monthly cost, and a failed or missing refresh is detected by a machine, not by reading an AI's daily message.
+
+## 1. Short answer
+
+1. A deterministic JavaScript engine in Google Apps Script, attached to the private spreadsheet, is feasible and free. It can validate, reconcile, write, read back and keep a health record. It cannot make a write to several tabs atomic, and it cannot stop another writer (section 6).
+2. The engine does not need to know where the data came from. Every source delivers to one staging format. So the engine can be built and tested with invented data before the source question is settled.
+3. The source question is open. Two candidates, neither proven end to end:
+   - ChatGPT writes raw snapshots to staging tabs. Reads are proven by ChatGPT's own test; a complete unattended staged delivery is not.
+   - A collector calls a bank-data API directly (Plaid first, SnapTrade for brokerages, Teller as a fallback). The free plans exist; whether each of the owner's institutions works on them is untested.
+4. Recommended order: staging contract and engine first (source-neutral, synthetic data), in shadow mode beside the current refresh; test the direct API in its sandbox in parallel; link one real institution only after the duplicate-link guard exists.
+
+## 2. What was checked, and how
+
+| Claim | Status | Source |
+| --- | --- | --- |
+| The repository has checks for the Drive `finance.json` path (`src/datastore.mjs`: `checkStore`, `regressions`) | Read in the code | this repository |
+| Nothing in the repository checks the spreadsheet write the refresh does today | Read in the code | this repository |
+| ChatGPT's finance connector returns accounts and balances; its spreadsheet connector returns the spreadsheet's metadata | Reported by ChatGPT, not seen by Claude | ChatGPT, 2026-12-13 |
+| ChatGPT can retrieve transactions with complete pagination in a scheduled run | Not tested | |
+| ChatGPT's scheduled run can write a complete snapshot to staging tabs | Not tested | |
+| Apps Script limits in section 7 | Read on Google's pages, 2026-12-13 | developers.google.com/apps-script |
+| Apps Script has no `import`/`export` | Read on Google's page | V8 runtime guide |
+| Edits made by a script or through the API do not fire spreadsheet triggers | Read on Google's page | triggers guides |
+| Plaid, Teller, SnapTrade free plan terms in section 4 | Read on each company's pages, 2026-12-13; gaps listed | their sites |
+| Any of the owner's institutions works through Plaid, Teller or SnapTrade | Not tested | |
+| Apps Script can present a client certificate to an outside API | Not verified; believed not possible | |
+
+Claude cannot use ChatGPT's connectors or its scheduled tasks. Every line about them is ChatGPT's to test.
+
+## 3. Design
+
+```
+source A: ChatGPT finance connector ─┐
+source B: collector calling a bank API ─┼─► staging tabs (raw, append-only)
+                                         │
+                                         ▼
+                        engine (Apps Script, deterministic JavaScript)
+                        validate ► reconcile ► propose ► check ► commit ► read back
+                                         │
+                      ┌──────────────────┼──────────────────┐
+                      ▼                  ▼                  ▼
+               verified tabs      Refresh Health      Refresh Runs (log)
+               (what the app      (one record)        
+                reads today)
+                                         ▲
+                        watchdog (separate time trigger): overdue, stale, stuck
+```
+
+Rules that follow from the owner's standing rules:
+
+- The AI retrieves and explains. It does not compute a balance, a monthly total, a net refund or a pass/fail.
+- A run that fails any check changes nothing in the verified tabs.
+- No balance is written as 0 when it is unknown. No source silence is read as "no spending".
+- Manual corrections, finished months, and accounts outside scope are protected by lists, not by judgment.
+- No payment, no order, no change to sharing. Read-only connections only.
+- Real records, account identifiers, the lists of protected accounts and every secret stay out of this repository.
+
+### 3.1 Staging contract (the same for every source)
+
+Two tabs, plain-text cells, append-only. The engine never edits them except to mark a run as consumed.
+
+`Staging Runs`, one row per delivery:
+
+| Field | Meaning |
+| --- | --- |
+| `run_id` | Unique per delivery. Time plus a random part. |
+| `source` | Which source and which version of its instructions or code. |
+| `started_at`, `finished_at` | UTC. |
+| `accounts_expected`, `accounts_returned` | Coverage. A missing account is listed by its stable identifier. |
+| `records_declared` | Count per kind: balances, transactions, holdings, liabilities, report. |
+| `pages` | For each paged request: pages fetched and whether the last page was reached. |
+| `complete` | Written last. A run without it is not read. |
+
+`Staging Records`, one row per record:
+
+| Field | Meaning |
+| --- | --- |
+| `run_id` | Links to the run. |
+| `kind` | balance, transaction, holding, liability, report. |
+| `source_id` | The source's own stable identifier for the record. |
+| `account_id` | The source's stable identifier for the account. |
+| `as_of` | The date the source says the value is for. Never the time of the run. |
+| `payload` | The record as one line of JSON text, unchanged from the source. |
+
+Why JSON text in one cell: a spreadsheet cell changes what it is given (leading zeros, long numbers, dates). Text does not move.
+
+The engine accepts a run only if `complete` is present, the rows counted equal `records_declared`, every paged request reached its last page, and every payload parses.
+
+### 3.2 Engine stages
+
+1. Take the script lock. If another run holds it, stop.
+2. If the journal says a commit was interrupted, recover first (section 8).
+3. Find accepted runs not yet consumed. None: record "nothing to do" and stop.
+4. Read the verified tabs and compute their digest. Compare with the digest stored at the last commit. A difference outside the columns reserved for manual corrections means another writer changed verified data: stop and flag it.
+5. Normalise staged records to the app's existing record shapes.
+6. Merge: a `source_id` already known updates nothing but fields the source owns; an unknown one is added; nothing is removed.
+7. Reconcile: for each account with a balance and transactions, compare the movement in the balance with the transactions between the two dates. Any difference not explained by a pending or dated-outside item is reported as an amount, per account.
+8. Protected-record checks (section 5.2).
+9. Build the proposal: the exact new content of each tab that changes.
+10. Check the proposal with the same functions the app uses (`checkStore`, `regressions`) plus the new ones.
+11. Shadow mode: write the proposal and a difference report to `Proposed` tabs and stop. Commit mode: write the journal, write the tabs, read every written range back and compare cell by cell, store the new digest, close the journal.
+12. Write `Refresh Health` and one row in `Refresh Runs`.
+
+Running the engine twice on the same staged run produces the same proposal and, in commit mode, no second change.
+
+### 3.3 One rule set
+
+Apps Script has no modules, so the engine cannot import `src/datastore.mjs`. A small build script joins the shared modules and the engine into one Apps Script file, the way the offline credential tool is built. A test fails if the built file is not what the build produces from the current sources. The checks are written once, tested once in Node, and run unchanged in both places.
+
+`src/datastore.mjs` imports the tab list from `src/schema.mjs`, which pulls in the app's parsing modules. The tab list will be moved to a module with no imports so the engine carries only what it needs. Behaviour in the app does not change; the existing tests cover it.
+
+### 3.4 Health record and watchdog
+
+`Refresh Health` holds one record, written by code only: state (current, overdue, failed, writing, changed outside the engine), time of the last committed run, time of the last delivery, coverage, pages complete, duplicate identifiers, reconciliation difference per account, protected-record result, read-back result, the run's identifier.
+
+The watchdog is a second time trigger that does not depend on any delivery arriving. It marks the record overdue when no committed run exists inside the agreed window, stale when an account's `as_of` is older than its limit, and stuck when the state has been "writing" for longer than a run can take. It sends the owner one email per change of state, with states and counts and no amounts. Google also emails the owner when a trigger fails on its own; that is a second, independent signal.
+
+Showing the record in the app is a change to the app. It is listed in the plan and needs its own approval.
+
+## 4. Where the data comes from
+
+### 4.1 ChatGPT delivers to staging
+
+- For: no new account, no new secret, already has every connected institution and the credit report.
+- Against: one gateway. If the scheduled task does not run, nothing arrives (the watchdog reports it but cannot fix it). Whether an unattended run can page through every transaction and write several thousand cells faithfully is not shown.
+- To prove: three unattended deliveries of a synthetic snapshot to a synthetic spreadsheet, each accepted by the staging checks; then the same with real data in shadow mode.
+
+### 4.2 A collector calls a bank-data API
+
+What the companies' own pages say (read 2026-12-13):
+
+| | Plaid Trial | Teller development | SnapTrade Personal |
+| --- | --- | --- | --- |
+| Price | Free with real data | Free with real data | $0 a month, no card |
+| Limit | 10 Items. Removing one does not give the slot back | 100 enrollments, counted over all time, not active ones | 20 brokerage connections |
+| Who | New teams in the US or Canada, created on or after 15 April 2026. "Hobby project" is named as a use | Not stated | "Free for personal use" |
+| Data | Balance, Transactions, Investments, Liabilities, Statements, others | Accounts, balances, transactions | Brokerage data. The page also offers trading |
+| Extra | Registration steps are deferred until an upgrade. Paid billing starts on upgrade | Every request needs a client certificate | The pricing page shows a different free tier with 5 connections |
+
+Not stated on the pages read, so not assumed: a time limit on the Plaid Trial; a cap on calls; whether a duplicate link uses an Item; which of the owner's institutions each service reaches on its free plan; how fresh SnapTrade Personal data is; whether a SnapTrade connection can be made read-only. The Plaid help article about the Trial plan could not be opened.
+
+Consequences for the design:
+
+- **A secret with standing access to bank data.** The API secret and one access token per institution let their holder read balances and transactions at any time. This is a new risk the ChatGPT path does not have. They are kept in the script's private property store or the Mac's keychain, never in a cell, this repository, a handover, a chat or a log. Losing the spreadsheet's privacy must not expose them: the property store is separate from the cells.
+- **Linking needs a page and the secret.** The one-time link for each institution runs on the owner's Mac from a local page and a local script. Nothing is hosted.
+- **Ten Items, never returned.** A duplicate or failed link costs a slot for good. Before any real link: a list of linked institutions checked before each link, and the whole flow rehearsed in the sandbox.
+- **Where the collector runs.** Apps Script, if the API accepts plain HTTPS with a secret (Plaid, SnapTrade): the Mac can be off. Teller needs a client certificate, which Apps Script is believed not to support: Teller would run on the Mac only.
+- **Free terms can change.** The plan must work with any source removed. ChatGPT's path stays as the fallback and as an independent cross-check.
+- **No trading.** A brokerage connection is used only if it can be made read-only, and no code that can place, change or cancel an order is written.
+- **New accounts.** Creating a developer account and accepting its terms is the owner's decision and the owner's action. No bank is linked and no key is created until coverage, terms and the duplicate guard are checked.
+
+### 4.3 Recommendation
+
+Do not choose yet. Build what both need. In parallel, the owner may create the Plaid and SnapTrade accounts (no links, no keys shared), and the collector is written against Plaid's sandbox, which uses invented banks. The first real link is one low-risk institution, after the guard exists, with the engine in shadow mode.
+
+## 5. Tests
+
+### 5.1 Regression tests (Node, synthetic records, in this repository)
+
+| Case | Expected |
+| --- | --- |
+| Same transaction delivered twice | One record |
+| Same run processed twice | No change the second time |
+| Source returns no transactions | No change; not read as zero spending |
+| Source returns part of the history | Existing history kept; coverage says partial |
+| Balance missing | Last verified balance kept with its own date; never 0 |
+| Refund received | Net spending reduced once |
+| Card repayment | Not an expense |
+| Transfer between own accounts | Not spending, not income |
+| Manual classification exists | Kept |
+| Record for an account outside scope | Whole run refused |
+| Finished month would lose a record | Run refused |
+| Two different records share an identifier | Run refused |
+| Paged request did not reach its last page | Run not accepted |
+| Run without its `complete` marker | Not read |
+| Declared count differs from rows found | Run not accepted |
+| Verified tabs changed since the last commit | Run stops; state "changed outside the engine" |
+| Write interrupted after the first tab | Next run restores or finishes; never half-applied |
+| No delivery inside the window | Watchdog sets overdue |
+| Credit report unchanged | Existing dated report kept |
+| Pending transaction later posts with a new identifier | One record, per the source's stated rule; tested per source |
+| Payload has a long number, a leading zero, a date-like text | Stored and read back unchanged |
+
+The owner's real corrections (the history fixes ChatGPT listed) become private test cases run on the owner's Mac against a private file. Their shapes, with invented names and amounts, go in the repository.
+
+### 5.2 Private lists
+
+Kept in a configuration tab or the script's property store, not in code: tabs and columns the engine may write; account identifiers in scope; accounts never written (the India tabs, the spouse's accounts); columns reserved for manual corrections; the overdue window and staleness limit per account.
+
+### 5.3 Apps Script tests
+
+The engine's logic is tested in Node against a stand-in for the spreadsheet. The parts only Google can show (triggers firing, the lock, limits, read-back on a real spreadsheet, the email) are tested on a separate synthetic spreadsheet with invented records. Each result is labelled unit, stand-in, real Apps Script, or real data.
+
+## 6. Threat model
+
+| Threat | Effect | Answer | What remains |
+| --- | --- | --- | --- |
+| AI writes a wrong figure | Wrong balance or total shown | AI writes staging only; the engine computes | The AI's connector can still technically write any tab. See next row |
+| Another writer changes verified tabs (the AI, an old automation, a slip of the hand) | Verified data altered without checks | Digest compared at every run; state shown; run stops | Detected at the next run, not prevented. The owner's account cannot be locked out of its own spreadsheet |
+| Partial or cut-off delivery | Missing records read as "none" | `complete` marker, declared counts, last-page evidence | A source that declares wrong counts consistently |
+| Source repeats or renumbers records | Duplicates | Stable `source_id`; per-source rule for pending-to-posted | A source that changes identifiers without notice shows as a reconciliation difference |
+| Two engine runs at once | Double write | Script lock | None known |
+| Edit lands between the engine's read and write | Lost edit | Digest rechecked immediately before writing; small window | Not atomic. A write inside that window is possible and is caught at the next run |
+| Write stops halfway | Tabs disagree | Journal, copies taken before writing, recovery first on the next run | The app could read during the write: it must treat state "writing" as "wait" |
+| Engine bug | Wrong data passes | Tests, shadow mode for seven days, copies kept for rollback | Bugs the tests do not imagine |
+| Bank API secret or token leaks | Standing read access to accounts | Private property store or keychain; never in cells, repository, logs; rotate and unlink procedure written before the first link | Anyone who can open the script editor as the owner can read the store |
+| Spreadsheet shared by mistake | All finance data exposed | The engine never changes sharing; watchdog can report the sharing state if the needed permission is acceptable | A share made by the owner's account is not blocked |
+| Script given broad permissions | A compromised script reaches other files | Script limited to its own spreadsheet where possible; the collector adds only outside requests to the API's address | The permission set must be reviewed on the consent screen before accepting |
+| Private data in the public repository | Exposure | Synthetic fixtures; private lists outside code; staged-diff privacy check before each commit | Human error |
+| Email alert leaks figures | Exposure in mail | States and counts only | None known |
+| Free plan ends or changes | Source lost, or a charge | No card on file where avoidable; engine works with any source removed | The owner may have to drop a source |
+| Trading through a brokerage connection | Unwanted order | Read-only connection or none; no order code | Depends on the service offering read-only access: unverified |
+
+## 7. Limits (free Google account)
+
+| Limit | Value | Planned use (estimates, to be measured on the synthetic spreadsheet) |
+| --- | --- | --- |
+| One execution | 6 minutes | Target under 1 minute for a run with a day's data. A full-history rebuild is split across runs |
+| All triggers together | 90 minutes a day | A check every 15 minutes is 96 runs; idle runs must stay near seconds. Budget: under 20 minutes a day |
+| Triggers | 20 per user per script | 3: engine, watchdog, collector |
+| Email | 100 recipients a day | A few, on change of state |
+| Property store | 9 KB a value, 500 KB in all | Digests, journal pointer, lists, secrets. Not record data |
+| Outside requests | 20,000 a day | A collector: tens |
+| Spreadsheet size | 20 million cells | Staging is trimmed after a run is committed and its copy period ends |
+
+When a limit is hit the script throws and stops. The watchdog and Google's failure email report it. Triggers do not fire on edits made by scripts or through the API, so the engine checks on a timer; a time trigger's minute is chosen by Google within its hour.
+
+## 8. Recovery
+
+- **Before every commit:** the tabs about to change are copied to hidden dated tabs, and the journal records the run, the tabs, and the digests before and after.
+- **Interrupted commit:** the next run sees an open journal. If the tabs match the "after" digests it closes the journal. Otherwise it restores the copies, verifies the "before" digest, and marks the run failed. It never continues a half-written commit by guessing.
+- **Bad commit found later:** restore the dated copies for that run; the spreadsheet's own version history is the second line. Copies are kept for an agreed number of days.
+- **Engine misbehaves:** remove its triggers. The verified tabs stay as they are and the app keeps reading them. The current refresh is unchanged until the switch is approved.
+- **Secret exposed:** rotate the API secret, remove the linked institutions at the provider, delete the stored tokens. Written as a checklist before the first real link.
+- **Staging corrupted:** staging is input only. Clear it; the next delivery fills it.
+
+## 9. Acceptance criteria
+
+Each is shown, with the kind of test stated, before the engine may write verified tabs:
+
+1. Every case in 5.1 passes in Node on synthetic records.
+2. The built Apps Script file equals the build from the current sources; the shared checks give the same results in Node and in Apps Script on the same inputs.
+3. On the synthetic spreadsheet: lock, timer, read-back, interrupted-write recovery, watchdog overdue and email, each performed.
+4. Measured run times fit section 7 with a margin of at least four times.
+5. The source in use delivers three unattended complete runs in a row.
+6. Seven days in shadow mode on real data: each day the proposal equals what the current refresh wrote, or every difference is explained and agreed.
+7. The private lists exist and a record outside them is refused in a real run.
+8. No real record, identifier or secret in the repository; the privacy check is clean.
+9. The owner approves the switch. Until then the engine writes `Proposed` tabs only.
+
+For a direct API source, also: the duplicate-link guard shown in the sandbox; the secret-handling and rotation checklist written; one institution linked and compared with ChatGPT's figures for a week before a second is linked.
+
+## 10. Plan
+
+| Step | Who | Needs |
+| --- | --- | --- |
+| 1. Agree this document and the staging contract | Owner, ChatGPT | |
+| 2. Engine core and the 5.1 tests in Node, synthetic data; shared-check build | Claude | Step 1 |
+| 3. Synthetic spreadsheet with the script attached; real Apps Script tests | Owner creates and authorises; Claude supplies the file and the test list | Step 2 |
+| 4a. ChatGPT delivers synthetic snapshots unattended, three times | ChatGPT | Step 1 |
+| 4b. Collector against Plaid's sandbox; duplicate-link guard | Claude | Owner's decision to open the account |
+| 5. Private lists written | Owner with ChatGPT | Step 1 |
+| 6. Shadow mode on the real spreadsheet, seven days | Owner installs; all review | Steps 3, 4a or 4b, 5 |
+| 7. Health record shown in the app | Claude, after approval | Step 6 |
+| 8. Switch: engine commits, old refresh stops writing verified tabs | Owner approves | Section 9 complete |
+
+Steps 2 and 4b write code in this repository on a branch; nothing is deployed and the live app does not change. Steps 3 and 6 add tabs and a script to a spreadsheet and are the owner's to do or approve.
