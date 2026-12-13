@@ -847,7 +847,7 @@ Privacy: the report holds real figures. The command refuses to write it inside a
 | Spending | By month and by category, from the records, in whole cents |
 | How records are counted | Per month: spending, review, repayments, income, transfers, left out. This is where a repayment counted as spending, or income counted as a refund, shows |
 | Money between own accounts | Pairs, matched cents, unpaired out and in, for repayments and for transfers and investment funding |
-| Hand-kept summary | The Spending tab against the records of the same copy. Neither is assumed right |
+| Hand-kept summary | The Spending tab against the records of the same copy, both ways: different figures, a category only the summary lists, and a category (or whole month) only the records have. "Not listed" is reported as empty, never as zero. Neither side is assumed right. The report and the screen also give the coverage month by month, in counts: which side has the month, and how many categories are equal, different, or on one side only |
 | Statements | Statement balance, minimum payment, due date, the pay-by date in the tab |
 | Payment reminder | The engine's date, and that it is the due date less two calendar days |
 | Totals | Cash, investments, debt, loans, net worth |
@@ -864,7 +864,7 @@ Dates alone prove nothing. A later snapshot time or a later transaction date doe
 
 A total is settled with its records only when they explain it to the cent. How records were counted, money moved, and totals that cannot be tied exactly each need a reason of their own.
 
-Items to look at are not differences between the copies but still have to be seen: every decoder warning, every case of the same account, day, amount and wording more than once, a summary month the records do not cover, accounts with no balance. Each needs `{ "reviewed": true, "note": "..." }` in the decisions file.
+Items to look at are not differences between the copies but still have to be seen: every decoder warning, every case of the same account, day, amount and wording more than once, a summary month the records do not cover, an empty summary tab when one copy is checked on its own, filled cells the file format cannot hold, accounts with no balance. Each needs `{ "reviewed": true, "note": "..." }` in the decisions file.
 
 Accepted means all of: no unresolved difference; no engine defect (those are fixed and the comparison run again); no transaction identifier used twice; no protected tab changed or missing; nothing to look at left unreviewed. Settled means accepted and nothing still waiting for a later comparison. A difference can be recorded as an error in the existing data: the engine is never changed to reproduce it.
 
@@ -872,7 +872,7 @@ Also compared since the review of `c032a46`: every column of an account's row (o
 
 Limits, said plainly: the existing spreadsheet has no US holdings tab, so holdings are checked against balances and, between two engine files, one by one; there is nothing hand-kept to compare a single holding with. Pending transactions are never staged by the engine, so "pending versus posted" is a class the owner assigns, not one the tool can prove.
 
-Tests: 12 on invented data, and 13 on the file reader. They include the cancelling pair, a one-cent difference followed through to its month, a repayment counted as spending, a refund with the wrong sign, a changed India tab, a repeated identifier, and the command writing outside the repository.
+Tests: 15 on invented data, and 13 on the file reader. They include the cancelling pair, a one-cent difference followed through to its month, a repayment counted as spending, a refund with the wrong sign, a changed India tab, a repeated identifier, and the command writing outside the repository.
 
 ### 19.4 Stage 2: design only, not started
 

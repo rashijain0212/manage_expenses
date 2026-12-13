@@ -31,7 +31,7 @@ export function derive(doc, today, config = {}, state = {}) {
     if (!isSpending(r)) continue;
     const m = (months[month] = months[month] ?? { netCents: 0, records: 0, categories: {} });
     m.netCents += signed(r); m.records += 1;
-    m.categories[r.category || "Uncategorised"] = (m.categories[r.category || "Uncategorised"] ?? 0) + signed(r);
+    m.categories[r.category || "Uncategorized"] = (m.categories[r.category || "Uncategorized"] ?? 0) + signed(r);
   }
 
   // Where the summary tab and the records give different figures for a

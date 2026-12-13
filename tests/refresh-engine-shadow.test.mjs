@@ -188,8 +188,11 @@ test("a protected tab that is not the same, or an identifier used twice, stops a
 
 test("one copy alone: the summary is set against the records; repeats and decoder warnings must be looked at before acceptance", () => {
   const alone = (change, extra = {}) => compare({ baseline: book(change), today: TODAY, hash, ...extra });
-  assert.equal(alone().accepted, true);
-  const change = (s) => { s.Spending.push(["2026-12", "Groceries", 80, "Red Card"], ["2026-12", "Shopping", 18.25, "Red Card"], ["2026-12", "Travel", 40, "Red Card"]); tx(s).push(row("g-9", "2026-12-05", "CORNER GROCER 12", 50, "Groceries")); };
+  // An empty summary with records present is not a pass: nothing was compared.
+  const nothing = alone();
+  assert.equal(nothing.accepted, false); assert.deepEqual(nothing.differences, []);
+  assert.deepEqual(nothing.toLookAt.map((x) => x.what), ["the summary tab is empty, so nothing was compared with the records"]);
+  const change = (s) => { s.Spending.push(["2026-11", "Groceries", 31.4, "Red Card"], ["2026-12", "Groceries", 80, "Red Card"], ["2026-12", "Shopping", 18.25, "Red Card"], ["2026-12", "Travel", 40, "Red Card"]); tx(s).push(row("g-9", "2026-12-05", "CORNER GROCER 12", 50, "Groceries")); };
   const r = alone(change);
   const gap = r.differences.filter((d) => d.area === "summary tab against the records");
   assert.deepEqual(gap.map((d) => [d.key, d.baseline]), [["baseline: 2026-12|Groceries", { summaryCents: 8000, recordsCents: 12950 }], ["baseline: 2026-12|Travel", { summaryCents: 4000, recordsCents: 0 }]], "a category only the summary has is compared too");
@@ -204,6 +207,47 @@ test("one copy alone: the summary is set against the records; repeats and decode
   assert.equal(all.accepted, true); assert.equal(all.settled, true);
   // A review with no note is not a review.
   assert.equal(alone(change, { decisions: { ...reasons, [twin.id]: { reviewed: true, note: "" }, [warned[0].id]: { reviewed: true } } }).counts.notReviewed, 2);
+});
+
+test("a category or a whole month the records have and the summary does not list is a difference, and coverage counts every month", () => {
+  const r = compare({ baseline: book((s) => {
+    s.Spending.push(["2026-09", "Groceries", 12, "Red Card"], ["2026-12", "Groceries", 79.5, "Red Card"], ["2026-12", "Gifts", 0, "Red Card"]);
+    tx(s).push(row("z-1", "2026-12-09", "PINE STREAM TV", 9, "Subscriptions"), row("z-2", "2026-12-10", "PINE STREAM TV", 9, "Subscriptions", "Refund"), row("u-1", "2026-12-10", "STILLWATER GYM", 7, ""));
+  }), today: TODAY, hash });
+  assert.deepEqual(r.differences.map((d) => [d.area, d.key, d.baseline]), [
+    ["summary tab against the records", "baseline: 2026-11|Groceries", { summaryCents: null, recordsCents: 3140 }],
+    ["summary tab against the records", "baseline: 2026-12|Shopping", { summaryCents: null, recordsCents: 1825 }],
+    ["summary tab against the records", "baseline: 2026-12|Uncategorized", { summaryCents: null, recordsCents: 700 }],
+  ], "not listed is null, never a zero");
+  const c = r.summaryCoverage.baseline;
+  assert.deepEqual([c.summaryMonths, c.recordMonths, c.inBoth, c.summaryOnlyMonths, c.recordsOnlyMonths, c.monthsInNeither], [2, 2, 1, 1, 1, ["2026-10"]]);
+  assert.deepEqual(c.categories, { equal: 1, different: 0, summaryOnly: 1, recordsOnly: 3, zeroOnOneSide: 2 });
+  assert.deepEqual(c.months.map((m) => [m.month, m.inSummary, m.inRecords, m.spendingRecords]), [["2026-09", true, false, 0], ["2026-11", false, true, 1], ["2026-12", true, true, 7]]);
+  assert.equal(r.summaryCoverage.candidate, null);
+  assert.deepEqual(r.toLookAt.filter((x) => /do not cover/.test(x.what)).map((x) => x.key), ["baseline: 2026-09"]);
+  // On screen: months and counts, no amount and no category name.
+  assert.deepEqual(outline(r).summaryCoverage, r.summaryCoverage);
+  assert.doesNotMatch(JSON.stringify(outline(r)), /3140|1825|Groceries|Shopping|GROCER|Red Card/);
+});
+
+test("both copies are checked against their own records, and cells the file cannot hold are raised", () => {
+  const full = (s) => s.Spending.push(["2026-11", "Groceries", 31.4, "Red Card"], ["2026-12", "Groceries", 79.5, "Red Card"], ["2026-12", "Shopping", 18.25, "Red Card"]);
+  const same = compare({ baseline: book(full), candidate: book(full), today: TODAY, hash });
+  assert.deepEqual(same.differences, []); assert.equal(same.summaryCoverage.candidate.categories.equal, 3);
+  const short = compare({ baseline: book(full), candidate: book((s) => { full(s); s.Spending.pop(); }), today: TODAY, hash });
+  const gap = short.differences.filter((d) => d.area === "summary tab against the records");
+  assert.deepEqual(gap.map((d) => [d.key, d.baseline, d.candidate]), [["candidate: 2026-12|Shopping", null, { summaryCents: null, recordsCents: 1825 }]]);
+  const stray = compare({ baseline: book((s) => { full(s); s.Accounts[1].push("written beside the table"); }), today: TODAY, hash });
+  const left = stray.toLookAt.find((x) => /cells left out/.test(x.what));
+  assert.equal(left.key, "baseline: Accounts, column 8, 1 filled"); assert.equal(stray.accepted, false);
+});
+
+test("a blank required column in the sheet is not reported as missing, and repeats stay unresolved until reviewed", () => {
+  const r = compare({ baseline: book((s) => { s["India Deadlines"] = [["Account", "Due date", "Status"], ["Example India Bank", "", "To be confirmed"]]; tx(s).push(row("g-9", "2026-12-05", "CORNER GROCER 12", 50, "Groceries")); }), today: TODAY, hash });
+  assert.ok(!r.toLookAt.some((x) => /missing the column/.test(x.key)));
+  const twin = r.toLookAt.find((x) => x.what === "same account, day, amount and wording more than once");
+  assert.equal(twin.reviewed, false); assert.deepEqual(twin.records, ["g-2", "g-9"]); assert.equal(r.accepted, false);
+  assert.equal(r.counts.transactions[0], 7, "nothing is merged or left out");
 });
 
 test("the command reads real .xlsx files, writes the report outside any repository for the owner only, and shows counts alone", () => {

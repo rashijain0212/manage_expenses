@@ -23,7 +23,7 @@
 // The baseline is not assumed to be right: a difference can be recorded as
 // an error in the existing data, and the engine is never bent to match it.
 
-import { fromSheet, toByKey } from "../src/datastore.mjs";
+import { fromSheet, toByKey, unstored } from "../src/datastore.mjs";
 import { decode, TABS } from "../src/schema.mjs";
 import { addDays } from "../src/dates.mjs";
 import { DEFAULT_BUFFER_DAYS } from "../src/calc.mjs";
@@ -56,12 +56,41 @@ function read(book, today, config, hash) {
   const kept = book.sheets.find((x) => norm(x.name) === "engine state");
   let state = {};
   if (kept) { try { state = JSON.parse(kept.rows.map((r) => String(r[0] ?? "")).join("")) ?? {}; } catch { state = { unreadable: true }; } }
-  return { inventory, doc, model, state, figures: derive(doc, today, config, state.unreadable ? {} : state), warnings: [...model.warnings] };
+  // Filled cells the file format cannot hold, so this comparison cannot see them either.
+  const lost = unstored(byKey).map((u) => ({ ...u, tab: TABS.find((t) => t.key === u.key).name }));
+  return { inventory, doc, model, state, figures: derive(doc, today, config, state.unreadable ? {} : state), warnings: [...model.warnings], lost };
 }
 
 // What one transaction adds to spending, by month and category, by the app's own test.
-const adds = (r) => (r && r.date && r.amount !== null && isSpending(r) ? { key: `${r.date.slice(0, 7)}|${r.category || "Uncategorised"}`, cents: signed(r) } : null);
+const adds = (r) => (r && r.date && r.amount !== null && isSpending(r) ? { key: `${r.date.slice(0, 7)}|${r.category || "Uncategorized"}`, cents: signed(r) } : null);
 const contentKey = (r) => [r.account, r.date, r.amount, norm(r.description)].join("|");
+
+// What the hand-kept summary and the records each cover, month by month, in
+// counts alone. Every category of every month is in exactly one of: equal,
+// different, summaryOnly, recordsOnly, or zeroOnOneSide (one side has it at
+// zero and the other not at all: counted, and no difference in money).
+function coverageOf(copy, listed) {
+  const { sections, months: spent } = copy.figures;
+  const inSummary = new Set([...listed.keys()].map((k) => k.slice(0, 7)));
+  const all = [...new Set([...inSummary, ...Object.keys(sections)])].sort();
+  const months = all.map((month) => {
+    const found = spent[month]?.categories ?? {}, named = [...listed].filter(([k]) => k.startsWith(`${month}|`)).map(([k, cents]) => [k.slice(8), cents]);
+    const n = { equal: 0, different: 0, summaryOnly: 0, recordsOnly: 0, zeroOnOneSide: 0 };
+    for (const [category, cents] of named) n[found[category] === undefined ? (cents === 0 ? "zeroOnOneSide" : "summaryOnly") : found[category] === cents ? "equal" : "different"] += 1;
+    for (const [category, cents] of Object.entries(found)) if (!listed.has(`${month}|${category}`)) n[cents === 0 ? "zeroOnOneSide" : "recordsOnly"] += 1;
+    return { month, inSummary: inSummary.has(month), inRecords: sections[month] !== undefined, records: Object.values(sections[month] ?? {}).reduce((a, b) => a + b, 0), spendingRecords: spent[month]?.records ?? 0, categories: n };
+  });
+  // Calendar months inside the span that neither side has.
+  const absent = [];
+  if (all.length) for (let [y, m] = all[0].split("-").map(Number); ;) { const label = `${y}-${String(m).padStart(2, "0")}`; if (label > all.at(-1)) break; if (!all.includes(label)) absent.push(label); m += 1; if (m > 12) { y += 1; m = 1; } }
+  const how = (test) => months.filter(test).length;
+  return {
+    summaryMonths: inSummary.size, recordMonths: Object.keys(sections).length, inBoth: how((m) => m.inSummary && m.inRecords), summaryOnlyMonths: how((m) => !m.inRecords), recordsOnlyMonths: how((m) => !m.inSummary),
+    monthsInNeither: absent, recordsWithNoDateOrAmount: copy.model.transactions.filter((r) => !r.date || r.amount === null).length,
+    categories: Object.fromEntries(["equal", "different", "summaryOnly", "recordsOnly", "zeroOnOneSide"].map((k) => [k, months.reduce((t, m) => t + m.categories[k], 0)])),
+    months,
+  };
+}
 
 // coverage: { baseline: { "<account>": "YYYY-MM-DD" }, candidate: { ... } }, the last day each
 //   copy is known to reach for an account, from collection or a statement. Not inferred here.
@@ -173,18 +202,25 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
   }
   // ---- The hand-kept summary against the records of the same copy. Neither is assumed right.
   const sides = single ? [["baseline", A]] : [["baseline", A], ["candidate", B]];
+  const summaryCoverage = { baseline: null, candidate: null };
   const summed = (copy) => { const m = new Map(); for (const r of copy.model.summary ?? []) if (r.month && r.amount !== null) m.set(`${r.month}|${r.category}`, (m.get(`${r.month}|${r.category}`) ?? 0) + r.amount); return m; };
   for (const [side, copy] of sides) {
     const gap = (key, summaryCents, recordsCents) => differ("summary tab against the records", `${side}: ${key}`, [], side === "baseline" ? { summaryCents, recordsCents } : null, side === "candidate" ? { summaryCents, recordsCents } : null);
     for (const g of copy.figures.disagreements) gap(`${g.month}|${g.category}`, g.summaryCents, g.recordsCents);
-    // A category the summary lists and the records of that month do not have at all.
-    const uncovered = new Set();
-    for (const [key, cents] of summed(copy)) {
-      const [month, category] = key.split("|");
-      if (!copy.figures.sections[month]) { uncovered.add(month); continue; }
-      if (cents !== 0 && copy.figures.months[month]?.categories?.[category] === undefined) gap(key, cents, 0);
+    const listed = summed(copy), cover = coverageOf(copy, listed);
+    summaryCoverage[side] = cover;
+    // An empty summary has nothing to set against the records. Said once,
+    // not once per category, and never passed over when it is the whole task.
+    if (!listed.size) { if (single) review("the summary tab is empty, so nothing was compared with the records", side); continue; }
+    for (const m of cover.months) {
+      if (!m.inRecords) { review("summary month the records do not cover", `${side}: ${m.month}`); continue; }
+      const found = copy.figures.months[m.month]?.categories ?? {};
+      // A category the summary lists and the records of that month do not have at all.
+      for (const [key, cents] of listed) if (key.startsWith(`${m.month}|`) && cents !== 0 && found[key.slice(8)] === undefined) gap(key, cents, 0);
+      // A category the records have and the summary does not list: null, because
+      // "not listed" is not the same as a listed zero. Also when the whole month is absent.
+      for (const [category, cents] of Object.entries(found)) if (cents !== 0 && !listed.has(`${m.month}|${category}`)) gap(`${m.month}|${category}`, null, cents);
     }
-    for (const month of uncovered) review("summary month the records do not cover", `${side}: ${month}`);
   }
   // The hand-kept tabs themselves, copy against copy.
   if (!single) {
@@ -257,6 +293,7 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
   if (B.figures.totals.balancesMissing) review("accounts with no balance: totals are partial", String(B.figures.totals.balancesMissing));
   // What the app's decoder warned about while reading each copy: each is looked at, none is skipped.
   for (const [side, copy] of sides) for (const text of new Set(copy.warnings)) review("decoder warning", `${side}: ${text}`);
+  for (const [side, copy] of sides) for (const u of copy.lost) review("cells left out: their column has no heading, or repeats one", `${side}: ${u.tab}, column ${u.column}${u.heading ? ` (${u.heading})` : ""}, ${u.cells} filled`);
 
   // ---- Tabs that must not change: India, household, rewards, reference, and any the app does not read.
   const marksA = new Map(A.inventory.map((t) => [norm(t.tab), t]));
@@ -315,11 +352,11 @@ export function compare({ baseline, candidate = null, today, config = {}, decisi
     mode: single ? "one copy: hand-kept summary against its own records" : "two copies: baseline against candidate", today,
     inventory: { baseline: A.inventory.map(({ mark, ...t }) => t), candidate: single ? null : B.inventory.map(({ mark, ...t }) => t) },
     counts: { accounts: [A.model.accounts.length, B.model.accounts.length], transactions: [A.model.transactions.length, B.model.transactions.length], deadlines: [A.model.deadlines.length, B.model.deadlines.length], decoderWarnings: [A.warnings.length, B.warnings.length], differences: differences.length, byClass, duplicateIdentifiers: duplicateIds, protectedTabsSame: untouched, protectedTabsChanged: touched, decisionsIgnored: ignored, toLookAt: look.length, notReviewed: unreviewed, waitingForALaterComparison: waiting, confirmedSinceLastComparison: confirmed },
-    differences, toLookAt: look, blockers,
+    summaryCoverage, differences, toLookAt: look, blockers,
     // accepted: nothing is left without a reason or a review. settled: and nothing is still waiting to be seen at a later comparison.
     accepted: blockers.length === 0, settled: blockers.length === 0 && waiting === 0,
   };
 }
 
 // What may be shown on screen or pasted anywhere: states and counts, no figure, no name.
-export const outline = (report) => ({ mode: report.mode, accepted: report.accepted, settled: report.settled, blockers: report.blockers, counts: report.counts, areas: report.differences.reduce((m, d) => ({ ...m, [d.area]: (m[d.area] ?? 0) + 1 }), {}) });
+export const outline = (report) => ({ mode: report.mode, accepted: report.accepted, settled: report.settled, blockers: report.blockers, counts: report.counts, summaryCoverage: report.summaryCoverage, areas: report.differences.reduce((m, d) => ({ ...m, [d.area]: (m[d.area] ?? 0) + 1 }), {}) });

@@ -325,3 +325,48 @@ test("a Vault link opens only at a recognised password manager", () => {
   // A plain entry name is a name, not a link.
   assert.deepEqual(vaultLink("Alpha checking entry"), { url: "", blocked: false });
 });
+
+// ---- Statement-credit allowances: a third kind of cap, kept apart from the other two.
+
+const credit = (o = {}) => ({ Card: "Amber Card", "Benefit / category": "Dining credit", Rate: 10, Unit: "Statement credit USD", Status: "Verified", "Applies to": "Purchase types", "Purchase types": "Restaurants", Cap: "$10 per month; $120 per year", "Cap group": "Dining credit", "Cap type": "Statement credit", ...o });
+
+test("cap types: statement credit, spending and extra cashback are three kinds, and only an unknown one is questioned", () => {
+  const kinds = { "Statement credit": "credit", "statement credits": "credit", Credit: "credit", Spending: "spend", Purchases: "spend", "Extra cashback": "reward", "Bonus rewards": "reward", "Credit card spending": "spend", Sometimes: "", "": "" };
+  for (const [text, kind] of Object.entries(kinds)) {
+    const m = cards(credit({ "Cap type": text }));
+    assert.equal(m.benefits[0].capUnit, kind, text);
+    assert.equal(m.warnings.some((w) => /cap type/.test(w)), text === "Sometimes", text);
+  }
+});
+
+test("a fixed statement credit is listed as an amount with its own limit, and never ranked as a rate", () => {
+  const m = cards(credit(), { Card: "Amber Card", "Benefit / category": "Other purchases", Rate: 1, Unit: "%", Status: "Verified", "Applies to": "Everyday" });
+  const amber = pick(m, "Restaurants", 50000).options.find((o) => o.card === "Amber Card");
+  assert.equal(amber.rate, 1); assert.equal(amber.earned, 500, "the $10 credit is not added to the 1%");
+  const said = amber.credits.join(" ");
+  assert.match(said, /\$10\.00 .*statement credit.*a fixed amount, not a rate/i);
+  assert.match(said, /Statement credit limit: \$10 per month; \$120 per year \(how much is used is not recorded\)/);
+  assert.doesNotMatch(said, /of the cap|Cap:|other rates in the same promotion/);
+  const masked = pick(m, "Restaurants", 50000, { masked: true }).options.find((o) => o.card === "Amber Card").credits.join(" ");
+  assert.doesNotMatch(masked, /\$1\d/, "amounts stay hidden while masked");
+});
+
+test("a percentage paid as statement credit stops at the credit that is left, not at that much spending", () => {
+  const rate = (type) => cards(credit({ Rate: 5, Unit: "%", "Cap group": "", "Cap remaining": 10, "Cap type": type }), { Card: "Amber Card", "Benefit / category": "Other purchases", Rate: 1, Unit: "%", Status: "Verified", "Applies to": "Everyday" });
+  const earned = (type, amount) => pick(rate(type), "Restaurants", amount).options.find((o) => o.card === "Amber Card" && o.rate === 5)?.earned;
+  // $10 left. As credit: 5% of $200 reaches it. As spending: only the first $10 earns 5%.
+  // As extra cashback: $10 above the 1% standard rate reaches $250.
+  assert.equal(earned("Statement credit", 20000), 1000); assert.equal(earned("Statement credit", 10000), 500);
+  assert.equal(earned("Extra cashback", 20000), 1000); assert.equal(earned("Extra cashback", 30000), 1300);
+  const over = pick(rate("Statement credit"), "Restaurants", 30000).options.find((o) => o.card === "Amber Card");
+  assert.equal(over.earned, 1000); assert.match(over.conditions.join(" "), /statement credit stops at \$10\.00.*not recorded, so it is left out/);
+  const spend = pick(rate("Spending"), "Restaurants", 20000).options.find((o) => o.card === "Amber Card");
+  assert.equal(spend.earned, 50 + 190, "5% of the first $10, then 1% of the other $190");
+});
+
+test("a used-up statement credit ends neither a spending cap nor a cashback cap of the same group name", () => {
+  const m = cards(credit({ "Cap group": "Promo", "Cap remaining": 0 }), { Card: "Amber Card", "Benefit / category": "Dining rate", Rate: 4, Unit: "%", Status: "Verified", "Applies to": "Purchase types", "Purchase types": "Restaurants", "Cap group": "Promo", "Cap type": "Extra cashback", "Cap remaining": 25, Cap: "$100 extra" });
+  const amber = pick(m, "Restaurants", 5000).options.find((o) => o.card === "Amber Card");
+  assert.equal(amber.rate, 4); assert.equal(amber.earned, 200);
+  assert.doesNotMatch(amber.credits.join(" "), /Dining credit/, "the used-up credit itself is not offered");
+});

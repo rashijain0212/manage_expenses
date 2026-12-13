@@ -6,6 +6,9 @@ import { REGIONS, setting } from "../../schema.mjs";
 import { freshness } from "../../calc.mjs";
 import { VAULT_LINK, plural } from "./shared.mjs";
 
+// Which cells of the sheet the file cannot hold, so the sheet can be put right.
+const lostCells = (lost = []) => lost.map((l) => `${esc(l.tab)}, column ${l.column}: ${l.cells} filled ${l.cells === 1 ? "cell" : "cells"} under ${l.heading ? `a second “${esc(l.heading)}” heading` : "no heading"}. `).join("");
+
 export function settings(ctx) {
   const { model, today, f, mode, checkedAt, standalone, ui = {} } = ctx;
   const onDrive = ctx.source === "drive" && mode === "live";
@@ -66,7 +69,7 @@ export function settings(ctx) {
     <div role="status" aria-live="polite">
     ${m.plan ? `<div class="table-wrap"><table><thead><tr><th scope="col">Table</th><th scope="col" class="r">Sheet</th><th scope="col" class="r">File</th></tr></thead>
       <tbody>${m.plan.rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="r num">${r.sheet}</td><td class="r num${r.sheet === r.file ? "" : " bad-text"}">${r.file}</td></tr>`).join("")}</tbody></table></div>
-      <p class="hint ${m.plan.identical ? "" : "bad-text"}">${m.plan.identical ? `Every row is carried over, and the file reads back as exactly the same data. Size: ${Math.max(1, Math.round(m.plan.bytes / 1024))} KB.` : "The file would not read back as the same data, so it cannot be created. Nothing was changed."}</p>
+      <p class="hint ${m.plan.identical ? "" : "bad-text"}">${m.plan.identical ? `Every row is carried over, and the file reads back as exactly the same data. Size: ${Math.max(1, Math.round(m.plan.bytes / 1024))} KB.` : `${lostCells(m.plan.lost)}The file would not read back as the same data, so it cannot be created. Nothing was changed.`}</p>
       ${m.plan.identical && !m.done ? (ctx.moveEnabled ? `<div class="actions"><button type="button" class="btn" data-action="move-create"${m.busy ? " disabled" : ""}>Create the files in Drive</button></div>
       <p class="hint">Google will ask which account to use. Choose the account your automatic refresh is connected to. Nothing is replaced: if that account already has a finance.json from MoneySpace, the move stops.</p>` : '<p class="hint">Creating the files is switched off in this release. This preview changes nothing.</p>') : ""}` : ""}
     ${m.busy ? '<p class="hint">Working with Google Drive.</p>' : ""}

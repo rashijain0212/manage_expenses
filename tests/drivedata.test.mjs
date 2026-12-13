@@ -23,6 +23,17 @@ test("preview: same counts on both sides and identical data, without touching Dr
   assert.ok(p.bytes > 1000);
 });
 
+test("preview: filled cells with no heading of their own are named, and stop the move before Drive is touched", async () => {
+  const odd = sheet(); odd.accounts = odd.accounts.map((r, i) => [...r, i === 0 ? "" : i === 1 ? "stray" : ""]);
+  const p = preview(odd, { now: at });
+  assert.equal(p.identical, false);
+  assert.deepEqual(p.lost, [{ tab: "Accounts", column: odd.accounts[0].length, heading: "", cells: 1 }]);
+  const drive = fakeDrive();
+  await assert.rejects(migrate("t", odd, { fetchImpl: drive.fetchImpl, now: at }), (e) => e.code === "differs");
+  assert.equal(drive.files.size, 0);
+  assert.deepEqual(preview(sheet(), { now: at }).lost, []);
+});
+
 test("move: creates finance.json and manual.json once, private, and the app then reads the same data", async () => {
   const { drive, made, where } = await setup();
   assert.deepEqual([...drive.files.values()].map((f) => f.name).sort(), ["MoneySpace", FINANCE_FILE, MANUAL_FILE].sort());
