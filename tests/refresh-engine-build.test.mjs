@@ -20,23 +20,27 @@ function standIn(tabs) {
   const sheets = Object.entries(tabs ?? {}).map(([name, rows], i) => ({ name, id: i + 1, rows }));
   const ID = "stand-in";
   let exists = tabs !== null;
-  const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [], created: [], gets: 0 };
+  const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [], created: [], gets: 0, reads: 0, quota: 0, slept: 0 };
+  // Google's limit: the next `quota` requests are refused before anything is done.
+  const limit = () => { if (log.quota > 0) { log.quota -= 1; throw new Error("Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute per user'"); } };
   const value = (c) => { const v = c.userEnteredValue; return "numberValue" in v ? v.numberValue : "boolValue" in v ? v.boolValue : v.stringValue; };
   const gone = () => { throw new Error("Requested entity was not found."); };
   // As Google returns values: rows cut at their last filled cell, empty rows at the end left out.
   const trimmed = (rows) => { const out = rows.map((r) => { const x = Array.from(r, (c) => c ?? ""); while (x.length && x[x.length - 1] === "") x.pop(); return x; }); while (out.length && !out[out.length - 1].length) out.pop(); return out; };
   const Sheets = { Spreadsheets: {
-    get(id) { if (!exists || id !== ID) gone(); log.gets += 1; return { spreadsheetId: ID, properties: { timeZone: "UTC" }, sheets: sheets.map((x) => ({ properties: { sheetId: x.id, title: x.name } })) }; },
+    get(id) { limit(); if (!exists || id !== ID) gone(); log.gets += 1; return { spreadsheetId: ID, properties: { timeZone: "UTC" }, sheets: sheets.map((x) => ({ properties: { sheetId: x.id, title: x.name } })) }; },
     create({ properties }) { if (exists) throw new Error("the stand-in holds one spreadsheet"); exists = true; log.created.push(properties.title); sheets.push({ name: "Sheet1", id: 0, rows: [] }); return { spreadsheetId: ID }; },
-    Values: { batchGet(id, { ranges }) { if (!exists || id !== ID) gone(); return { valueRanges: ranges.map((r) => { const name = r.slice(1, -1).replaceAll("''", "'"), values = trimmed(sheets.find((x) => x.name === name).rows); return values.length ? { range: r, values } : { range: r }; }) }; } },
+    Values: { batchGet(id, { ranges }) { limit(); if (!exists || id !== ID) gone(); log.reads += 1; return { valueRanges: ranges.map((r) => { const name = r.slice(1, -1).replaceAll("''", "'"), values = trimmed(sheets.find((x) => x.name === name).rows); return values.length ? { range: r, values } : { range: r }; }) }; } },
     batchUpdate({ requests }, id) {
+    limit();
     if (!exists || id !== ID) gone();
     // As Google does: one bad request and nothing is applied.
     const coming = new Set(requests.filter((r) => r.addSheet).map((r) => r.addSheet.properties.sheetId));
-    for (const r of requests) { if (r.addSheet) continue; const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id) && !coming.has(id)) throw new Error("Invalid request"); }
+    for (const r of requests) { if (r.addSheet) continue; if (r.deleteSheet) { if (!sheets.some((s) => s.id === r.deleteSheet.sheetId)) throw new Error("Invalid request"); continue; } const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id) && !coming.has(id)) throw new Error("Invalid request"); }
     if (log.failNext) { log.failNext = false; throw new Error("Service unavailable"); }
     for (const r of requests) {
-      if (r.addSheet) { sheets.push({ name: r.addSheet.properties.title, id: r.addSheet.properties.sheetId, rows: [] }); continue; }
+      if (r.deleteSheet) { sheets.splice(sheets.findIndex((x) => x.id === r.deleteSheet.sheetId), 1); continue; }
+      if (r.addSheet) { if (sheets.some((x) => x.name === r.addSheet.properties.title || x.id === r.addSheet.properties.sheetId)) throw new Error("already exists"); sheets.push({ name: r.addSheet.properties.title, id: r.addSheet.properties.sheetId, rows: [] }); continue; }
       if (r.appendCells) { const s = sheets.find((x) => x.id === r.appendCells.sheetId); for (const row of r.appendCells.rows) s.rows.push(row.values.map(value)); continue; }
       const { start, rows } = r.updateCells, s = sheets.find((x) => x.id === start.sheetId);
       rows.forEach((row, i) => row.values.forEach((c, j) => { while (s.rows.length <= start.rowIndex + i) s.rows.push([]); s.rows[start.rowIndex + i][start.columnIndex + j] = value(c); }));
@@ -48,8 +52,8 @@ function standIn(tabs) {
     Date, JSON, Math, Object, Array, String, Number, RegExp, Map, Set, Error, isNaN, parseInt, parseFloat,
     Sheets,
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-    Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 }, computeDigest: (_, text) => [...createHash("sha256").update(text).digest()].map((b) => (b > 127 ? b - 256 : b)), formatDate: (d) => d.toISOString().slice(0, 10) },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
+    Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 }, computeDigest: (_, text) => [...createHash("sha256").update(text).digest()].map((b) => (b > 127 ? b - 256 : b)), formatDate: (d) => d.toISOString().slice(0, 10), sleep: () => { log.slept += 1; } },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
     MailApp: { sendEmail: (to, subject, body) => log.mail.push({ to, subject, body }) },
     Logger: { log() {} },
     ScriptApp: { getProjectTriggers: () => log.existing, deleteTrigger(t) { log.deleted.push(t.getHandlerFunction()); }, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
@@ -83,6 +87,11 @@ test("the integration test for Google runs clean on the stand-in, in a spreadshe
   const results = g.call("integrationTest");
   assert.equal(JSON.stringify(results.filter((r) => r[1] !== true)), "[]", JSON.stringify(results));
   assert.equal(results.length, 18); assert.equal(g.log.mail.length, 0, "the synthetic config has no address until the owner adds one");
+  // Reset: the same file, back to its first state, and the tests pass again from the start.
+  assert.equal(g.call("resetSyntheticSpreadsheet"), "reset");
+  assert.equal(g.log.created.length, 1); assert.equal(g.tab("US Transactions").length, 2); assert.equal(g.tab("Test Results").length, 1);
+  assert.ok(g.sheets.some((x) => x.name === "Sheet1"), "a tab the setup did not make is left alone");
+  assert.equal(JSON.stringify(g.call("integrationTest").filter((r) => r[1] !== true)), "[]");
   // Setup again: nothing made, nothing written.
   const batches = g.log.batches;
   assert.equal(g.call("setupSyntheticSpreadsheet"), "already set up");
@@ -109,6 +118,8 @@ test("the setup and the tests refuse a file they did not mark; lists from anothe
   const real = standIn(tabs());
   assert.throws(() => real.call("setupSyntheticSpreadsheet"), /not the synthetic test spreadsheet/);
   assert.throws(() => real.call("integrationTest"), /not the synthetic test spreadsheet/);
+  assert.throws(() => real.call("resetSyntheticSpreadsheet"), /not the synthetic test spreadsheet/);
+  assert.equal(real.tab("US Transactions").length, 2);
   const filled = standIn({ Sheet1: [["something"]] });
   assert.throws(() => filled.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
   const other = standIn({ ...tabs(), "Engine Config": [[JSON.stringify({ ...config, spreadsheet: "another-file" })]] });
@@ -243,4 +254,25 @@ test("the manifest asks for three permissions and no more; the code reaches no s
   assert.deepEqual(manifest.oauthScopes, ["https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/script.send_mail"]);
   assert.equal(manifest.runtimeVersion, "V8"); assert.equal(manifest.dependencies.enabledAdvancedServices[0].serviceId, "sheets");
   assert.doesNotMatch(built + builtTest, /Session\.|DriveApp|UrlFetchApp|SpreadsheetApp|openById|GmailApp|getUi\(/);
+});
+
+test("a request refused for Google's rate limit is waited out and asked again; a run costs few reads", () => {
+  const g = standIn(tabs());
+  g.call("adoptCurrent");
+  deliver(g, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "X" })]);
+  g.log.quota = 3; // the next three requests are refused, whichever they are
+  assert.equal(g.call("refreshRun"), "SUCCESS");
+  assert.equal(g.log.slept, 3); assert.equal(g.tab("US Transactions").length, 3, "written once");
+  // An ordinary run: no look at the tab list, three reads of the values (before, just before writing, after).
+  deliver(g, "r2", [stage("r2", "transaction", "red", "n-2", today, { date: today, outflowCents: 100, description: "Y" })]);
+  const gets = g.log.gets, reads = g.log.reads;
+  assert.equal(g.call("refreshRun"), "SUCCESS");
+  assert.equal(g.log.gets - gets, 0); assert.equal(g.log.reads - reads, 3);
+  // An idle run reads once.
+  const idle = g.log.reads;
+  g.call("refreshRun");
+  assert.equal(g.log.reads - idle, 1);
+  // The limit never lifting is an error, not an endless wait.
+  g.log.quota = 99;
+  assert.throws(() => g.call("refreshRun"), /Quota exceeded/);
 });

@@ -17,6 +17,27 @@ function setupSyntheticSpreadsheet() {
   if (ss.getSheetByName(ENGINE_TABS.config)) { if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet."); return "already set up"; }
   var first = ss.titles();
   if (first.length !== 1 || values_(ss, first[0]).length) throw new Error("Only for a new, empty spreadsheet.");
+  write_(freshTabs_(ss, 1000), ss.getId());
+  ss.relearn();
+  return "ready";
+}
+
+// Puts the synthetic test file back to its first state, so the tests can be
+// run again from the start. Only in a file this setup marked. The old tabs
+// go and the new ones come in one request: all of it happens or none of it.
+function resetSyntheticSpreadsheet() {
+  var ss = book_();
+  ss.relearn();
+  if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
+  var own = Object.keys(ENGINE_TABS).map(function (k) { return ENGINE_TABS[k]; }).concat(["Accounts", "Spending", "Deadlines", "Transfers", "Settings", "US Transactions", "Test Results"]);
+  var old = ss.titles().filter(function (t) { return own.indexOf(t) >= 0; }).map(function (t) { return ss.getSheetByName(t).getSheetId(); });
+  var base = Math.max.apply(null, old.concat([1000])) + 1000;
+  write_(old.map(function (id) { return { deleteSheet: { sheetId: id } }; }).concat(freshTabs_(ss, base)), ss.getId());
+  ss.relearn();
+  return "reset";
+}
+
+function freshTabs_(ss, base) {
   var today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
   var config = { spreadsheet: ss.getId(), mark: TEST_MARK, notify: "", overdueHours: 36, decisions: {}, accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" }, "beta:red-b": { name: "Red Card" }, "alpha:partner": { protected: true } } };
   var tabs = {
@@ -27,29 +48,33 @@ function setupSyntheticSpreadsheet() {
     "Staging Runs": [__m.staging.RUN_COLUMNS], "Staging Records": [__m.staging.RECORD_COLUMNS], "Test Results": [["step", "ok", "ms", "detail"]]
   };
   var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } }; };
-  var requests = [], id = 1000;
+  var requests = [], id = base;
   Object.keys(tabs).forEach(function (name) {
     id += 1;
     requests.push({ addSheet: { properties: { sheetId: id, title: name } } });
     if (tabs[name].length) requests.push({ updateCells: { start: { sheetId: id, rowIndex: 0, columnIndex: 0 }, rows: tabs[name].map(function (r) { return { values: r.map(cell) }; }), fields: "userEnteredValue" } });
   });
-  Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
-  return "ready";
+  return requests;
 }
 
 function integrationTest() {
+  var this_ = { refreshRun: refreshRun_global_(), adoptCurrent: adoptCurrent_global_(), watchdogRun: watchdogRun_global_() };
   var ss = book_(), config = config_(ss);
   if (config.mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
   var results = [], today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd"), n = 0, red = 12050;
   var TX = "US Transactions";
-  var rowsOf = function (name) { ss.reload(); return values_(ss, name).filter(function (r) { return r.join("") !== ""; }); };
+  // Reading is rationed by Google, so the file is read again only after something was done to it.
+  var rowsOf = function (name) { return values_(ss, name).filter(function (r) { return r.join("") !== ""; }); };
+  var refreshRun = function () { var out = this_.refreshRun(); ss.reload(); return out; };
+  var adoptCurrent = function () { this_.adoptCurrent(); ss.reload(); };
+  var watchdogRun = function () { var out = this_.watchdogRun(); ss.reload(); return out; };
   // One cell written the way a person typing in the file would change it. Row and column count from 1.
-  var put = function (name, row, col, value) { Sheets.Spreadsheets.batchUpdate({ requests: [{ updateCells: { start: { sheetId: sheet_(ss, name).getSheetId(), rowIndex: row - 1, columnIndex: col - 1 }, rows: [{ values: [cell(value)] }], fields: "userEnteredValue" } }] }, ss.getId()); ss.reload(); };
+  var put = function (name, row, col, value) { write_([{ updateCells: { start: { sheetId: sheet_(ss, name).getSheetId(), rowIndex: row - 1, columnIndex: col - 1 }, rows: [{ values: [cell(value)] }], fields: "userEnteredValue" } }], ss.getId()); ss.reload(); };
   var ids = function () { return rowsOf(TX).slice(1).map(function (r) { return String(r[8]); }); };
   var txRow = function (id) { return rowsOf(TX).filter(function (r) { return String(r[8]) === id; })[0]; };
   var balance = function (name) { return rowsOf("Accounts").filter(function (r) { return r[0] === name; })[0][3]; };
   // The engine's runs open the file for themselves, so every look here is a fresh one.
-  var text = function (name) { ss.reload(); return chunks_(ss, name); };
+  var text = function (name) { return chunks_(ss, name); };
   var health = function () { return json_(text(ENGINE_TABS.health), {}); };
   var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } }; };
   var append = function (name, rows) { return { appendCells: { sheetId: ss.getSheetByName(name).getSheetId(), rows: rows.map(function (r) { return { values: r.map(cell) }; }), fields: "userEnteredValue" } }; };
@@ -64,7 +89,7 @@ function integrationTest() {
     for (var k in (extra || {})) run[k] = extra[k];
     var requests = [append(ENGINE_TABS.runs, [__m.staging.runToRow(run)])];
     if (records.length) requests.push(append(ENGINE_TABS.records, records.map(__m.staging.recordToRow)));
-    Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
+    write_(requests, ss.getId());
     ss.reload();
     return runId;
   };
@@ -120,7 +145,8 @@ function integrationTest() {
   });
   step("a batch with one bad request applies nothing", function () {
     var before = ids().length, threw = false;
-    try { Sheets.Spreadsheets.batchUpdate({ requests: [append(TX, [[today, "MUST NOT APPEAR", 1]]), { updateCells: { start: { sheetId: 987654321, rowIndex: 0, columnIndex: 0 }, rows: [{ values: [cell("x")] }], fields: "userEnteredValue" } }] }, ss.getId()); } catch (e) { threw = true; }
+    try { write_([append(TX, [[today, "MUST NOT APPEAR", 1]]), { updateCells: { start: { sheetId: 987654321, rowIndex: 0, columnIndex: 0 }, rows: [{ values: [cell("x")] }], fields: "userEnteredValue" } }], ss.getId()); } catch (e) { threw = true; }
+    ss.reload();
     return expect(threw && ids().length === before, "refused: " + threw);
   });
   step("a hand edit to a verified figure stops the engine", function () {
@@ -164,7 +190,7 @@ function integrationTest() {
   });
   step("a refresh that never came is reported", function () {
     var h = health(); h.lastVerifiedAt = new Date(Date.now() - 72 * 3600000).toISOString();
-    store_(ss).apply({ health: h });
+    store_(ss).apply({ health: h }); ss.reload();
     PropertiesService.getScriptProperties().setProperty("lastNotified", "current");
     var state = watchdogRun();
     return expect(state === "overdue", state + (config_(ss).notify ? " (an email should arrive, with no figures)" : " (no address in the config, so no email)"));
@@ -178,7 +204,7 @@ function integrationTest() {
   });
   step("an idle run", function () { return expect(refreshRun() !== "FAILED", "nothing to do"); });
 
-  Sheets.Spreadsheets.batchUpdate({ requests: [append("Test Results", [[new Date().toISOString(), "", "", "run"]].concat(results))] }, ss.getId());
+  write_([append("Test Results", [[new Date().toISOString(), "", "", "run"]].concat(results))], ss.getId());
   return results;
 }
 
@@ -195,7 +221,7 @@ function scheduledTestStart() {
   var run = __m.staging.manifest({ runId: runId, provider: "alpha", source: "scheduled test", startedAt: at, finishedAt: at, accountsExpected: ["chk"], accountsReturned: ["chk"], pages: [{ request: "t", pages: 1, reachedEnd: true }] }, records);
   var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } }; };
   var append = function (name, rows) { return { appendCells: { sheetId: ss.getSheetByName(name).getSheetId(), rows: rows.map(function (r) { return { values: r.map(cell) }; }), fields: "userEnteredValue" } }; };
-  Sheets.Spreadsheets.batchUpdate({ requests: [append(ENGINE_TABS.runs, [__m.staging.runToRow(run)]), append(ENGINE_TABS.records, records.map(__m.staging.recordToRow))] }, ss.getId());
+  write_([append(ENGINE_TABS.runs, [__m.staging.runToRow(run)]), append(ENGINE_TABS.records, records.map(__m.staging.recordToRow))], ss.getId());
   PropertiesService.getScriptProperties().setProperty("scheduledTest", JSON.stringify({ id: id, at: at }));
   installTriggers();
   return "staged " + id + "; triggers installed; check after 20 minutes";
@@ -212,6 +238,11 @@ function scheduledTestCheck() {
   var minutes = Math.round((Date.now() - Date.parse(t.at)) / 60000);
   removeTriggers();
   var line = ["scheduled trigger took a staged delivery with nobody running it", taken && ran, minutes * 60000, "taken " + taken + ", health moved " + ran + ", triggers that were installed " + own + ", minutes waited " + minutes];
-  Sheets.Spreadsheets.batchUpdate({ requests: [{ appendCells: { sheetId: sheet_(ss, "Test Results").getSheetId(), rows: [{ values: line.map(function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : typeof v === "boolean" ? { boolValue: v } : { stringValue: String(v) } }; }) }], fields: "userEnteredValue" } }] }, ss.getId());
+  write_([{ appendCells: { sheetId: sheet_(ss, "Test Results").getSheetId(), rows: [{ values: line.map(function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : typeof v === "boolean" ? { boolValue: v } : { stringValue: String(v) } }; }) }], fields: "userEnteredValue" } }], ss.getId());
   return line;
 }
+
+// The engine's own entry points, so the test can wrap them without hiding them.
+function refreshRun_global_() { return refreshRun; }
+function adoptCurrent_global_() { return adoptCurrent; }
+function watchdogRun_global_() { return watchdogRun; }

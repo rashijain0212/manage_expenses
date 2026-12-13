@@ -27,18 +27,38 @@ function hex_(text) {
 function json_(text, fallback) { try { return text ? JSON.parse(text) : fallback; } catch (e) { return fallback; } }
 
 // ---- The engine's spreadsheet, through the Sheets API only.
-var BOOK_KEY = "spreadsheetId";
+var BOOK_KEY = "spreadsheetId", META_KEY = "spreadsheetTabs";
+// Google allows 60 reads and 60 writes a minute (found on the first real
+// run, 13 Dec 2026). A request refused for that reason was not carried out,
+// so waiting and asking again is safe. Any other failure is passed on.
+function quota_(work) {
+  for (var tries = 0; ; tries += 1) {
+    try { return work(); }
+    catch (e) { if (tries >= 6 || String(e.message).indexOf("Quota exceeded") < 0) throw e; Utilities.sleep(15000); }
+  }
+}
+function write_(requests, id) { return quota_(function () { return Sheets.Spreadsheets.batchUpdate({ requests: requests }, id); }); }
 function open_(id) {
-  var meta;
-  try { meta = Sheets.Spreadsheets.get(id, { fields: "spreadsheetId,properties.timeZone,sheets.properties(sheetId,title)" }); }
-  catch (e) { throw new Error("The engine's spreadsheet cannot be opened (" + e.message + "). Nothing else is used in its place."); }
-  var ids = {}, titles = [], cache = null;
-  (meta.sheets || []).forEach(function (s) { ids[s.properties.title] = s.properties.sheetId; titles.push(s.properties.title); });
-  var has = function (name) { return Object.prototype.hasOwnProperty.call(ids, name); };
+  var props = PropertiesService.getScriptProperties();
+  var gone = function (e) { return new Error("The engine's spreadsheet cannot be opened (" + e.message + "). Nothing else is used in its place."); };
+  // The list of tabs is kept between runs, so a run costs one read less.
+  // It is thrown away whenever a tab is missing or was just added.
+  var kept = json_(props.getProperty(META_KEY) || "", null), meta = kept && kept.id === id ? kept : null;
+  var learn = function () {
+    var got;
+    try { got = quota_(function () { return Sheets.Spreadsheets.get(id, { fields: "spreadsheetId,properties.timeZone,sheets.properties(sheetId,title)" }); }); } catch (e) { throw gone(e); }
+    meta = { id: id, zone: (got.properties && got.properties.timeZone) || "Etc/UTC", tabs: (got.sheets || []).map(function (s) { return [s.properties.title, s.properties.sheetId]; }) };
+    props.setProperty(META_KEY, JSON.stringify(meta));
+  };
+  if (!meta) learn();
+  var cache = null;
+  var idOf = function (name) { for (var i = 0; i < meta.tabs.length; i += 1) if (meta.tabs[i][0] === name) return meta.tabs[i][1]; return null; };
   // Every tab in one request. Rows come back cut short at their last filled cell: they are squared off here.
   var load = function () {
+    var got, titles = meta.tabs.map(function (t) { return t[0]; });
+    try { got = quota_(function () { return Sheets.Spreadsheets.Values.batchGet(id, { ranges: titles.map(function (t) { return "'" + t.replace(/'/g, "''") + "'"; }), valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "FORMATTED_STRING" }); }); }
+    catch (e) { props.deleteProperty(META_KEY); throw gone(e); }
     cache = {};
-    var got = Sheets.Spreadsheets.Values.batchGet(id, { ranges: titles.map(function (t) { return "'" + t.replace(/'/g, "''") + "'"; }), valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "FORMATTED_STRING" });
     (got.valueRanges || []).forEach(function (r, i) {
       var rows = r.values || [], width = rows.reduce(function (w, x) { return Math.max(w, x.length); }, 0);
       cache[titles[i]] = rows.map(function (x) { var out = x.slice(); while (out.length < width) out.push(""); return out; });
@@ -46,12 +66,13 @@ function open_(id) {
   };
   return {
     getId: function () { return id; },
-    getSpreadsheetTimeZone: function () { return (meta.properties && meta.properties.timeZone) || "Etc/UTC"; },
-    titles: function () { return titles.slice(); },
+    getSpreadsheetTimeZone: function () { return meta.zone; },
+    titles: function () { return meta.tabs.map(function (t) { return t[0]; }); },
     reload: function () { cache = null; },
+    relearn: function () { learn(); cache = null; },
     getSheetByName: function (name) {
-      if (!has(name)) return null;
-      return { getSheetId: function () { return ids[name]; }, getValues: function () { if (!cache) load(); return cache[name] || []; } };
+      if (idOf(name) === null) return null;
+      return { getSheetId: function () { return idOf(name); }, getValues: function () { if (!cache) load(); return cache[name] || []; } };
     },
   };
 }
@@ -67,9 +88,10 @@ function book_() {
 // cannot be opened this throws: it does not make a replacement.
 function ensureBook_(title) {
   var props = PropertiesService.getScriptProperties(), id = props.getProperty(BOOK_KEY);
-  if (id) return open_(id);
+  if (id) { var book = open_(id); book.relearn(); return book; } // setup always looks at the file itself
   var made = Sheets.Spreadsheets.create({ properties: { title: title } }, { fields: "spreadsheetId" });
   props.setProperty(BOOK_KEY, made.spreadsheetId);
+  props.deleteProperty(META_KEY);
   return open_(made.spreadsheetId);
 }
 function sheet_(ss, name) { var s = ss.getSheetByName(name); if (!s) throw new Error('The tab "' + name + '" is missing.'); return s; }
@@ -77,10 +99,13 @@ function values_(ss, name) { var s = ss.getSheetByName(name); return s ? s.getVa
 function chunks_(ss, name) { return values_(ss, name).map(function (r) { return String(r[0] == null ? "" : r[0]); }).join(""); }
 
 function store_(ss) {
-  var seen = null;
+  var seen = null, used = false;
   return {
     read: function () {
-      ss.reload(); // every read is a fresh look at the file
+      // Every read after the first is a fresh look at the file. The first uses
+      // what this run read a moment ago for its config, if it did.
+      if (used) ss.reload();
+      used = true;
       var byKey = {};
       __m.schema.TABS.forEach(function (tab) { var rows = values_(ss, tab.name); if (rows.length) byKey[tab.key] = rows; });
       // The engine's own records. Text that is there but cannot be read is a
@@ -151,7 +176,7 @@ function store_(ss) {
       if (change.summary) column(ENGINE_TABS.summary, JSON.stringify(change.summary), SUMMARY_ROWS);
       if (change.health) column(ENGINE_TABS.health, JSON.stringify(change.health, null, 1), HEALTH_ROWS);
       if (change.audit) requests.push({ appendCells: { sheetId: sheet_(ss, ENGINE_TABS.audit).getSheetId(), rows: [{ values: [cell(change.audit.at), cell(change.audit.status), cell(JSON.stringify(change.audit))] }], fields: "userEnteredValue" } });
-      if (requests.length) Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
+      if (requests.length) write_(requests, ss.getId());
       ss.reload();
     },
   };

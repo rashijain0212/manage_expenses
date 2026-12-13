@@ -585,3 +585,21 @@ Known limits:
 4. Production: the existing spreadsheet was made by hand, so the engine cannot open it under these scopes. Moving production needs a script-made copy or a file-picker step. Not decided.
 
 Local results with option B: stand-in tests 13 pass; whole suite 323 pass, 0 fail. The stand-in now behaves like the API (rows cut at their last filled cell, "not found" for any other file).
+
+### 15.3 Option B on Google: first real runs (13 Dec 2026)
+
+Real results, script project with three scopes, commit `d1d0230`:
+
+| Step | Result |
+| --- | --- |
+| Scopes on the project's Overview page | Exactly three: `drive.file`, `script.scriptapp`, `script.send_mail` |
+| New consent screen | None shown. The three are a subset of the four granted for option A |
+| `setupSyntheticSpreadsheet` | Completed in 3 s. The script made its own spreadsheet and wrote 13 tabs in one request |
+| `integrationTest`, first run | Steps 1 to 6 passed (0.7 s to 2.5 s each). Step 7 onward failed with `Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute per user'` |
+
+The failure was the test's own doing: it re-read the file before every check, and Google allows 60 reads a minute. It was not an engine failure, and the engine stopped rather than guessing. Changes made because of it:
+
+- A request refused for the rate limit is waited out (15 s, up to six times) and asked again. A refused request was not carried out, so asking again cannot write twice. Any other failure is passed on unchanged.
+- The list of tabs is kept in Script Properties between runs. An ordinary refresh now costs three reads and one write; an idle run costs one read.
+- The test reads the file again only after something was done to it.
+- `resetSyntheticSpreadsheet` puts the marked test file back to its first state in one request, so the tests can be rerun in the same file. It refuses any file the setup did not mark and leaves alone any tab the setup did not make.
