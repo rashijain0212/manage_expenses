@@ -19,7 +19,7 @@ function standIn(tabs) {
   const log = { mail: [], batches: 0, failNext: false, triggers: [] };
   const width = (rows) => Math.max(1, ...rows.map((r) => r.length));
   const api = (s) => ({ getSheetId: () => s.id, getLastRow: () => s.rows.length, getDataRange: () => ({ getValues: () => (s.rows.length ? s.rows.map((r) => Array.from({ length: width(s.rows) }, (_, i) => r[i] ?? "")) : [[""]]) }),
-    getRange: (row, col) => ({ getValue: () => s.rows[row - 1][col - 1], setValue: (v) => { s.rows[row - 1][col - 1] = v; } }) });
+    getRange: (row, col) => ({ getValue: () => s.rows[row - 1][col - 1], setValue: (v) => { while (s.rows.length < row) s.rows.push([]); s.rows[row - 1][col - 1] = v; } }) });
   const ss = { getSheetByName: (n) => { const s = sheets.find((x) => x.name === n); return s ? api(s) : null; }, getSheets: () => sheets.map(api), getSpreadsheetTimeZone: () => "UTC", getId: () => "stand-in" };
   const value = (c) => { const v = c.userEnteredValue; return "numberValue" in v ? v.numberValue : "boolValue" in v ? v.boolValue : v.stringValue; };
   const Sheets = { Spreadsheets: { batchUpdate({ requests }) {
@@ -59,7 +59,7 @@ const tabs = () => ({
   Accounts: [["Account", "Institution", "Type", "Balance USD", "Snapshot"], ["Red Card", "Alpha Bank", "Credit", 120.5, today], ["Meridian Checking", "Meridian Bank", "Bank", 900, today]],
   Spending: [["Month", "Category", "Net USD"]], Deadlines: [["Account", "Due date"]], Transfers: [["Date", "Description", "Amount USD"]], Settings: [["Key", "Value"], ["currency", "USD"]],
   "US Transactions": [HEAD, [new Date("2026-11-20T00:00:00Z"), "CORNER GROCER 12", 31.4, "Groceries", "Purchase", "Red Card", "alpha", "red", "a-1", "Included", "USD"]],
-  "Engine State": [], "Engine Config": [[JSON.stringify(config)]], "Refresh Health": [], "Refresh Runs": [],
+  "Engine State": [], "Engine Config": [[JSON.stringify(config)]], "Refresh Health": [], "Refresh Runs": [], "Engine Summary": [],
   "Staging Runs": [RUN_COLUMNS], "Staging Records": [RECORD_COLUMNS],
 });
 function deliver(g, runId, records) {
@@ -73,7 +73,7 @@ test("the integration test for Google runs clean on the stand-in, and only in a 
   assert.equal(g.call("setupSyntheticSpreadsheet"), "ready");
   const results = g.call("integrationTest");
   assert.equal(JSON.stringify(results.filter((r) => r[1] !== true)), "[]", JSON.stringify(results));
-  assert.equal(results.length, 8); assert.equal(g.log.mail.length, 1);
+  assert.equal(results.length, 18); assert.equal(g.log.mail.length, 1);
   assert.throws(() => g.call("setupSyntheticSpreadsheet"), /empty spreadsheet/);
   // In a spreadsheet with data, or one set up for something else, it refuses.
   const real = standIn(tabs());
@@ -141,6 +141,33 @@ test("a hand edit to verified figures stops the engine on the stand-in", () => {
   assert.equal(g.call("refreshRun"), "FAILED");
   assert.equal(g.tab("US Transactions").length, 2);
   assert.equal(JSON.parse(g.tab("Refresh Health").map((r) => r[0]).join("")).state, "changed outside the engine");
+});
+
+test("on the stand-in: a state that cannot be read, or is missing, stops the run instead of starting again", () => {
+  const g = standIn(tabs());
+  g.call("adoptCurrent");
+  deliver(g, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "X" })]);
+  assert.equal(g.call("refreshRun"), "SUCCESS");
+  const state = g.tab("Engine State").map((r) => [...r]);
+  deliver(g, "r2", [stage("r2", "transaction", "red", "n-2", today, { date: today, outflowCents: 100, description: "Y" })]);
+  // Cut off mid-way.
+  g.tab("Engine State")[0][0] = String(g.tab("Engine State")[0][0]).slice(0, 40);
+  assert.equal(g.call("refreshRun"), "FAILED");
+  assert.equal(g.tab("US Transactions").length, 3);
+  assert.match(JSON.parse(g.tab("Refresh Health").map((r) => r[0]).join("")).reasons[0], /state cannot be read/);
+  // Emptied, while the audit trail shows runs.
+  g.tab("Engine State").forEach((r) => { r[0] = ""; });
+  assert.equal(g.call("refreshRun"), "FAILED");
+  assert.equal(g.tab("US Transactions").length, 3);
+  // An audit line edited by hand.
+  state.forEach((r, i) => { g.tab("Engine State")[i][0] = r[0]; });
+  const line = g.tab("Refresh Runs")[0][2];
+  g.tab("Refresh Runs")[0][2] = line.replace('"added":1', '"added":7');
+  assert.equal(g.call("refreshRun"), "FAILED");
+  // Restored: the waiting delivery is taken.
+  g.tab("Refresh Runs")[0][2] = line;
+  assert.equal(g.call("refreshRun"), "SUCCESS");
+  assert.equal(g.tab("US Transactions").length, 4);
 });
 
 test("the watchdog emails once when no refresh was verified, with no figures", () => {

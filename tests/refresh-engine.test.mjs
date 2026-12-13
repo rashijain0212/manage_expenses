@@ -7,6 +7,7 @@ import { plan, adopt, digestOf, emptyState } from "../refresh-engine/engine.mjs"
 import { run, watchdog, verifyChain } from "../refresh-engine/commit.mjs";
 import { derive } from "../refresh-engine/derive.mjs";
 import { fromPlaid, linkGuard } from "../refresh-engine/adapters/plaid.mjs";
+import { fromSnapTrade, valueCents } from "../refresh-engine/adapters/snaptrade.mjs";
 
 const hash = (text) => createHash("sha256").update(text).digest("hex");
 const copy = (v) => JSON.parse(JSON.stringify(v));
@@ -361,7 +362,7 @@ test("an edit that lands while the run is working aborts the write", () => {
 
 test("the watchdog reports a refresh that never came", () => {
   assert.equal(watchdog(null, { now: NOW }).state, "never verified");
-  const health = { lastGoodAt: "2026-12-13T09:00:00Z", status: "SUCCESS", state: "current", accountsOutOfDate: 0 };
+  const health = { lastVerifiedAt: "2026-12-13T09:00:00Z", status: "SUCCESS", state: "current", accountsOutOfDate: 0 };
   assert.deepEqual(watchdog(health, { now: NOW, lastNotified: "current" }), { state: "current", message: "The finance data is current.", notify: false });
   const late = watchdog(health, { now: "2026-12-15T09:00:01Z", lastNotified: "current" });
   assert.equal(late.state, "overdue"); assert.equal(late.notify, true); assert.doesNotMatch(late.message, /\$|USD/);
@@ -389,4 +390,178 @@ test("Plaid's answer becomes staged records; pending is left out; a duplicate li
   assert.equal(linkGuard(linked, { institution: { institution_id: "ins_1" }, accounts: [{ name: "Other", mask: "2222" }] }).ok, false);
   assert.deepEqual(linkGuard(linked, { institution: { institution_id: "ins_2" }, accounts: [] }), { ok: true, remaining: 8 });
   assert.equal(linkGuard(Array.from({ length: 10 }, (_, i) => ({ institutionId: `i${i}`, accounts: [] })), { institution: { institution_id: "new" } }).ok, false);
+});
+
+// ---- Findings of the independent review of 4de9e44
+
+test("an approved correction is discarded with its account when the account does not add up", () => {
+  const doc = baseDoc(), D = "2026-12-13";
+  const one = go(doc, [delivery("r1", "alpha", [tx("r1", "red", "a-2", "2026-12-05", 1800, "QUIET CORNER BOOKS"), bal("r1", "red", D, 12050)])]);
+  const cfg = { ...config, corrections: "apply" };
+  // The amendment is approved in advance, but the balance is wrong by 9.00.
+  const p = go(one.proposal, [delivery("r2", "alpha", [tx("r2", "red", "a-2", "2026-12-05", 1650, "QUIET CORNER BOOKS"), tx("r2", "red", "n-1", D, 700), bal("r2", "red", D, 13500)])], one.nextState, cfg);
+  assert.deepEqual(p.checks.blocked, ["Red Card"]); assert.equal(p.changed, false); assert.equal(p.proposal, null);
+  assert.deepEqual(p.changes.corrected, []); assert.deepEqual(p.changes.added, []);
+  assert.equal(p.nextState.corrections[0].state, "held", "kept for later, not marked applied");
+  assert.equal(p.checks.deferred, 1);
+  // The right balance arrives: the amendment, the new record and the balance go in together.
+  const q = go(one.proposal, [delivery("r3", "alpha", [bal("r3", "red", D, 12600)])], p.nextState, cfg);
+  assert.equal(q.checks.reconcile[0].status, "verified"); assert.deepEqual(q.changes.added, ["n-1"]); assert.equal(q.changes.corrected.length, 1);
+  assert.equal(q.proposal.tables.transactions[1]["Amount USD"], 16.5);
+});
+
+test("two providers delivering the same new purchase in one refresh make one record", () => {
+  const doc = baseDoc();
+  const p = go(doc, [delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 999, "CORNER GROCER 44")]), delivery("r2", "beta", [tx("r2", "red-b", "B-1", "2026-12-11", 999, "SQ *CORNER GROCER 44")], { finishedAt: "2026-12-13T15:00:01Z" })]);
+  assert.deepEqual(p.changes.added, ["n-1"]); assert.deepEqual(p.changes.aliased, [{ source: "beta:B-1", id: "n-1", how: "matched" }]);
+  assert.equal(p.proposal.tables.transactions.length, 3);
+  // Without the evidence the second is held, not added.
+  const q = go(doc, [delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 999, "CORNER GROCER 44")]), delivery("r2", "beta", [tx("r2", "red-b", "B-1", "2026-12-11", 999, "POS 4471")], { finishedAt: "2026-12-13T15:00:01Z" })]);
+  assert.deepEqual(q.changes.added, ["n-1"]); assert.equal(q.checks.held, 1);
+});
+
+test("one shared word is not evidence; two are, or one name wholly inside the other", () => {
+  const doc = baseDoc();
+  const weak = go(doc, [delivery("r1", "beta", [tx("r1", "red-b", "B-1", "2026-11-20", 3140, "CORNER BAKERY")])]);
+  assert.equal(weak.checks.held, 1); assert.deepEqual(weak.changes.aliased, []);
+  const strong = go(doc, [delivery("r1", "beta", [tx("r1", "red-b", "B-1", "2026-11-20", 3140, "GROCER CORNER MARKET")])]);
+  assert.equal(strong.changes.aliased.length, 1);
+  const inside = go(doc, [delivery("r1", "beta", [tx("r1", "red-b", "B-1", "2026-11-20", 3140, "GROCER")])]);
+  assert.equal(inside.changes.aliased.length, 1);
+});
+
+test("a purchase another provider recorded first still counts in this provider's balance movement", () => {
+  const doc = baseDoc(), D = "2026-12-13";
+  const one = go(doc, [delivery("r1", "beta", [bal("r1", "red-b", D, 12050)])]);
+  // Alpha records the purchase first. Then beta delivers the same purchase with its balance, which moved by it.
+  const two = go(one.proposal, [delivery("r2", "alpha", [tx("r2", "red", "n-1", D, 999, "CORNER GROCER 44")])], one.nextState);
+  const p = go(two.proposal, [delivery("r3", "beta", [tx("r3", "red-b", "B-1", D, 999, "SQ *CORNER GROCER 44"), bal("r3", "red-b", D, 13049)])], two.nextState);
+  assert.equal(p.checks.reconcile[0].status, "verified"); assert.deepEqual(p.changes.added, []); assert.equal(p.changes.aliased.length, 1);
+});
+
+test("a record for a protected account stops every delivery, and the engine stays stopped until resumed", () => {
+  const doc = baseDoc();
+  const good = delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 100)]), bad = delivery("r2", "alpha", [tx("r2", "partner", "p-1", "2026-12-11", 100)], { finishedAt: "2026-12-13T15:00:01Z" });
+  const p = go(doc, [good, bad]);
+  assert.equal(p.status, "FAILED"); assert.equal(p.changed, false); assert.equal(p.checks.stopped, true); assert.deepEqual(p.changes.added, []);
+  assert.equal(p.nextState.stop.runId, "r2"); assert.ok(!p.nextState.consumed.includes("r1"), "the good delivery still waits");
+  const again = go(doc, [good, bad], p.nextState);
+  assert.equal(again.status, "FAILED"); assert.match(again.reasons[0], /stopped/);
+  const resumed = go(doc, [good, bad], p.nextState, { ...config, decisions: { "resume:r2": "resume" } });
+  assert.deepEqual(resumed.changes.added, ["n-1"]); assert.equal(resumed.nextState.stop, null); assert.deepEqual(ids(resumed.proposal), ["a-1", "a-2", "n-1"]);
+  // Through a full run: nothing but the stop is stored.
+  const store = memory(doc, [good, bad]);
+  const out = exec(store);
+  assert.equal(out.status, "FAILED"); assert.equal(store.s.health.state, "stopped"); assert.equal(store.s.health.protectedRecords, "failed"); assert.deepEqual(ids(store.s.doc), ["a-1", "a-2"]);
+  assert.equal(watchdog({ ...store.s.health, lastVerifiedAt: NOW }, { now: NOW }).state, "stopped");
+});
+
+test("an unreadable state or a broken audit trail stops the run; it never starts again from nothing", () => {
+  const d = [delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 100)])];
+  const store = memory(baseDoc(), d);
+  exec(store);
+  assert.deepEqual(ids(store.s.doc), ["a-1", "a-2", "n-1"]);
+  const more = delivery("r2", "alpha", [tx("r2", "red", "n-2", "2026-12-12", 200)]);
+  // The state cannot be read.
+  const lost = memory(store.s.doc, [...d, more], store.s.state); lost.s.audit = copy(store.s.audit);
+  const inner = lost.read; lost.read = () => ({ ...inner(), audit: copy(lost.s.audit), problem: "The engine's state cannot be read." });
+  const a = exec(lost);
+  assert.equal(a.status, "FAILED"); assert.deepEqual(ids(lost.s.doc), ["a-1", "a-2", "n-1"]); assert.match(a.health.reasons[0], /cannot be read/);
+  // An audit line was edited.
+  const edited = memory(store.s.doc, [...d, more], store.s.state); edited.s.audit = copy(store.s.audit); edited.s.audit[0].added = 99;
+  const read2 = edited.read; edited.read = () => ({ ...read2(), audit: copy(edited.s.audit) });
+  const b = exec(edited);
+  assert.equal(b.status, "FAILED"); assert.match(b.health.reasons[0], /audit trail was altered/); assert.deepEqual(ids(edited.s.doc), ["a-1", "a-2", "n-1"]);
+  // The last audit line was removed: the state no longer ends where the trail does.
+  const cut = memory(store.s.doc, [...d, more], store.s.state);
+  const read3 = cut.read; cut.read = () => ({ ...read3(), audit: [] });
+  assert.match(exec(cut).health.reasons[0], /do not end at the same run/);
+  // Whole and matching: the run goes ahead.
+  const whole = memory(store.s.doc, [...d, more], store.s.state); whole.s.audit = copy(store.s.audit);
+  const read4 = whole.read; whole.read = () => ({ ...read4(), audit: copy(whole.s.audit) });
+  assert.equal(exec(whole).committed, true); assert.deepEqual(ids(whole.s.doc), ["a-1", "a-2", "n-1", "n-2"]);
+});
+
+test("looking and finding nothing is not a refresh; the three times are kept apart", () => {
+  const d = delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 100)], { finishedAt: "2026-12-13T14:00:00Z" });
+  const store = memory(baseDoc(), [d]);
+  const first = exec(store);
+  assert.equal(first.health.outcome, "refreshed"); assert.equal(first.health.lastVerifiedAt, "2026-12-13T14:00:00Z"); assert.equal(first.health.lastDeliveryAt, "2026-12-13T14:00:00Z"); assert.equal(first.health.lastCommitAt, NOW);
+  const idle = exec(store, { now: "2026-12-14T15:00:00Z", today: "2026-12-14" });
+  assert.equal(idle.health.outcome, "no delivery"); assert.equal(idle.health.checkedAt, "2026-12-14T15:00:00Z");
+  assert.equal(idle.health.lastVerifiedAt, "2026-12-13T14:00:00Z", "an idle run does not move it"); assert.equal(idle.health.lastCommitAt, NOW);
+  assert.equal(watchdog(idle.health, { now: "2026-12-15T03:00:00Z", overdueHours: 36 }).state, "overdue");
+  // The same records again under a new delivery: delivered, nothing new.
+  store.s.deliveries.push(delivery("r2", "alpha", [tx("r2", "red", "n-1", "2026-12-11", 100)], { finishedAt: "2026-12-14T16:00:00Z" }));
+  const same = exec(store, { now: "2026-12-14T16:05:00Z", today: "2026-12-14" });
+  assert.equal(same.health.outcome, "delivery with nothing new"); assert.equal(same.health.lastVerifiedAt, "2026-12-14T16:00:00Z"); assert.equal(same.health.lastCommitAt, NOW);
+  // A refused delivery moves nothing.
+  store.s.deliveries.push(delivery("r3", "alpha", [tx("r3", "red", "n-9", "2026-12-12", 100)], { complete: false, finishedAt: "2026-12-14T18:00:00Z" }));
+  const refused = exec(store, { now: "2026-12-14T18:05:00Z", today: "2026-12-14" });
+  assert.equal(refused.health.status, "FAILED"); assert.equal(refused.health.lastVerifiedAt, "2026-12-14T16:00:00Z"); assert.equal(refused.health.lastDeliveryAt, "2026-12-14T16:00:00Z");
+});
+
+test("a hand-kept classification changed while the run is working stops the write; changed between runs it is kept and noticed", () => {
+  const store = memory(baseDoc(), [delivery("r1", "alpha", [tx("r1", "red", "n-1", "2026-12-11", 2599)])]);
+  store.s.between = (s) => { s.doc.tables.transactions[0].Category = "Dining"; };
+  const out = exec(store);
+  assert.equal(out.status, "FAILED"); assert.deepEqual(ids(store.s.doc), ["a-1", "a-2"]); assert.match(store.s.health.reasons.join(" "), /changed while the run was working/);
+  // Next run: the edit is in place before it starts. It is taken as the owner's and reported.
+  const first = exec(store);
+  assert.equal(first.committed, true); assert.equal(store.s.doc.tables.transactions[0].Category, "Dining");
+  store.s.doc.tables.transactions[1]["Spending status"] = "Excluded";
+  const next = exec(store);
+  assert.equal(next.health.classificationsEditedByHand, true); assert.notEqual(next.status, "FAILED"); assert.equal(store.s.doc.tables.transactions[1]["Spending status"], "Excluded");
+  // Another table changed during the run is caught too.
+  store.s.deliveries.push(delivery("r2", "alpha", [tx("r2", "red", "n-2", "2026-12-12", 100)]));
+  store.s.between = (s) => { s.doc.tables.spending.push({ Month: "2026-12", Category: "X", "Net USD": 1 }); };
+  assert.equal(exec(store).status, "FAILED"); assert.ok(!ids(store.s.doc).includes("n-2"));
+});
+
+test("a correction that moves a record into another month recalculates both months, and history is not counted as lost", () => {
+  const doc = baseDoc();
+  const linked = go(doc, [delivery("r1", "alpha", [tx("r1", "red", "a-1", "2026-11-20", 3140)])]);
+  // The source now dates the November purchase in December.
+  const cfg = { ...config, corrections: "apply" };
+  const p = go(doc, [delivery("r2", "alpha", [tx("r2", "red", "a-1", "2026-12-01", 3140)])], linked.nextState, cfg);
+  assert.equal(p.status, "SUCCESS"); assert.deepEqual(p.changes.corrected, [{ id: "a-1", version: 1, kind: "amended", months: ["2026-11", "2026-12"] }]);
+  const beforeMonths = derive(doc, TODAY).months, afterMonths = derive(p.proposal, TODAY).months;
+  assert.equal(beforeMonths["2026-11"].netCents, 3140); assert.equal(beforeMonths["2026-12"].netCents, 1800);
+  assert.equal(afterMonths["2026-11"], undefined); assert.equal(afterMonths["2026-12"].netCents, 4940);
+  // A record that simply vanished from a finished month is still refused.
+  const store = memory(doc, []);
+  const summary = exec(memory(p.proposal, [], p.nextState)).health;
+  assert.notEqual(summary.status, "FAILED");
+});
+
+test("the figures are written with the records: holdings, statements, and cash counted once", () => {
+  const doc = baseDoc();
+  doc.tables.accounts.push({ Account: "Example Brokerage", Institution: "Example US Bank", Type: "Investment", "Balance USD": 5000, Snapshot: "2026-12-10" }, { Account: "Brokerage Cash", Institution: "Example US Bank", Type: "Bank", "Balance USD": 400, Snapshot: "2026-12-10" });
+  const cfg = { ...config, accounts: { ...config.accounts, "snap:inv": { name: "Example Brokerage", reconcile: false } }, countedIn: { "Brokerage Cash": "Example Brokerage" } };
+  const hold = (id, payload) => stage("r1", "holding", "inv", id, "2026-12-13", payload);
+  const d = [delivery("r1", "snap", [bal("r1", "inv", "2026-12-13", 512345, "asset"), hold("h1", { symbol: "ABC", quantity: "10", valueCents: 472345 }), hold("h2", { symbol: "CASH USD", quantity: "400", valueCents: 40000, cash: true })]),
+    delivery("r2", "alpha", [stage("r2", "liability", "red", "l1", "2026-12-13", { dueDate: "2026-12-20", minimumCents: 2500, statementCents: 12050 })], { finishedAt: "2026-12-13T15:00:01Z" })];
+  const store = memory(doc, d);
+  let written = null; const inner = store.apply; store.apply = (change) => { if (change.summary) written = change.summary; inner(change); };
+  const out = run({ store, config: cfg, today: TODAY, now: NOW, hash });
+  assert.equal(out.committed, true); assert.equal(store.s.doc.tables.accounts[3]["Balance USD"], 5123.45);
+  assert.deepEqual(written.investments, { "Example Brokerage|snap": { asOf: "2026-12-13", positions: 1, valueCents: 512345, cashCents: 40000 } });
+  assert.deepEqual(written.statements, { "Red Card": { asOf: "2026-12-13", dueDate: "2026-12-20", payBy: "2026-12-18", minimumCents: 2500, statementCents: 12050 } });
+  assert.deepEqual(written.totals.countedOnce, ["Brokerage Cash"]);
+  assert.equal(written.totals.netWorthCents, 90000 + 512345 - 12050 - 4000, "the brokerage's cash is not added a second time");
+  assert.equal(written.revision, 8); assert.ok(written.months["2026-12"]);
+});
+
+test("SnapTrade's published shapes become staged records; amounts flip to money-out-positive; values are exact", () => {
+  assert.equal(valueCents("10", "47.2345"), 47235); assert.equal(valueCents("0.5", "0.01"), 1); assert.equal(valueCents("3", "1.005"), 302); assert.equal(valueCents("-2", "10.00"), -2000); assert.equal(valueCents("x", "1"), null);
+  const out = fromSnapTrade({ runId: "r1", accountId: "inv", startedAt: NOW, finishedAt: NOW,
+    balances: { net_value: { amount: "5123.45", currency: "USD" }, cash: [{ amount: "400.00", currency: "USD" }] },
+    positions: [{ instrument: { symbol: "ABC", kind: "stock" }, units: "10", price: "472.345", currency: "USD" }],
+    transactions: { pages: 1, reachedEnd: true, data: [{ transaction_id: "s-1", type: "BUY", date: "2026-12-11T15:42:18Z", description: "Bought ABC", instrument: { symbol: "ABC" }, amount: "-472.35", units: "1", price: "472.35", fee: "0" }, { transaction_id: "s-2", type: "DIVIDEND", date: "2026-12-12T00:00:00Z", description: "Dividend", amount: "3.10" }, { type: "FEE", date: "2026-12-12T00:00:00Z", amount: "-1.00" }] } });
+  assert.deepEqual(out.problems, ["A transaction has no stable identifier and was left out."]);
+  assert.deepEqual(checkRun(out.run, out.records), []); assert.deepEqual(out.run.declared, { balance: 1, holding: 2, transaction: 2 });
+  const pay = (i) => JSON.parse(out.records[i].payload);
+  assert.equal(pay(0).balanceCents, 512345); assert.equal(pay(1).cash, true); assert.equal(pay(2).valueCents, 472345);
+  assert.equal(pay(3).outflowCents, 47235); assert.equal(pay(3).type, "BUY"); assert.equal(pay(3).units, "1"); assert.equal(pay(4).outflowCents, -310);
+  assert.equal(pay(3).evidence.amount, "-472.35");
 });

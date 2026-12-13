@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "..");
 // In dependency order.
-export const MODULES = ["src/money.mjs", "src/dates.mjs", "src/merchants.mjs", "src/ledger.mjs", "src/schema.mjs", "src/datastore.mjs", "src/calc.mjs", "refresh-engine/staging.mjs", "refresh-engine/engine.mjs", "refresh-engine/commit.mjs", "refresh-engine/derive.mjs"];
+export const MODULES = ["src/money.mjs", "src/dates.mjs", "src/merchants.mjs", "src/ledger.mjs", "src/schema.mjs", "src/datastore.mjs", "src/calc.mjs", "refresh-engine/staging.mjs", "refresh-engine/engine.mjs", "refresh-engine/derive.mjs", "refresh-engine/commit.mjs"];
 const nameOf = (path) => path.replace(/^.*\//, "").replace(/\.mjs$/, "");
 
 function wrap(path) {

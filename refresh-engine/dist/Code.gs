@@ -1699,7 +1699,7 @@ __m.engine = (function () {
 const { checkStore, regressions } = __m.datastore;
 const { checkRun, readRecord, toCentsExact } = __m.staging;
 
-const ENGINE_VERSION = 2;
+const ENGINE_VERSION = 3;
 const T = "transactions", A = "accounts", ID = "Transaction ID";
 
 const DEFAULTS = {
@@ -1715,8 +1715,9 @@ const DEFAULTS = {
 //   "<provider>:<source id>"            -> "new" | an existing Transaction ID   (a held possible duplicate)
 //   "reconcile:<provider>:<account id>" -> "accept"                             (a blocked account)
 //   "correct:<Transaction ID>:<n>"      -> "apply" | "ignore"                   (a source's correction)
+//   "resume:<run id>"                   -> "resume"                             (after a delivery that stopped the engine)
 
-const emptyState = () => ({ engine: ENGINE_VERSION, revision: 0, digest: "", aliases: {}, consumed: [], rejected: [], balances: {}, held: [], corrections: [], chain: "" });
+const emptyState = () => ({ engine: ENGINE_VERSION, revision: 0, digest: "", classMark: "", aliases: {}, consumed: [], rejected: [], balances: {}, held: [], corrections: [], positions: {}, liabilities: {}, stop: null, chain: "" });
 
 const copy = (v) => JSON.parse(JSON.stringify(v));
 // Keys in a fixed order, so the same data always gives the same text.
@@ -1735,14 +1736,18 @@ function signedOf(record) {
 // Words that say where money went. Generic banking words say nothing.
 const STOP = new Set(["purchase", "payment", "debit", "credit", "card", "online", "store", "recurring", "autopay", "transfer", "checkcard", "withdrawal", "deposit", "transaction", "pending", "authorized", "from", "with", "your", "bill", "http", "https"]);
 const words = (text) => new Set(String(text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !STOP.has(w)));
-// Evidence that two records are one event, beyond account, amount and date:
-// the same reference, or a merchant word in common.
+// Evidence that two records are one event, beyond account, amount and date.
+// One word in common is not enough: two shops can share a word. It takes
+// the same reference, or two words in common, or one description's words
+// being wholly contained in the other's.
 function sameEvent(w, record) {
   const ref = String(record["Transfer reference"] ?? "").trim();
   if (w.reference && ref && w.reference === ref) return true;
   const mine = words(`${w.description} ${w.merchant ?? ""}`), theirs = words(`${record.Description ?? ""} ${record.Merchant ?? ""}`);
-  for (const word of mine) if (theirs.has(word)) return true;
-  return false;
+  if (!mine.size || !theirs.size) return false;
+  let common = 0;
+  for (const word of mine) if (theirs.has(word)) common += 1;
+  return common >= 2 || (common >= 1 && common === Math.min(mine.size, theirs.size));
 }
 
 // The part of the verified data the engine answers for: every transaction
@@ -1756,10 +1761,18 @@ function owned(doc, config = {}) {
   return { transactions, balances };
 }
 const digestOf = (doc, config, hash) => hash(canonical(owned(doc, config)));
+// Everything that was read, hand-kept columns and every other table included.
+// Used inside one run: anything that changes between the read and the write stops the write.
+const wholeMark = (doc, hash) => hash(canonical(doc.tables));
+// The hand-kept columns alone. A change between runs is the owner's right, and is reported.
+function classMarkOf(doc, config, hash) {
+  const keep = config.ownerColumns ?? DEFAULTS.ownerColumns;
+  return hash(canonical((doc.tables[T] ?? []).map((r) => [String(r[ID]), ...keep.map((k) => r[k] ?? "")]).sort((a, b) => (a[0] < b[0] ? -1 : 1))));
+}
 
 // The owner accepts the verified data as it stands (after a hand edit, or
 // the first time the engine is attached). Nothing is written but the mark.
-const adopt = (doc, state, config, hash) => ({ ...emptyState(), ...(state ?? {}), digest: digestOf(doc, config, hash) });
+const adopt = (doc, state, config, hash) => ({ ...emptyState(), ...(state ?? {}), digest: digestOf(doc, config, hash), classMark: classMarkOf(doc, { ...DEFAULTS, ...config }, hash) });
 
 function classify(record, rules) {
   const rule = rules.find((r) => (!r.account || r.account === record.Account) && new RegExp(r.pattern, "i").test(record.Description));
@@ -1770,125 +1783,212 @@ const emptyChanges = () => ({ added: [], aliased: [], held: [], balances: [], co
 
 // plan({ doc, state, deliveries, config, today, now, hash })
 //   deliveries: [{ run, records }] as staged. hash: text -> hex.
-// Returns { status, reasons, changed, proposal, nextState, changes, checks, before, after }.
+// Returns { status, outcome, reasons, changed, proposal, nextState, changes, checks, before, after, deliveredAt }.
+//
+// Order of work, for each delivery and within it each account on its own:
+//   1. who is this record: known, replaced, already delivered by another provider, held, or new
+//   2. what the source now says about records it sent before
+//   3. does the balance equal the last one moved by what this provider newly delivered
+//   4. only then are the account's changes taken; if 3 fails, none of them are
 function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
   const cfg = { ...DEFAULTS, ...config };
   const st = { ...emptyState(), ...copy(state ?? {}) };
-  const fail = (reason, extra = {}) => ({ status: "FAILED", reasons: [reason], changed: false, proposal: null, nextState: st, changes: emptyChanges(), checks: { refused: [], ...extra }, before: "", after: "" });
+  const fail = (reason, extra = {}, nextState = st) => ({ status: "FAILED", outcome: "failed", reasons: [reason], changed: false, proposal: null, nextState, changes: emptyChanges(), checks: { refused: [], accepted: [], ...extra }, before: "", after: "", deliveredAt: "" });
 
   const unreadable = checkStore(doc);
   if (unreadable.length) return fail(`The verified data cannot be read: ${unreadable[0]}`);
   const before = digestOf(doc, cfg, hash);
   if (st.digest && st.digest !== before) return fail("The verified data was changed by something other than the engine since the last committed run.", { outside: true });
+  if (st.stop && cfg.decisions[`resume:${st.stop.runId}`] !== "resume") return fail(`The engine is stopped: ${st.stop.reason} Nothing is written until the owner has looked and resumed it.`, { stopped: true });
 
   const next = copy(doc);
   if (!next.tables[T]) next.tables[T] = [];
   const rows = next.tables[T];
-  const oldCount = rows.length;
   const byId = new Map(rows.map((r) => [String(r[ID]), r]));
   if (byId.size !== rows.length) return fail("The verified data already holds a repeated Transaction ID.");
+  const startAliases = st.aliases;
   const aliases = { ...st.aliases };
   const changes = emptyChanges();
-  const checks = { refused: [], missing: [], stale: [], reconcile: [], blocked: [], duplicates: 0, pendingSkipped: 0, carried: 0 };
-  const balances = { ...st.balances };
+  const checks = { refused: [], missing: [], stale: [], reconcile: [], blocked: [], duplicates: 0, pendingSkipped: 0 };
+  const balances = { ...st.balances }, positions = { ...st.positions }, liabilities = { ...st.liabilities };
   const corrections = copy(st.corrections);
   const consumed = new Set(st.consumed), rejected = new Set(st.rejected);
   const accepted = [];
+  const allowed = new Map(); // Transaction ID -> fields an approved correction changed
   const nameOf = (provider, accountId) => cfg.accounts[`${provider}:${accountId}`]?.name;
-  const item = (run, r) => ({ provider: run.provider, accountId: r.accountId, sourceId: r.sourceId, date: r.payload.date, outflowCents: r.payload.outflowCents, description: r.payload.description, merchant: r.payload.merchant ?? "", reference: r.payload.reference ?? "", replaces: r.payload.replaces ?? "" });
+  const item = (run, r) => ({ provider: run.provider, accountId: r.accountId, sourceId: r.sourceId, date: r.payload.date, outflowCents: r.payload.outflowCents, description: r.payload.description, merchant: r.payload.merchant ?? "", reference: r.payload.reference ?? "", replaces: r.payload.replaces ?? "", runId: run.runId });
 
-  // A source's change to a record it already delivered. Recorded with a
-  // version number; applied only on the owner's word, or at once if the
-  // private list says so. The earlier values stay in the record of it.
-  const allowed = new Map(); // Transaction ID -> fields a correction may change
-  function correction(id, kind, to, source) {
+  // ---- Deliveries are looked at first, before anything is taken from any of them.
+  const todo = deliveries.filter((d) => d?.run && !consumed.has(d.run.runId)).sort((a, b) => (String(a.run.finishedAt) < String(b.run.finishedAt) ? -1 : 1));
+  const good = [];
+  for (const { run, records } of todo) {
+    const problems = checkRun(run, records);
+    if (problems.length) { checks.refused.push({ runId: run.runId, problems: problems.slice(0, 5) }); rejected.add(run.runId); consumed.add(run.runId); continue; }
+    const read = records.map((r) => readRecord(r).value);
+    // A record for an account that is not on the list, or is protected,
+    // is not one delivery's problem: nothing is written at all, from any
+    // delivery, and the engine stays stopped until the owner resumes it.
+    const breach = read.find((r) => !cfg.accounts[`${run.provider}:${r.accountId}`] || cfg.accounts[`${run.provider}:${r.accountId}`].protected);
+    if (breach) {
+      const reason = cfg.accounts[`${run.provider}:${breach.accountId}`] ? "A delivery held a record for a protected account." : "A delivery held a record for an account that is not on the list.";
+      const stopped = { ...st, stop: { runId: run.runId, reason, at: now }, consumed: [...new Set([...st.consumed, run.runId])], rejected: [...new Set([...st.rejected, run.runId])] };
+      return { ...fail(`${reason} Nothing was written from any delivery.`, { stopped: true, refused: [{ runId: run.runId, problems: [reason] }] }, stopped), before };
+    }
+    good.push({ run, read });
+  }
+
+  // ---- Helpers that read shared state and write only into a draft.
+  const claimedBy = (provider, extra = {}) => new Set(Object.entries({ ...aliases, ...extra }).filter(([k]) => k.startsWith(`${provider}:`)).map(([, v]) => v));
+  const newDraft = () => ({ adds: [], aliases: {}, aliased: [], held: [], heldInfo: [], patches: new Map(), applied: [], notices: [] });
+
+  // A source's change to a record it already delivered: numbered, kept with
+  // the old and new values, applied only on the owner's word. The entry is
+  // kept whatever happens to the account; the change itself goes in the draft.
+  function correct(draft, id, kind, to, source) {
     const record = byId.get(id);
     if (!record) return 0;
-    const from = Object.fromEntries(Object.keys(to).map((k) => [k, record[k] ?? ""]));
+    const current = { ...record, ...(draft.patches.get(id) ?? {}) };
+    const from = Object.fromEntries(Object.keys(to).map((k) => [k, current[k] ?? ""]));
     if (canonical(from) === canonical(to)) return 0;
-    let entry = corrections.find((c) => c.id === id && canonical(c.to) === canonical(to));
+    let entry = corrections.find((c) => c.id === id && canonical(c.to) === canonical(to) && c.state !== "superseded");
+    if (entry && entry.state === "held" && canonical(entry.from) !== canonical(from)) { entry.state = "superseded"; entry = null; } // the record was changed by hand since it was seen
     if (!entry) { entry = { id, version: corrections.filter((c) => c.id === id).length + 1, kind, from, to, source, seenAt: now, state: "held" }; corrections.push(entry); }
     if (entry.state !== "held") return 0;
     const decided = cfg.decisions[`correct:${id}:${entry.version}`];
     if (decided === "ignore") { entry.state = "ignored"; return 0; }
     if (decided !== "apply" && cfg.corrections !== "apply") return 0;
-    const delta = "Amount USD" in to ? toCentsExact(to["Amount USD"]) - (signedOf(record) ?? 0) : 0;
-    Object.assign(record, to);
-    entry.state = "applied"; entry.appliedAt = now;
-    allowed.set(id, new Set([...(allowed.get(id) ?? []), ...Object.keys(to)]));
-    changes.corrected.push({ id, version: entry.version, kind, months: [...new Set([String(from.Date ?? dateOf(record)).slice(0, 7), dateOf(record).slice(0, 7)])] });
+    const delta = "Amount USD" in to ? toCentsExact(to["Amount USD"]) - (signedOf(current) ?? 0) : 0;
+    draft.patches.set(id, { ...(draft.patches.get(id) ?? {}), ...to });
+    draft.applied.push({ entry, months: [...new Set([dateOf(current).slice(0, 7), String(to.Date ?? dateOf(current)).slice(0, 7)])] });
     return delta;
   }
 
-  // Corrections waiting from earlier runs: the owner may have decided since.
-  // What an approved one moves is counted when its account is next compared.
-  const shifted = {};
-  for (const c of [...corrections]) {
-    if (c.state !== "held") continue;
-    const account = byId.get(c.id)?.Account, delta = correction(c.id, c.kind, c.to, c.source);
-    if (delta) shifted[account] = (shifted[account] ?? 0) + delta;
+  // Who is each record. `list` are records this provider has not been seen to deliver before.
+  function identify(draft, list) {
+    const unknown = [];
+    for (const w of list) {
+      const key = `${w.provider}:${w.sourceId}`;
+      if (aliases[key] || draft.aliases[key]) continue;
+      const join = (id, how) => { draft.aliases[key] = id; draft.aliased.push({ source: key, id, how }); };
+      const decided = cfg.decisions[key];
+      if (decided === "new") { place(draft, w); continue; }
+      if (decided && byId.has(decided)) { join(decided, "decided"); continue; }
+      if (w.replaces && aliases[`${w.provider}:${w.replaces}`]) { join(aliases[`${w.provider}:${w.replaces}`], "posted"); continue; }
+      const name = nameOf(w.provider, w.accountId), same = byId.get(w.sourceId);
+      if (same && same.Account === name && !claimedBy(w.provider, draft.aliases).has(w.sourceId)) { join(w.sourceId, "same identifier"); continue; }
+      unknown.push({ ...w, name });
+    }
+    // Another provider may already have delivered this event, before this
+    // run or earlier in it. Account, amount and date only make that
+    // possible. It is joined when the evidence agrees and there is one
+    // candidate; possible but not shown, it is held; nothing in reach, new.
+    const groups = new Map();
+    for (const w of unknown) { const k = `${w.name}|${w.outflowCents}`; groups.set(k, [...(groups.get(k) ?? []), w]); }
+    for (const group of groups.values()) {
+      const { provider, name, outflowCents } = group[0];
+      const taken = claimedBy(provider, draft.aliases);
+      const pool = rows.filter((r) => r.Account === name && signedOf(r) === outflowCents && !taken.has(String(r[ID])));
+      const reach = (w) => pool.filter((r) => apart(dateOf(r), w.date) <= cfg.matchDays);
+      const shown = (w) => reach(w).filter((r) => sameEvent(w, r));
+      const used = new Set();
+      const there = [...new Set(group.flatMap(reach))];
+      const twins = group.length > 1 && there.length === group.length && group.every((w) => w.date === group[0].date && shown(w).length === there.length) && there.every((r) => dateOf(r) === group[0].date);
+      group.forEach((w, n) => {
+        const key = `${w.provider}:${w.sourceId}`;
+        if (twins) { draft.aliases[key] = String(there[n][ID]); draft.aliased.push({ source: key, id: String(there[n][ID]), how: "matched" }); return; }
+        const could = shown(w).filter((r) => !used.has(r));
+        if (could.length === 1 && group.filter((x) => shown(x).includes(could[0])).length === 1) { used.add(could[0]); draft.aliases[key] = String(could[0][ID]); draft.aliased.push({ source: key, id: String(could[0][ID]), how: "matched" }); return; }
+        if (!reach(w).length) { place(draft, w); return; }
+        draft.held.push(w);
+        draft.heldInfo.push({ source: key, account: name, date: w.date, candidates: reach(w).map((r) => String(r[ID])) });
+      });
+    }
+  }
+  function place(draft, w) {
+    const key = `${w.provider}:${w.sourceId}`, name = nameOf(w.provider, w.accountId);
+    const inUse = (id) => byId.has(id) || draft.adds.some((r) => r[ID] === id);
+    const id = inUse(w.sourceId) ? key : w.sourceId;
+    if (!name || inUse(id)) { draft.held.push(w); draft.notices.push("A new record could not be placed. It was held."); return; }
+    draft.adds.push(classify({ Date: w.date, Description: w.description, "Amount USD": w.outflowCents / 100, Account: name, Source: w.provider, "Account ID": w.accountId, [ID]: id, Currency: "USD" }, cfg.rules));
+    draft.aliases[key] = id;
+  }
+  // The draft becomes part of the proposal. Called only for an account that passed.
+  function take(draft) {
+    for (const record of draft.adds) { rows.push(record); byId.set(String(record[ID]), record); changes.added.push(String(record[ID])); }
+    Object.assign(aliases, draft.aliases);
+    changes.aliased.push(...draft.aliased); changes.held.push(...draft.heldInfo); changes.notices.push(...draft.notices);
+    held.push(...draft.held);
+    for (const [id, to] of draft.patches) { Object.assign(byId.get(id), to); allowed.set(id, new Set([...(allowed.get(id) ?? []), ...Object.keys(to)])); }
+    for (const { entry, months } of draft.applied) { entry.state = "applied"; entry.appliedAt = now; changes.corrected.push({ id: entry.id, version: entry.version, kind: entry.kind, months }); }
   }
 
-  // Records held earlier come first: the owner may have decided, or a later delivery may explain them.
-  const waiting = [];
-  const deferred = new Map(); // "<provider>:<account id>" -> transactions blocked with their account
+  const held = [];
+  const stillBlocked = [];
+  // Corrections waiting from earlier runs, by the account of their record.
+  // Each goes through its account's comparison, or is taken on its own if
+  // the account is not in any delivery this time.
+  const waitingCorrections = new Map();
+  for (const c of corrections) if (c.state === "held" && byId.get(c.id)) { const a = byId.get(c.id).Account; waitingCorrections.set(a, [...(waitingCorrections.get(a) ?? []), c]); }
+  const recheck = (draft, name) => { let delta = 0; for (const c of waitingCorrections.get(name) ?? []) delta += correct(draft, c.id, c.kind, c.to, c.source); waitingCorrections.delete(name); return delta; };
+
+  // Records held earlier: possible duplicates wait for a decision; an
+  // account's blocked records wait for its next delivery.
+  const deferred = new Map();
+  const earlier = [];
   for (const h of st.held) {
     if (h.reason === "reconciliation") deferred.set(`${h.provider}:${h.accountId}`, [...(deferred.get(`${h.provider}:${h.accountId}`) ?? []), h]);
-    else waiting.push(h);
+    else earlier.push(h);
   }
-  const stillBlocked = [];
-  const todo = deliveries.filter((d) => d?.run && !consumed.has(d.run.runId)).sort((a, b) => (String(a.run.finishedAt) < String(b.run.finishedAt) ? -1 : 1));
+  if (earlier.length) { const draft = newDraft(); identify(draft, earlier); take(draft); }
 
-  for (const { run, records } of todo) {
-    const problems = checkRun(run, records);
-    const read = problems.length ? [] : records.map((r) => readRecord(r).value);
-    for (const r of read) {
-      const entry = cfg.accounts[`${run.provider}:${r.accountId}`];
-      if (!entry) { problems.push("The run holds a record for an account that is not on the list."); break; }
-      if (entry.protected) { problems.push("The run holds a record for a protected account."); break; }
-    }
-    if (problems.length) { checks.refused.push({ runId: run.runId, problems: problems.slice(0, 5) }); rejected.add(run.runId); consumed.add(run.runId); continue; }
-
+  for (const { run, read } of good) {
     accepted.push(run.runId); consumed.add(run.runId);
     checks.pendingSkipped += run.pendingSkipped ?? 0;
-    checks.carried += read.filter((r) => !["transaction", "balance"].includes(r.kind)).length;
     for (const id of run.accountsExpected) if (!run.accountsReturned.includes(id)) checks.missing.push(nameOf(run.provider, id) ?? "an account");
-    // The source withdrew records: a correction to each, never a deletion.
-    for (const sourceId of run.removedBySource ?? []) {
-      const id = aliases[`${run.provider}:${sourceId}`];
-      if (id) correction(id, "removed", { "Spending status": "Excluded", "Review note": `Withdrawn by ${run.provider}` }, `${run.provider}:${sourceId}`);
-    }
-
-    // Account by account: one account that does not add up holds back only itself.
     const finishedDay = String(run.finishedAt).slice(0, 10);
-    for (const accountId of new Set(read.map((r) => r.accountId))) {
-      const key = `${run.provider}:${accountId}`, name = nameOf(run.provider, accountId);
+    // Withdrawn records belong to the account of the record they name.
+    const withdrawn = new Map();
+    for (const sourceId of run.removedBySource ?? []) {
+      const id = aliases[`${run.provider}:${sourceId}`], record = id && byId.get(id);
+      if (record) withdrawn.set(record.Account, [...(withdrawn.get(record.Account) ?? []), { id, source: `${run.provider}:${sourceId}` }]);
+    }
+    const accountIds = [...new Set(read.map((r) => r.accountId))];
+    for (const [name] of withdrawn) if (!accountIds.some((a) => nameOf(run.provider, a) === name)) accountIds.push(Object.keys(cfg.accounts).find((k) => k.startsWith(`${run.provider}:`) && cfg.accounts[k].name === name)?.slice(run.provider.length + 1) ?? `?${name}`);
+
+    for (const accountId of accountIds) {
+      const key = `${run.provider}:${accountId}`, name = nameOf(run.provider, accountId) ?? accountId.slice(1);
       const mine = read.filter((r) => r.accountId === accountId);
-      const tx = [...(deferred.get(key) ?? []), ...mine.filter((r) => r.kind === "transaction").map((r) => ({ ...item(run, r), runId: run.runId }))];
+      const draft = newDraft();
+      // What this provider is delivering for the first time: its movement since its last balance.
+      const delivered = [...(deferred.get(key) ?? []), ...mine.filter((r) => r.kind === "transaction").map((r) => item(run, r))];
       deferred.delete(key);
-      const b = mine.filter((r) => r.kind === "balance").sort((x, y) => (x.asOf < y.asOf ? 1 : -1))[0];
-
-      // Amendments to records already known, and what each would move.
-      let moved = shifted[name] ?? 0;
-      delete shifted[name];
-      const fresh = [];
-      for (const w of tx) {
-        const known = aliases[`${w.provider}:${w.sourceId}`], record = known && byId.get(known);
-        if (!record) { fresh.push(w); moved += w.outflowCents; continue; }
-        if (dateOf(record) !== w.date || signedOf(record) !== w.outflowCents) moved += correction(known, "amended", { Date: w.date, "Amount USD": w.outflowCents / 100 }, `${w.provider}:${w.sourceId}`);
+      const fresh = delivered.filter((w) => !startAliases[`${w.provider}:${w.sourceId}`]);
+      // 1. identity, 2. corrections
+      identify(draft, fresh);
+      let moved = recheck(draft, name);
+      for (const w of delivered) {
+        const known = startAliases[`${w.provider}:${w.sourceId}`], record = known && byId.get(known);
+        if (record && (dateOf(record) !== w.date || signedOf(record) !== w.outflowCents)) moved += correct(draft, known, "amended", { Date: w.date, "Amount USD": w.outflowCents / 100 }, `${w.provider}:${w.sourceId}`);
       }
+      for (const w of withdrawn.get(name) ?? []) correct(draft, w.id, "removed", { "Spending status": "Excluded", "Review note": `Withdrawn by ${run.provider}` }, w.source);
+      // A record this provider sent before under the same identifier, or a
+      // posted record replacing its own pending one, is not a new movement.
+      // One that another provider happened to deliver first still is: it
+      // moved this provider's balance since this provider's last one.
+      const own = new Set(draft.aliased.filter((a) => a.how === "same identifier" || a.how === "posted").map((a) => a.source));
+      for (const w of fresh) if (!own.has(`${w.provider}:${w.sourceId}`)) moved += w.outflowCents;
 
-      // Does the balance movement equal what was delivered?
+      // 3. the balance
+      const b = mine.filter((r) => r.kind === "balance").sort((x, y) => (x.asOf < y.asOf ? 1 : -1))[0];
       let verdict = { account: name, status: "no balance" };
       if (b) {
-        const prior = balances[name], pend = run.pending?.[accountId]?.outflowCents ?? 0;
+        const prior = balances[`${name}|${run.provider}`], pend = run.pending?.[accountId]?.outflowCents ?? 0;
         if (cfg.accounts[key].reconcile === false) verdict = { account: name, status: "not applicable" };
-        else if (!prior || prior.provider !== run.provider) verdict = { account: name, status: "unverified", why: "first balance from this provider" };
+        else if (!prior) verdict = { account: name, status: "unverified", why: "first balance from this provider" };
         else if (b.asOf !== finishedDay) verdict = { account: name, status: "unverified", why: "the balance and the transactions are for different dates" };
         else {
           const debt = b.payload.role === "debt";
-          const expected = debt ? prior.cents + moved : prior.cents - moved;
-          const difference = b.payload.balanceCents - expected;
+          const difference = b.payload.balanceCents - (debt ? prior.cents + moved : prior.cents - moved);
           if (difference === 0) verdict = { account: name, status: "verified" };
           else if (pend !== 0 && difference === (debt ? pend : -pend)) verdict = { account: name, status: "explained", why: "pending transactions account for the difference", differenceCents: difference };
           else if (cfg.decisions[`reconcile:${key}`] === "accept") verdict = { account: name, status: "accepted by the owner", differenceCents: difference };
@@ -1896,84 +1996,36 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
         }
       }
       checks.reconcile.push(verdict);
+
+      // 4. all of the account's changes, or none
       if (verdict.status === "failed") {
-        // Nothing of this account is written. Its transactions wait with it.
         checks.blocked.push(name);
         for (const w of fresh) stillBlocked.push({ ...w, reason: "reconciliation" });
         continue;
       }
-      waiting.push(...fresh);
+      take(draft);
+      const things = mine.filter((r) => r.kind === "holding");
+      if (things.length) positions[`${name}|${run.provider}`] = { asOf: things[0].asOf, holdings: things.map((r) => r.payload) };
+      const owed = mine.filter((r) => r.kind === "liability").sort((x, y) => (x.asOf < y.asOf ? 1 : -1))[0];
+      if (owed) liabilities[name] = { asOf: owed.asOf, provider: run.provider, ...owed.payload };
       if (!b) continue;
+      balances[`${name}|${run.provider}`] = { cents: b.payload.balanceCents, asOf: b.asOf };
       const row = (next.tables[A] ?? []).find((a) => a.Account === name);
       if (!row) { changes.notices.push(`A balance arrived for "${name}", which has no row in Accounts. Nothing was written for it.`); continue; }
-      balances[name] = { cents: b.payload.balanceCents, asOf: b.asOf, provider: run.provider };
       if (String(row.Snapshot ?? "") > b.asOf) continue; // never step back to an older date
       const value = b.payload.balanceCents / 100;
       if (row["Balance USD"] === value && row.Snapshot === b.asOf) continue;
       row["Balance USD"] = value; row.Snapshot = b.asOf;
-      changes.balances.push(name);
+      if (!changes.balances.includes(name)) changes.balances.push(name);
     }
   }
   // An account blocked earlier and not delivered again stays blocked, unless the owner accepted it.
   for (const [key, list] of deferred) {
-    if (cfg.decisions[`reconcile:${key}`] === "accept") waiting.push(...list);
-    else { stillBlocked.push(...list); checks.blocked.push(nameOf(list[0].provider, list[0].accountId)); }
+    if (cfg.decisions[`reconcile:${key}`] !== "accept") { stillBlocked.push(...list); checks.blocked.push(nameOf(list[0].provider, list[0].accountId)); continue; }
+    const draft = newDraft(); identify(draft, list); recheck(draft, nameOf(list[0].provider, list[0].accountId)); take(draft);
   }
-
-  // Transactions. Known by identifier first; then by the owner's decision;
-  // then compared with records another provider may already have delivered.
-  const held = [];
-  const unknown = [];
-  const claimedBy = (provider) => new Set(Object.entries(aliases).filter(([k]) => k.startsWith(`${provider}:`)).map(([, v]) => v));
-  const add = (w) => {
-    const key = `${w.provider}:${w.sourceId}`, name = nameOf(w.provider, w.accountId);
-    const id = byId.has(w.sourceId) ? key : w.sourceId;
-    if (!name || byId.has(id)) { held.push(w); changes.notices.push("A new record could not be placed. It was held."); return; }
-    const record = classify({ Date: w.date, Description: w.description, "Amount USD": w.outflowCents / 100, Account: name, Source: w.provider, "Account ID": w.accountId, [ID]: id, Currency: "USD" }, cfg.rules);
-    rows.push(record); byId.set(id, record); aliases[key] = id;
-    changes.added.push(id);
-  };
-  const alias = (w, id, how) => { aliases[`${w.provider}:${w.sourceId}`] = id; changes.aliased.push({ source: `${w.provider}:${w.sourceId}`, id, how }); };
-
-  for (const w of waiting) {
-    const key = `${w.provider}:${w.sourceId}`;
-    if (aliases[key]) continue;
-    const decided = cfg.decisions[key];
-    if (decided === "new") { add(w); continue; }
-    if (decided && byId.has(decided)) { alias(w, decided, "decided"); continue; }
-    if (w.replaces && aliases[`${w.provider}:${w.replaces}`]) { alias(w, aliases[`${w.provider}:${w.replaces}`], "posted"); continue; }
-    const name = nameOf(w.provider, w.accountId), same = byId.get(w.sourceId);
-    if (same && same.Account === name && !claimedBy(w.provider).has(w.sourceId)) { alias(w, w.sourceId, "same identifier"); continue; }
-    unknown.push({ ...w, name });
-  }
-
-  // Another provider may already have delivered this event. Account, amount
-  // and date say only that it is possible. It is joined to an existing
-  // record when a reference or a merchant word also agrees and the pairing
-  // is the only one there is. Possible but not shown: held for the owner.
-  // Nothing in reach: new.
-  const groups = new Map();
-  for (const w of unknown) { const k = `${w.provider}|${w.name}|${w.outflowCents}`; groups.set(k, [...(groups.get(k) ?? []), w]); }
-  for (const group of groups.values()) {
-    const { provider, name, outflowCents } = group[0];
-    const taken = claimedBy(provider);
-    const pool = rows.slice(0, oldCount).filter((r) => r.Account === name && signedOf(r) === outflowCents && !taken.has(String(r[ID])));
-    const reach = (w) => pool.filter((r) => apart(dateOf(r), w.date) <= cfg.matchDays);
-    const shown = (w) => reach(w).filter((r) => sameEvent(w, r));
-    const used = new Set();
-    // Identical events on one day, equal in number, each agreeing with each: which is which makes no difference.
-    const there = [...new Set(group.flatMap(reach))];
-    const twins = group.length > 1 && there.length === group.length && group.every((w) => w.date === group[0].date && shown(w).length === there.length) && there.every((r) => dateOf(r) === group[0].date);
-    group.forEach((w, n) => {
-      if (twins) { alias(w, String(there[n][ID]), "matched"); return; }
-      const could = shown(w).filter((r) => !used.has(r));
-      const only = could.length === 1 && group.filter((x) => shown(x).includes(could[0])).length === 1;
-      if (only) { used.add(could[0]); alias(w, String(could[0][ID]), "matched"); return; }
-      if (!reach(w).length) { add(w); return; }
-      held.push(w);
-      changes.held.push({ source: `${w.provider}:${w.sourceId}`, account: name, date: w.date, candidates: reach(w).map((r) => String(r[ID])) });
-    });
-  }
+  // Approved corrections for accounts no delivery touched this time.
+  for (const name of [...waitingCorrections.keys()]) { const draft = newDraft(); recheck(draft, name); take(draft); }
 
   // Freshness, for every account on the list.
   for (const name of new Set(Object.values(cfg.accounts).filter((a) => a.name).map((a) => a.name))) {
@@ -1984,27 +2036,36 @@ function plan({ doc, state, deliveries = [], config = {}, today, now, hash }) {
   const changed = changes.added.length > 0 || changes.balances.length > 0 || changes.corrected.length > 0;
   if (changed) { next.revision = doc.revision + 1; next.updatedAt = now; next.source = `MoneySpace refresh engine ${ENGINE_VERSION}`; }
 
-  // The proposal is checked as a stranger's file would be.
-  const wrong = [...checkStore(next), ...regressions(doc, next, today), ...guard(doc, next, new Set(changes.balances), allowed)];
+  // The proposal is checked as a stranger's file would be. A record whose
+  // date an approved correction moved is left out of the history count on
+  // both sides: it was not lost, it was moved, and the correction says so.
+  const moved = new Set(changes.corrected.map((c) => c.id));
+  const without = (d) => ({ ...d, tables: { ...d.tables, [T]: (d.tables[T] ?? []).filter((r) => !moved.has(String(r[ID]))) } });
+  const wrong = [...checkStore(next), ...regressions(without(doc), without(next), today), ...guard(doc, next, new Set(changes.balances), allowed)];
   checks.duplicates = rows.length - new Set(rows.map((r) => String(r[ID]))).size;
   if (checks.duplicates) wrong.push("Two records share a Transaction ID.");
   if (wrong.length) return { ...fail(`The proposal did not pass its checks: ${wrong[0]}`, { ...checks, wrong }), before };
 
   const after = digestOf(next, cfg, hash);
+  const classMark = classMarkOf(next, cfg, hash);
   const strip = ({ name: _, ...h }) => h;
-  const nextState = { ...st, revision: next.revision, digest: after, aliases, consumed: [...consumed], rejected: [...rejected], balances, held: [...held.map(strip), ...stillBlocked.map(strip)], corrections };
-  const waitingCorrections = corrections.filter((c) => c.state === "held").length;
+  const nextState = { ...st, revision: next.revision, digest: after, classMark, aliases, consumed: [...consumed], rejected: [...rejected], balances, positions, liabilities, held: [...held.map(strip), ...stillBlocked.map(strip)], corrections, stop: null };
+  const correctionsWaiting = corrections.filter((c) => c.state === "held").length;
   const unverified = checks.reconcile.filter((r) => r.status === "unverified").length;
   const reasons = [];
   if (checks.refused.length) reasons.push(`${checks.refused.length} delivery refused.`);
   if (checks.blocked.length) reasons.push(`${new Set(checks.blocked).size} accounts held back: the balance does not match the transactions delivered.`);
   if (held.length) reasons.push(`${held.length} records held for a decision.`);
-  if (waitingCorrections) reasons.push(`${waitingCorrections} corrections from a source are waiting for a decision. The records are as they were.`);
+  if (correctionsWaiting) reasons.push(`${correctionsWaiting} corrections from a source are waiting for a decision. The records are as they were.`);
   if (checks.missing.length) reasons.push(`${checks.missing.length} accounts not covered.`);
   if (checks.stale.length) reasons.push(`${checks.stale.length} accounts out of date.`);
   if (unverified) reasons.push(`${unverified} balances could not be checked against transactions.`);
   const status = checks.refused.length && !accepted.length ? "FAILED" : reasons.length ? "PARTIAL" : "SUCCESS";
-  return { status, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, deferred: stillBlocked.length, correctionsWaiting: waitingCorrections, accepted }, before, after };
+  // What kind of run this was. Looking and finding nothing is not a refresh.
+  const outcome = status === "FAILED" ? "failed" : !accepted.length ? (changed ? "decisions applied" : "no delivery") : changed ? "refreshed" : "delivery with nothing new";
+  const deliveredAt = good.map((g) => String(g.run.finishedAt)).sort().pop() ?? "";
+  const handEdits = Boolean(st.classMark) && st.classMark !== classMarkOf(doc, cfg, hash);
+  return { status, outcome, reasons, changed, proposal: changed ? next : null, nextState, changes, checks: { ...checks, held: held.length, deferred: stillBlocked.length, correctionsWaiting, accepted, handEdits }, before, after, deliveredAt };
 }
 
 // What must be true of any proposal, whatever led to it.
@@ -2032,140 +2093,7 @@ function guard(doc, next, balanceChanged, allowed) {
   return out;
 }
 
-return { ENGINE_VERSION, DEFAULTS, emptyState, canonical, signedOf, owned, digestOf, adopt, plan };
-})();
-
-// ---- refresh-engine/commit.mjs
-__m.commit = (function () {
-// One refresh run from start to finish, against a store.
-//
-// The store is whatever holds the data: the spreadsheet in Apps Script, a
-// stand-in in the tests. It has two operations:
-//
-//   read()        -> { doc, state, deliveries, health }
-//   apply(change) -> writes { doc?, state, health, audit } together, or nothing
-//
-// In the spreadsheet `apply` is one Sheets API batchUpdate, which Google
-// applies as a whole or not at all. That closes the half-written case. It
-// does not stop another writer: a change that lands between this run's
-// last read and its write is not blocked, only found by the read-back or
-// by the next run's check of the mark it left.
-
-const { canonical, digestOf, emptyState, plan, ENGINE_VERSION } = __m.engine;
-
-const count = (v) => (Array.isArray(v) ? v.length : 0);
-
-// The record a person or the app reads to know whether the data can be trusted. No amounts but the reconciliation difference.
-function healthOf(p, { now, committed, readBack, previous, note }) {
-  const good = p.status !== "FAILED" && readBack !== "failed";
-  const outside = p.checks?.outside === true;
-  return {
-    state: outside ? "changed outside the engine" : readBack === "failed" ? "failed" : p.status === "SUCCESS" ? "current" : p.status === "PARTIAL" ? "partial" : "failed",
-    status: readBack === "failed" ? "FAILED" : p.status,
-    checkedAt: now,
-    lastGoodAt: good ? now : previous?.lastGoodAt ?? "",
-    lastCommitAt: committed ? now : previous?.lastCommitAt ?? "",
-    revision: good ? p.nextState.revision : previous?.revision ?? p.nextState.revision,
-    runsAccepted: count(p.checks?.accepted), runsRefused: count(p.checks?.refused),
-    accountsNotCovered: count(p.checks?.missing), accountsOutOfDate: count(p.checks?.stale),
-    duplicateIds: p.checks?.duplicates ?? 0,
-    accountsHeldBack: new Set(p.checks?.blocked ?? []).size,
-    balancesVerified: (p.checks?.reconcile ?? []).filter((r) => r.status === "verified" || r.status === "explained").length,
-    balancesUnverified: (p.checks?.reconcile ?? []).filter((r) => r.status === "unverified").length,
-    reconciliationDifferenceCents: Math.max(0, ...(p.checks?.reconcile ?? []).filter((r) => r.status === "failed").map((r) => Math.abs(r.differenceCents))),
-    correctionsApplied: count(p.changes?.corrected), correctionsWaiting: p.checks?.correctionsWaiting ?? 0,
-    recordsAdded: count(p.changes?.added), recordsMatched: count(p.changes?.aliased), recordsHeld: p.checks?.held ?? 0,
-    protectedRecords: p.status === "FAILED" && !outside && count(p.checks?.refused) === 0 ? "failed" : "passed",
-    writeVerification: readBack, committed,
-    reasons: [...(note ? [note] : []), ...p.reasons].slice(0, 8),
-    engine: ENGINE_VERSION,
-  };
-}
-
-// One line per committed run. Each line carries the mark of the one before, so a removed or edited line shows.
-function auditOf(p, state, now, hash) {
-  const line = { at: now, runs: p.checks.accepted, status: p.status, revisionBefore: state.revision, revisionAfter: p.nextState.revision, before: p.before, after: p.after, added: p.changes.added.length, matched: p.changes.aliased.length, held: p.checks.held, balances: p.changes.balances.length, corrected: p.changes.corrected.map((c) => `${c.id}#${c.version}`), engine: ENGINE_VERSION, previous: state.chain ?? "" };
-  return { ...line, mark: hash(canonical(line)) };
-}
-function verifyChain(lines, hash) {
-  let previous = "";
-  for (const [i, line] of lines.entries()) {
-    const { mark, ...rest } = line;
-    if (rest.previous !== previous || hash(canonical(rest)) !== mark) return { ok: false, at: i };
-    previous = mark;
-  }
-  return { ok: true };
-}
-
-// run({ store, config, today, now, hash, dryRun }) -> { status, committed, health, plan }
-function run({ store, config, today, now, hash, dryRun = false }) {
-  const first = store.read();
-  const p = plan({ doc: first.doc, state: first.state, deliveries: first.deliveries, config, today, now, hash });
-  const previous = first.health;
-  const report = (health, extra = {}) => ({ status: health.status, committed: false, health, plan: p, ...extra });
-
-  if (dryRun) return report(healthOf(p, { now, committed: false, readBack: "not executed", previous, note: "Dry run: nothing was written." }));
-
-  const stateChanged = canonical(p.nextState) !== canonical({ ...emptyState(), ...(first.state ?? {}) });
-  if (p.status === "FAILED" && !stateChanged) {
-    // Nothing to keep but the health record itself.
-    const health = healthOf(p, { now, committed: false, readBack: "not executed", previous });
-    try { store.apply({ health }); } catch { /* the watchdog reports a health record that stops moving */ }
-    return report(health);
-  }
-
-  // Look again just before writing. Not a lock: see the note at the top.
-  const second = store.read();
-  if (digestOf(second.doc, config, hash) !== p.before || canonical(second.state ?? null) !== canonical(first.state ?? null)) {
-    const health = { ...healthOf(p, { now, committed: false, readBack: "not executed", previous, note: "The data changed while the run was working. Nothing was written." }), state: "failed", status: "FAILED", lastGoodAt: previous?.lastGoodAt ?? "", revision: previous?.revision ?? first.state?.revision ?? 0 };
-    try { store.apply({ health }); } catch { /* as above */ }
-    return report(health);
-  }
-
-  // Nothing to write and nothing learned: only the health record moves.
-  if (!p.changed && !stateChanged) {
-    const health = healthOf(p, { now, committed: false, readBack: "not executed", previous });
-    try { store.apply({ health }); } catch { /* as above */ }
-    return report(health);
-  }
-
-  const audit = auditOf(p, { revision: first.state?.revision ?? 0, chain: first.state?.chain ?? "" }, now, hash);
-  const state = { ...p.nextState, chain: audit.mark };
-  const expected = healthOf(p, { now, committed: p.changed, readBack: "passed", previous });
-  let threw = false;
-  try { store.apply({ doc: p.proposal ?? undefined, state, health: expected, audit }); } catch { threw = true; }
-
-  // Read back. The write either landed whole, or not at all, or was altered by someone else.
-  const third = store.read();
-  const landed = third.state?.chain === audit.mark;
-  const exact = landed && digestOf(third.doc, config, hash) === p.after && canonical(third.state) === canonical(state);
-  if (exact) return { status: expected.status, committed: p.changed, health: expected, plan: p, recovered: threw };
-  if (!landed) {
-    // Nothing was written. The deliveries are still waiting; the next run takes them.
-    const health = { ...healthOf(p, { now, committed: false, readBack: "not executed", previous, note: "The write did not complete. Nothing was changed; the next run will try again." }), state: "failed", status: "FAILED", lastGoodAt: previous?.lastGoodAt ?? "", revision: previous?.revision ?? first.state?.revision ?? 0 };
-    try { store.apply({ health }); } catch { /* as above */ }
-    return report(health);
-  }
-  const health = healthOf(p, { now, committed: true, readBack: "failed", previous, note: "What was read back is not what was written. Another writer may have changed it." });
-  try { store.apply({ health }); } catch { /* as above */ }
-  return { status: "FAILED", committed: true, health, plan: p };
-}
-
-// The watchdog. It runs on its own timer and needs no delivery to arrive.
-// Returns the state to show and whether to tell the owner (only when it changes).
-function watchdog(health, { now, overdueHours = 36, lastNotified = "" }) {
-  const age = (t) => (t ? (Date.parse(now) - Date.parse(t)) / 3_600_000 : Infinity);
-  let state = "current", message = "The finance data is current.";
-  if (!health || !health.lastGoodAt) { state = "never verified"; message = "No refresh has been verified yet."; }
-  else if (age(health.lastGoodAt) > overdueHours) { state = "overdue"; message = `No verified refresh for ${Math.floor(age(health.lastGoodAt))} hours. The last verified data is still in place.`; }
-  else if (health.state === "changed outside the engine") { state = health.state; message = "The verified data was changed by something other than the engine. The engine has stopped until this is looked at."; }
-  else if (health.status === "FAILED") { state = "failed"; message = "The last refresh failed. The last verified data is still in place."; }
-  else if (health.accountsOutOfDate > 0) { state = "stale"; message = `${health.accountsOutOfDate} accounts are out of date.`; }
-  else if (health.status === "PARTIAL") { state = "partial"; message = "The last refresh was partial."; }
-  return { state, message, notify: state !== lastNotified && state !== "current" || (state === "current" && lastNotified !== "" && lastNotified !== "current") };
-}
-
-return { healthOf, auditOf, verifyChain, run, watchdog };
+return { ENGINE_VERSION, DEFAULTS, emptyState, canonical, signedOf, owned, digestOf, wholeMark, classMarkOf, adopt, plan };
 })();
 
 // ---- refresh-engine/derive.mjs
@@ -2181,9 +2109,13 @@ __m.derive = (function () {
 const { toByKey } = __m.datastore;
 const { decode } = __m.schema;
 const { deadlines, totals, DEFAULT_BUFFER_DAYS } = __m.calc;
+const { addDays } = __m.dates;
 const { isSpending, moneyMoved, section, signed } = __m.ledger;
 
-function derive(doc, today) {
+// config.countedIn: { "<account name>": "<account whose balance already includes it>" },
+// for brokerage cash that is also listed as an account of its own.
+// state.positions and state.liabilities: what providers last delivered.
+function derive(doc, today, config = {}, state = {}) {
   const model = decode(toByKey(doc).byKey);
   const rows = model.transactions.filter((r) => r.date && r.amount !== null);
 
@@ -2234,14 +2166,194 @@ function derive(doc, today) {
   const t = totals(model);
   const seen = new Map();
   for (const a of model.accounts) seen.set(a.name, (seen.get(a.name) ?? 0) + 1);
+  // An account whose money is already inside another listed account's
+  // balance is taken out of the total, by name, so it counts once.
+  const inside = Object.keys(config.countedIn ?? {}).filter((name) => byName.has(name) && byName.has(config.countedIn[name]));
+  const doubled = inside.reduce((sum, name) => { const a = byName.get(name); return sum + (a.balance === null ? 0 : a.type === "credit" || a.type === "loan" || a.type === "liability" ? -a.balance : a.balance); }, 0);
+
+  // Holdings as last delivered, per account and provider: value, and how much of it is cash.
+  const investments = {};
+  for (const [key, p] of Object.entries(state.positions ?? {})) {
+    const cash = p.holdings.filter((h) => h.cash === true);
+    investments[key] = { asOf: p.asOf, positions: p.holdings.length - cash.length, valueCents: p.holdings.reduce((t, h) => t + h.valueCents, 0), cashCents: cash.reduce((t, h) => t + h.valueCents, 0) };
+  }
+  // Statements as last delivered: the issuer's date and the target two days before it.
+  const owed = {};
+  for (const [name, l] of Object.entries(state.liabilities ?? {})) owed[name] = { asOf: l.asOf, dueDate: l.dueDate ?? null, payBy: l.dueDate ? addDays(l.dueDate, -DEFAULT_BUFFER_DAYS) : null, minimumCents: l.minimumCents ?? null, statementCents: l.statementCents ?? null };
+
   return {
     months, sections, disagreements, moved, deadlines: due, bufferDays: DEFAULT_BUFFER_DAYS,
-    totals: { cashCents: t.cash, investmentsCents: t.investments, debtCents: t.debt, loansCents: t.loans, netWorthCents: t.netWorth, partial: t.partial, balancesMissing: t.missing.length },
+    totals: { cashCents: t.cash, investmentsCents: t.investments, debtCents: t.debt, loansCents: t.loans, netWorthCents: t.netWorth - doubled, countedOnce: inside, partial: t.partial, balancesMissing: t.missing.length },
+    investments, statements: owed,
     repeatedAccounts: [...seen].filter(([, n]) => n > 1).map(([name]) => name),
   };
 }
 
 return { derive };
+})();
+
+// ---- refresh-engine/commit.mjs
+__m.commit = (function () {
+// One refresh run from start to finish, against a store.
+//
+// The store is whatever holds the data: the spreadsheet in Apps Script, a
+// stand-in in the tests. It has two operations:
+//
+//   read()        -> { doc, state, deliveries, health, audit?, problem? }
+//   apply(change) -> writes { doc?, state, health, audit, summary } together, or nothing
+//
+// In the spreadsheet `apply` is one Sheets API batchUpdate, which Google
+// applies as a whole or not at all. That closes the half-written case. It
+// does not stop another writer: a change that lands between this run's
+// last read and its write is not blocked, only found by the read-back or
+// by the next run's check of the mark it left.
+
+const { canonical, emptyState, plan, wholeMark, ENGINE_VERSION } = __m.engine;
+const { derive } = __m.derive;
+
+const count = (v) => (Array.isArray(v) ? v.length : 0);
+
+// The record a person or the app reads to know whether the data can be
+// trusted. Three different times, never merged: when the engine last
+// looked, when a provider last delivered, and when a delivery was last
+// taken and verified. Looking and finding nothing moves only the first.
+function healthOf(p, { now, committed, readBack, previous, note }) {
+  const outside = p.checks?.outside === true, stopped = p.checks?.stopped === true;
+  const failed = p.status === "FAILED" || readBack === "failed";
+  const verified = !failed && count(p.checks?.accepted) > 0;
+  return {
+    state: outside ? "changed outside the engine" : stopped ? "stopped" : failed ? "failed" : p.status === "SUCCESS" ? "current" : "partial",
+    status: failed ? "FAILED" : p.status,
+    outcome: failed ? "failed" : p.outcome,
+    checkedAt: now,
+    lastDeliveryAt: count(p.checks?.accepted) > 0 && p.deliveredAt ? p.deliveredAt : previous?.lastDeliveryAt ?? "",
+    lastVerifiedAt: verified ? p.deliveredAt || now : previous?.lastVerifiedAt ?? "",
+    lastCommitAt: committed ? now : previous?.lastCommitAt ?? "",
+    revision: failed ? previous?.revision ?? p.nextState.revision : p.nextState.revision,
+    runsAccepted: count(p.checks?.accepted), runsRefused: count(p.checks?.refused),
+    accountsNotCovered: count(p.checks?.missing), accountsOutOfDate: count(p.checks?.stale),
+    duplicateIds: p.checks?.duplicates ?? 0,
+    accountsHeldBack: new Set(p.checks?.blocked ?? []).size,
+    balancesVerified: (p.checks?.reconcile ?? []).filter((r) => r.status === "verified" || r.status === "explained").length,
+    balancesUnverified: (p.checks?.reconcile ?? []).filter((r) => r.status === "unverified").length,
+    reconciliationDifferenceCents: Math.max(0, ...(p.checks?.reconcile ?? []).filter((r) => r.status === "failed").map((r) => Math.abs(r.differenceCents))),
+    correctionsApplied: count(p.changes?.corrected), correctionsWaiting: p.checks?.correctionsWaiting ?? 0,
+    recordsAdded: count(p.changes?.added), recordsMatched: count(p.changes?.aliased), recordsHeld: p.checks?.held ?? 0,
+    classificationsEditedByHand: p.checks?.handEdits === true,
+    protectedRecords: stopped ? "failed" : "passed",
+    writeVerification: readBack, committed,
+    reasons: [...(note ? [note] : []), ...p.reasons].slice(0, 8),
+    engine: ENGINE_VERSION,
+  };
+}
+
+// One line per committed run. Each line carries the mark of the one before, so a removed or edited line shows.
+function auditOf(p, state, now, hash) {
+  const line = { at: now, runs: p.checks.accepted, status: p.status, revisionBefore: state.revision, revisionAfter: p.nextState.revision, before: p.before, after: p.after, added: p.changes.added.length, matched: p.changes.aliased.length, held: p.checks.held, balances: p.changes.balances.length, corrected: p.changes.corrected.map((c) => `${c.id}#${c.version}`), engine: ENGINE_VERSION, previous: state.chain ?? "" };
+  return { ...line, mark: hash(canonical(line)) };
+}
+function verifyChain(lines, hash) {
+  let previous = "";
+  for (const [i, line] of lines.entries()) {
+    const { mark, ...rest } = line;
+    if (rest.previous !== previous || hash(canonical(rest)) !== mark) return { ok: false, at: i };
+    previous = mark;
+  }
+  return { ok: true };
+}
+
+// run({ store, config, today, now, hash, dryRun }) -> { status, committed, health, plan }
+function run({ store, config, today, now, hash, dryRun = false }) {
+  const first = store.read();
+  const previous = first.health;
+  // The engine's own records must be whole before it does anything. A state
+  // that cannot be read is not an empty state: starting again from nothing
+  // would forget every identifier it has matched.
+  const broken = first.problem || trail(first, hash);
+  if (broken) {
+    const p = { status: "FAILED", outcome: "failed", reasons: [broken], changes: {}, checks: {}, nextState: { revision: previous?.revision ?? 0 }, deliveredAt: "" };
+    const health = healthOf(p, { now, committed: false, readBack: "not executed", previous });
+    if (!dryRun) try { store.apply({ health }); } catch { /* the watchdog reports a health record that stops moving */ }
+    return { status: "FAILED", committed: false, health, plan: p };
+  }
+  const p = plan({ doc: first.doc, state: first.state, deliveries: first.deliveries, config, today, now, hash });
+  const report = (health, extra = {}) => ({ status: health.status, committed: false, health, plan: p, ...extra });
+
+  if (dryRun) return report(healthOf(p, { now, committed: false, readBack: "not executed", previous, note: "Dry run: nothing was written." }));
+
+  const stateChanged = canonical(p.nextState) !== canonical({ ...emptyState(), ...(first.state ?? {}) });
+  if (!p.changed && !stateChanged) {
+    // Nothing to write and nothing learned: only the health record moves.
+    const health = healthOf(p, { now, committed: false, readBack: "not executed", previous });
+    try { store.apply({ health }); } catch { /* as above */ }
+    return report(health);
+  }
+
+  // Look again just before writing: everything that was read, hand-kept
+  // columns and every other table included, must be as it was. Not a lock:
+  // see the note at the top.
+  const second = store.read();
+  const kept = (note) => ({ ...healthOf(p, { now, committed: false, readBack: "not executed", previous, note }), state: "failed", status: "FAILED", outcome: "failed", lastDeliveryAt: previous?.lastDeliveryAt ?? "", lastVerifiedAt: previous?.lastVerifiedAt ?? "", revision: previous?.revision ?? first.state?.revision ?? 0 });
+  if (second.problem || wholeMark(second.doc, hash) !== wholeMark(first.doc, hash) || canonical(second.state ?? null) !== canonical(first.state ?? null)) {
+    const health = kept("The data changed while the run was working. Nothing was written.");
+    try { store.apply({ health }); } catch { /* as above */ }
+    return report(health);
+  }
+
+  const audit = auditOf(p, { revision: first.state?.revision ?? 0, chain: first.state?.chain ?? "" }, now, hash);
+  const state = { ...p.nextState, chain: audit.mark };
+  const expected = healthOf(p, { now, committed: p.changed, readBack: "passed", previous });
+  // The figures that follow from the records, written with them or not at all.
+  const summary = summaryOf(p.proposal ?? first.doc, state, today, config, now);
+  let threw = false;
+  try { store.apply({ doc: p.proposal ?? undefined, state, health: expected, audit, summary }); } catch { threw = true; }
+
+  // Read back. The write either landed whole, or not at all, or was altered by someone else.
+  const third = store.read();
+  const landed = !third.problem && third.state?.chain === audit.mark;
+  const exact = landed && wholeMark(third.doc, hash) === wholeMark(p.proposal ?? first.doc, hash) && canonical(third.state) === canonical(state);
+  if (exact) return { status: expected.status, committed: p.changed, health: expected, plan: p, recovered: threw, summary };
+  if (!landed) {
+    // Nothing was written. The deliveries are still waiting; the next run takes them.
+    const health = kept("The write did not complete. Nothing was changed; the next run will try again.");
+    try { store.apply({ health }); } catch { /* as above */ }
+    return report(health);
+  }
+  const health = healthOf(p, { now, committed: true, readBack: "failed", previous, note: "What was read back is not what was written. Another writer may have changed it." });
+  try { store.apply({ health }); } catch { /* as above */ }
+  return { status: "FAILED", committed: true, health, plan: p };
+}
+
+// The audit lines must be an unbroken chain that ends at the mark the state holds.
+function trail(read, hash) {
+  if (!Array.isArray(read.audit)) return "";
+  const chain = verifyChain(read.audit, hash);
+  if (!chain.ok) return `The audit trail was altered at line ${chain.at + 1}. Nothing is written until it is looked at.`;
+  const last = read.audit.length ? read.audit[read.audit.length - 1].mark : "";
+  if ((read.state?.chain ?? "") !== last) return "The engine's state and its audit trail do not end at the same run. Nothing is written until it is looked at.";
+  return "";
+}
+
+function summaryOf(doc, state, today, config, now) {
+  try { return { at: now, revision: state.revision, ...derive(doc, today, config, state) }; } catch (e) { return { at: now, revision: state.revision, error: String(e?.message ?? e).slice(0, 200) }; }
+}
+
+// The watchdog. It runs on its own timer and needs no delivery to arrive.
+// Returns the state to show and whether to tell the owner (only when it changes).
+function watchdog(health, { now, overdueHours = 36, lastNotified = "" }) {
+  const age = (t) => (t ? (Date.parse(now) - Date.parse(t)) / 3_600_000 : Infinity);
+  let state = "current", message = "The finance data is current.";
+  if (!health || !health.lastVerifiedAt) { state = "never verified"; message = "No refresh has been verified yet."; }
+  else if (age(health.lastVerifiedAt) > overdueHours) { state = "overdue"; message = `No verified refresh for ${Math.floor(age(health.lastVerifiedAt))} hours. The last verified data is still in place.`; }
+  else if (health.state === "stopped") { state = "stopped"; message = "A delivery held a record for an account the engine must not write. The engine has stopped until this is looked at."; }
+  else if (health.state === "changed outside the engine") { state = health.state; message = "The verified data was changed by something other than the engine. The engine has stopped until this is looked at."; }
+  else if (health.status === "FAILED") { state = "failed"; message = "The last refresh failed. The last verified data is still in place."; }
+  else if (health.accountsOutOfDate > 0) { state = "stale"; message = `${health.accountsOutOfDate} accounts are out of date.`; }
+  else if (health.status === "PARTIAL") { state = "partial"; message = "The last refresh was partial."; }
+  return { state, message, notify: state !== lastNotified && state !== "current" || (state === "current" && lastNotified !== "" && lastNotified !== "current") };
+}
+
+return { healthOf, auditOf, verifyChain, run, summaryOf, watchdog };
 })();
 
 // ---- refresh-engine/apps-script/main.js
@@ -2258,8 +2370,8 @@ return { derive };
  * Not yet run on Google. Tested only against a stand-in spreadsheet.
  */
 
-var ENGINE_TABS = { state: "Engine State", config: "Engine Config", health: "Refresh Health", audit: "Refresh Runs", runs: "Staging Runs", records: "Staging Records" };
-var CHUNK = 40000, STATE_ROWS = 60, HEALTH_ROWS = 30;
+var ENGINE_TABS = { state: "Engine State", config: "Engine Config", health: "Refresh Health", audit: "Refresh Runs", summary: "Engine Summary", runs: "Staging Runs", records: "Staging Records" };
+var CHUNK = 40000, STATE_ROWS = 60, HEALTH_ROWS = 30, SUMMARY_ROWS = 30;
 
 function hex_(text) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8).map(function (b) { return ((b + 256) % 256).toString(16).padStart(2, "0"); }).join("");
@@ -2281,7 +2393,17 @@ function store_(ss) {
     read: function () {
       var byKey = {};
       __m.schema.TABS.forEach(function (tab) { var rows = plain_(ss, values_(ss, tab.name)); if (rows.length) byKey[tab.key] = rows; });
-      var state = json_(chunks_(ss, ENGINE_TABS.state), null);
+      // The engine's own records. Text that is there but cannot be read is a
+      // fault to stop on, never a reason to start again from nothing.
+      var problem = "", stateText = chunks_(ss, ENGINE_TABS.state), state = json_(stateText, null);
+      if (stateText && state === null) problem = "The engine's state cannot be read. Nothing is written until it is restored.";
+      var audit = [];
+      values_(ss, ENGINE_TABS.audit).forEach(function (r) {
+        if (String(r[0]) === "") return;
+        var line = json_(String(r[2]), null);
+        if (line === null) problem = problem || "A line of the audit trail cannot be read. Nothing is written until it is looked at."; else audit.push(line);
+      });
+      if (!stateText && audit.length) problem = problem || "The audit trail has runs but the engine's state is empty. Nothing is written until it is restored.";
       var health = json_(chunks_(ss, ENGINE_TABS.health), null);
       var doc = __m.datastore.fromSheet(byKey, { revision: (state && state.revision) || 1, updatedAt: (health && health.lastCommitAt) || "2000-01-01T00:00:00Z", source: "spreadsheet" });
       __m.schema.TABS.forEach(function (tab) { if (!tab.optional && !doc.tables[tab.key]) doc.tables[tab.key] = []; });
@@ -2289,7 +2411,7 @@ function store_(ss) {
       var records = values_(ss, ENGINE_TABS.records).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.recordFromRow(r.map(String)); });
       var deliveries = runs.map(function (run) { return { run: run, records: records.filter(function (r) { return r.runId === run.runId; }) }; });
       seen = { byKey: byKey, doc: doc };
-      return { doc: doc, state: state, deliveries: deliveries, health: health };
+      return { doc: doc, state: state, deliveries: deliveries, health: health, audit: audit, problem: problem };
     },
     // Everything in one request: Google applies all of it or none of it.
     apply: function (change) {
@@ -2309,6 +2431,20 @@ function store_(ss) {
         var unknown = added.length ? Object.keys(added[0]).filter(function (k) { return header.indexOf(k) < 0; }) : [];
         if (unknown.length) throw new Error('The transactions tab has no column "' + unknown[0] + '".');
         if (added.length) requests.push({ appendCells: { sheetId: sheet_(ss, T.name).getSheetId(), rows: added.map(function (r) { return { values: header.map(function (h) { return cell(r[h]); }) }; }), fields: "userEnteredValue" } });
+        // An approved correction: only the cells it names, in the row of its record.
+        var idAt = header.indexOf("Transaction ID"), tid = sheet_(ss, T.name).getSheetId();
+        change.doc.tables.transactions.forEach(function (r) {
+          var old = seen.doc.tables.transactions.find(function (o) { return String(o["Transaction ID"]) === String(r["Transaction ID"]); });
+          if (!old) return;
+          var fields = Object.keys(r).filter(function (k) { return r[k] !== old[k]; });
+          if (!fields.length) return;
+          var row = seen.byKey.transactions.findIndex(function (cells, i) { return i > 0 && String(cells[idAt]) === String(r["Transaction ID"]); });
+          fields.forEach(function (k) {
+            var col = header.indexOf(k);
+            if (row < 1 || col < 0) throw new Error('A correction needs the column "' + k + '" and the row of its record.');
+            requests.push({ updateCells: { start: { sheetId: tid, rowIndex: row, columnIndex: col }, rows: [{ values: [cell(r[k])] }], fields: "userEnteredValue" } });
+          });
+        });
         var head = seen.byKey.accounts[0].map(String), bc = head.indexOf("Balance USD"), sc = head.indexOf("Snapshot"), nameAt = head.indexOf("Account");
         change.doc.tables.accounts.forEach(function (r) {
           var old = seen.doc.tables.accounts.find(function (o) { return o.Account === r.Account; });
@@ -2321,6 +2457,7 @@ function store_(ss) {
         });
       }
       if (change.state) column(ENGINE_TABS.state, JSON.stringify(change.state), STATE_ROWS);
+      if (change.summary) column(ENGINE_TABS.summary, JSON.stringify(change.summary), SUMMARY_ROWS);
       if (change.health) column(ENGINE_TABS.health, JSON.stringify(change.health, null, 1), HEALTH_ROWS);
       if (change.audit) requests.push({ appendCells: { sheetId: sheet_(ss, ENGINE_TABS.audit).getSheetId(), rows: [{ values: [cell(change.audit.at), cell(change.audit.status), cell(JSON.stringify(change.audit))] }], fields: "userEnteredValue" } });
       if (requests.length) Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());

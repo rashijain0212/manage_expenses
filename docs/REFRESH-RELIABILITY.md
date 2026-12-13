@@ -462,3 +462,76 @@ Each step needs the owner's approval and the one before it. None is approved.
 6. **Commit mode for transactions and balances**, one provider at a time, accounts added to the list one by one. ChatGPT stops writing those two tabs only.
 7. **Derived tabs.** Spending compared for a month (12.1, disagreements), then computed by the engine; later deadlines and transfers.
 8. **Rollback at any step.** Remove the triggers; the verified tabs stay as they are; the audit lines name every row the engine added and every correction it applied; the spreadsheet's version history is the second line.
+
+## 13. Review of `4de9e44` and the fixes (engine version 3)
+
+ChatGPT read commit `4de9e44` and listed eight defects. Each was checked against the code. All eight were real; one requirement is met in a different way than asked, with the reason given. This section replaces sections 11 and 12 where they differ. Nothing was deployed; invented records only.
+
+### 13.1 Findings
+
+| Finding | Was it true | What changed |
+| --- | --- | --- |
+| The Apps Script writer did not write approved corrections | Yes. It appended rows and wrote balances only | The writer now updates only the cells an approved correction names, in the row of its record, in the same `batchUpdate` as the new rows, balances, state, health, audit line and summary. Tested through the built file on the stand-in |
+| Corrections were applied before the account was reconciled | Yes | Each account of each delivery is worked out in a draft of its own: new records, joins, corrections, balance. The draft is taken only if the account passes. If it fails, none of it is: the correction stays waiting, its record is untouched, the new records wait with the account |
+| Reconciliation ran before records were identified | Yes | Order is now: who is each record (known, replaced, same identifier, another provider's, held, new); then what the source changed; then the balance; then take or discard |
+| Two providers delivering the same new purchase in one refresh made two records | Yes. Only records present before the run were compared | A later delivery in the same run is compared with records an earlier one just added |
+| A protected-account record refused one delivery while others were committed | Yes | Deliveries are all checked first. One record for a protected or unlisted account means nothing is written from any delivery, and the engine stays stopped, run after run, until the owner resumes it by naming that delivery. The other deliveries wait untouched |
+| Hand-kept classifications were outside the concurrency check | Yes, inside a run | Inside a run, everything that was read is compared again just before writing: every table, every column. Any difference stops the write. Between runs a hand correction is still the owner's right: it is kept, and the health record says classifications were edited by hand |
+| Derived figures were computed and not committed | Yes | The figures are written in the same batch as the records, to the engine's own "Engine Summary" tab. See 13.3 for what they do not replace |
+| Holdings and liabilities were staged and not applied | Yes | The latest holdings per account and provider, and the latest statement per account, are kept in the engine's state and appear in the summary: value, cash part, due date, target date two days earlier, minimum, statement amount |
+
+Also fixed from the same review:
+
+- **A shared word is weak evidence.** A join now needs the same reference, or two words in common, or one description's words wholly inside the other's. One shared word holds the record.
+- **Corrupt state.** Engine state that is present but unreadable, or empty while the audit trail shows runs, stops the run with nothing written. It is never treated as a first run, which would forget every identifier already matched.
+- **Audit trail.** Before every run the chain is checked line by line, and its last line must be the one the state names. An edited or removed line stops the run.
+- **Kinds of run.** The health record names the outcome: `refreshed`, `delivery with nothing new`, `no delivery`, `decisions applied`, `failed`. It keeps three times apart: when the engine last looked, when a provider last delivered, when a delivery was last accepted and verified. An idle run moves only the first, and the watchdog measures from the last.
+- **A correction across a month end** (open item 4 of 12.4). A record whose date an approved correction moved is left out of the lost-history count on both sides, and both months' figures follow from the records.
+- **One account, several providers.** The last balance is kept per account and provider, so two providers of one account are each compared with their own previous balance.
+- **Hand edits and waiting corrections.** A waiting correction whose record was edited by hand since is replaced by a new version against the current values; the old approval does not carry over.
+
+### 13.2 One point met differently
+
+The review asked that an event already recorded not be counted as a new outflow when reconciling. As built: a record this provider itself sent before (same identifier, or a posted record replacing its own pending one) is not counted. A record that another provider happened to deliver first **is** counted.
+
+Reason: the comparison is between this provider's new balance and this provider's previous balance. A purchase made since then moved that balance whether or not a second provider reported it first. Leaving it out would make a correct balance fail. There is a test for exactly this case. What cannot be told from the data is a provider sending old history late, after its first balance: that shows as a failed comparison and holds the account until the owner releases it.
+
+### 13.3 What the summary does not replace
+
+The Spending, Deadlines and Transfers tabs are kept by hand or by ChatGPT today. The engine does not write them, and its checks refuse any proposal that changes them. No ownership rule has been agreed, so none is assumed. The summary tab holds the engine's figures beside them, including every month and category where the Spending tab and the records disagree. Handing a tab over to the engine is a migration step for the owner to approve, tab by tab.
+
+Brokerage cash listed twice: the private list can name an account whose money is already inside another account's balance (`countedIn`). It is then left out of net worth and named. The engine cannot discover this by itself.
+
+### 13.4 Results
+
+All local. No integration test has been run.
+
+| What | Kind | Result |
+| --- | --- | --- |
+| Engine, run, watchdog, adapters, corrections, reconciliation, matching, calculations, review findings | Unit, Node, invented records | 36 pass, 0 fail |
+| Built Apps Script file on a stand-in for Google's services, including the 18-step integration script, correction cells, unreadable and tampered engine records, the spreadsheet latch | Stand-in in Node | 8 pass, 0 fail |
+| Plaid Sandbox collector | Fake Plaid in Node | 1 pass, 0 fail |
+| Whole repository suite | Unit | 315 pass, 0 fail |
+| Google Apps Script on a real spreadsheet | Integration | Not run |
+| Plaid Sandbox | Integration | Not run |
+| SnapTrade Sandbox | Integration | Not run. The adapter is written from the published field names and has never seen a real response |
+
+### 13.5 The integration script now covers
+
+Run on the synthetic spreadsheet as in 12.3 (the setup now also makes the "Engine Summary" tab). Eighteen steps, each recorded with pass or fail and its time: accept the data; first delivery committed and read back; an idle run that is not called a refresh; a delivery verified to the cent; one account held back while another is written; the held-back account released whole when the missing record arrives; two providers delivering one purchase in one refresh; an amendment that changes nothing until approved and then only its cells; a batch with one bad request applying nothing; a hand edit to a verified figure stopping the engine; a hand-corrected category kept and noticed; a stale balance refused; a write whose answer is lost recognised and not repeated; a protected-account record stopping every delivery until resumed; the summary written; a missed refresh reported by email; 300 records in one delivery; an idle run. Scheduled triggers and an edit made by hand during a long run remain manual steps 5 and 6 of 12.3.
+
+### 13.6 Providers
+
+- **Plaid.** Ten Items over the life of the Trial, not returned on removal. `linkGuard` refuses a second link to an institution already linked and refuses any link once ten are recorded. It is a function with tests; the page that would run Link does not exist yet and will not be written before the Sandbox run.
+- **SnapTrade.** `refresh-engine/adapters/snaptrade.mjs` reshapes balances, positions and transactions. Money in is negative here, so SnapTrade's sign is flipped; the original amount, type, units and price are kept. Position value is units times price in decimal arithmetic to the nearest cent. A transaction without a stable identifier is left out and reported. Connections are to be requested as `read` only; no code that could request trading exists.
+- No real institution has been linked. No paid plan.
+
+### 13.7 Still open
+
+1. Everything in 12.4 items 1 to 3 (permission scope, language features, run times): answered only by the first run on Google.
+2. A provider that sends old history after its first balance holds its account (13.2).
+3. A provider that renumbers its own records.
+4. Ownership of the Spending, Deadlines and Transfers tabs (13.3).
+5. The app does not read the summary or the health record yet.
+6. Archiving of consumed staging rows; size of the engine-state tab.
+7. ChatGPT's unattended delivery to staging tabs.

@@ -11,8 +11,8 @@
  * Not yet run on Google. Tested only against a stand-in spreadsheet.
  */
 
-var ENGINE_TABS = { state: "Engine State", config: "Engine Config", health: "Refresh Health", audit: "Refresh Runs", runs: "Staging Runs", records: "Staging Records" };
-var CHUNK = 40000, STATE_ROWS = 60, HEALTH_ROWS = 30;
+var ENGINE_TABS = { state: "Engine State", config: "Engine Config", health: "Refresh Health", audit: "Refresh Runs", summary: "Engine Summary", runs: "Staging Runs", records: "Staging Records" };
+var CHUNK = 40000, STATE_ROWS = 60, HEALTH_ROWS = 30, SUMMARY_ROWS = 30;
 
 function hex_(text) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8).map(function (b) { return ((b + 256) % 256).toString(16).padStart(2, "0"); }).join("");
@@ -34,7 +34,17 @@ function store_(ss) {
     read: function () {
       var byKey = {};
       __m.schema.TABS.forEach(function (tab) { var rows = plain_(ss, values_(ss, tab.name)); if (rows.length) byKey[tab.key] = rows; });
-      var state = json_(chunks_(ss, ENGINE_TABS.state), null);
+      // The engine's own records. Text that is there but cannot be read is a
+      // fault to stop on, never a reason to start again from nothing.
+      var problem = "", stateText = chunks_(ss, ENGINE_TABS.state), state = json_(stateText, null);
+      if (stateText && state === null) problem = "The engine's state cannot be read. Nothing is written until it is restored.";
+      var audit = [];
+      values_(ss, ENGINE_TABS.audit).forEach(function (r) {
+        if (String(r[0]) === "") return;
+        var line = json_(String(r[2]), null);
+        if (line === null) problem = problem || "A line of the audit trail cannot be read. Nothing is written until it is looked at."; else audit.push(line);
+      });
+      if (!stateText && audit.length) problem = problem || "The audit trail has runs but the engine's state is empty. Nothing is written until it is restored.";
       var health = json_(chunks_(ss, ENGINE_TABS.health), null);
       var doc = __m.datastore.fromSheet(byKey, { revision: (state && state.revision) || 1, updatedAt: (health && health.lastCommitAt) || "2000-01-01T00:00:00Z", source: "spreadsheet" });
       __m.schema.TABS.forEach(function (tab) { if (!tab.optional && !doc.tables[tab.key]) doc.tables[tab.key] = []; });
@@ -42,7 +52,7 @@ function store_(ss) {
       var records = values_(ss, ENGINE_TABS.records).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.recordFromRow(r.map(String)); });
       var deliveries = runs.map(function (run) { return { run: run, records: records.filter(function (r) { return r.runId === run.runId; }) }; });
       seen = { byKey: byKey, doc: doc };
-      return { doc: doc, state: state, deliveries: deliveries, health: health };
+      return { doc: doc, state: state, deliveries: deliveries, health: health, audit: audit, problem: problem };
     },
     // Everything in one request: Google applies all of it or none of it.
     apply: function (change) {
@@ -62,6 +72,20 @@ function store_(ss) {
         var unknown = added.length ? Object.keys(added[0]).filter(function (k) { return header.indexOf(k) < 0; }) : [];
         if (unknown.length) throw new Error('The transactions tab has no column "' + unknown[0] + '".');
         if (added.length) requests.push({ appendCells: { sheetId: sheet_(ss, T.name).getSheetId(), rows: added.map(function (r) { return { values: header.map(function (h) { return cell(r[h]); }) }; }), fields: "userEnteredValue" } });
+        // An approved correction: only the cells it names, in the row of its record.
+        var idAt = header.indexOf("Transaction ID"), tid = sheet_(ss, T.name).getSheetId();
+        change.doc.tables.transactions.forEach(function (r) {
+          var old = seen.doc.tables.transactions.find(function (o) { return String(o["Transaction ID"]) === String(r["Transaction ID"]); });
+          if (!old) return;
+          var fields = Object.keys(r).filter(function (k) { return r[k] !== old[k]; });
+          if (!fields.length) return;
+          var row = seen.byKey.transactions.findIndex(function (cells, i) { return i > 0 && String(cells[idAt]) === String(r["Transaction ID"]); });
+          fields.forEach(function (k) {
+            var col = header.indexOf(k);
+            if (row < 1 || col < 0) throw new Error('A correction needs the column "' + k + '" and the row of its record.');
+            requests.push({ updateCells: { start: { sheetId: tid, rowIndex: row, columnIndex: col }, rows: [{ values: [cell(r[k])] }], fields: "userEnteredValue" } });
+          });
+        });
         var head = seen.byKey.accounts[0].map(String), bc = head.indexOf("Balance USD"), sc = head.indexOf("Snapshot"), nameAt = head.indexOf("Account");
         change.doc.tables.accounts.forEach(function (r) {
           var old = seen.doc.tables.accounts.find(function (o) { return o.Account === r.Account; });
@@ -74,6 +98,7 @@ function store_(ss) {
         });
       }
       if (change.state) column(ENGINE_TABS.state, JSON.stringify(change.state), STATE_ROWS);
+      if (change.summary) column(ENGINE_TABS.summary, JSON.stringify(change.summary), SUMMARY_ROWS);
       if (change.health) column(ENGINE_TABS.health, JSON.stringify(change.health, null, 1), HEALTH_ROWS);
       if (change.audit) requests.push({ appendCells: { sheetId: sheet_(ss, ENGINE_TABS.audit).getSheetId(), rows: [{ values: [cell(change.audit.at), cell(change.audit.status), cell(JSON.stringify(change.audit))] }], fields: "userEnteredValue" } });
       if (requests.length) Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());

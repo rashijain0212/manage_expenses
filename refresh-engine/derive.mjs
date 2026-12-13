@@ -9,9 +9,13 @@
 import { toByKey } from "../src/datastore.mjs";
 import { decode } from "../src/schema.mjs";
 import { deadlines, totals, DEFAULT_BUFFER_DAYS } from "../src/calc.mjs";
+import { addDays } from "../src/dates.mjs";
 import { isSpending, moneyMoved, section, signed } from "../src/ledger.mjs";
 
-export function derive(doc, today) {
+// config.countedIn: { "<account name>": "<account whose balance already includes it>" },
+// for brokerage cash that is also listed as an account of its own.
+// state.positions and state.liabilities: what providers last delivered.
+export function derive(doc, today, config = {}, state = {}) {
   const model = decode(toByKey(doc).byKey);
   const rows = model.transactions.filter((r) => r.date && r.amount !== null);
 
@@ -62,9 +66,25 @@ export function derive(doc, today) {
   const t = totals(model);
   const seen = new Map();
   for (const a of model.accounts) seen.set(a.name, (seen.get(a.name) ?? 0) + 1);
+  // An account whose money is already inside another listed account's
+  // balance is taken out of the total, by name, so it counts once.
+  const inside = Object.keys(config.countedIn ?? {}).filter((name) => byName.has(name) && byName.has(config.countedIn[name]));
+  const doubled = inside.reduce((sum, name) => { const a = byName.get(name); return sum + (a.balance === null ? 0 : a.type === "credit" || a.type === "loan" || a.type === "liability" ? -a.balance : a.balance); }, 0);
+
+  // Holdings as last delivered, per account and provider: value, and how much of it is cash.
+  const investments = {};
+  for (const [key, p] of Object.entries(state.positions ?? {})) {
+    const cash = p.holdings.filter((h) => h.cash === true);
+    investments[key] = { asOf: p.asOf, positions: p.holdings.length - cash.length, valueCents: p.holdings.reduce((t, h) => t + h.valueCents, 0), cashCents: cash.reduce((t, h) => t + h.valueCents, 0) };
+  }
+  // Statements as last delivered: the issuer's date and the target two days before it.
+  const owed = {};
+  for (const [name, l] of Object.entries(state.liabilities ?? {})) owed[name] = { asOf: l.asOf, dueDate: l.dueDate ?? null, payBy: l.dueDate ? addDays(l.dueDate, -DEFAULT_BUFFER_DAYS) : null, minimumCents: l.minimumCents ?? null, statementCents: l.statementCents ?? null };
+
   return {
     months, sections, disagreements, moved, deadlines: due, bufferDays: DEFAULT_BUFFER_DAYS,
-    totals: { cashCents: t.cash, investmentsCents: t.investments, debtCents: t.debt, loansCents: t.loans, netWorthCents: t.netWorth, partial: t.partial, balancesMissing: t.missing.length },
+    totals: { cashCents: t.cash, investmentsCents: t.investments, debtCents: t.debt, loansCents: t.loans, netWorthCents: t.netWorth - doubled, countedOnce: inside, partial: t.partial, balancesMissing: t.missing.length },
+    investments, statements: owed,
     repeatedAccounts: [...seen].filter(([, n]) => n > 1).map(([name]) => name),
   };
 }

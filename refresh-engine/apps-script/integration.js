@@ -5,7 +5,7 @@
  * tests refuse any file it did not set up.
  *
  * 1. setupSyntheticSpreadsheet()   once
- * 2. integrationTest()             reads results in the "Test Results" tab
+ * 2. integrationTest()             results go to the "Test Results" tab
  */
 
 var TEST_MARK = "synthetic-test";
@@ -14,12 +14,12 @@ function setupSyntheticSpreadsheet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), sheets = ss.getSheets();
   if (sheets.length !== 1 || sheets[0].getLastRow() > 0) throw new Error("Only for a new, empty spreadsheet.");
   var today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
-  var config = { spreadsheet: ss.getId(), mark: TEST_MARK, overdueHours: 36, accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } } };
+  var config = { spreadsheet: ss.getId(), mark: TEST_MARK, overdueHours: 36, decisions: {}, accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" }, "beta:red-b": { name: "Red Card" }, "alpha:partner": { protected: true } } };
   var tabs = {
     "Accounts": [["Account", "Institution", "Type", "Balance USD", "Snapshot"], ["Red Card", "Alpha Bank", "Credit", 120.5, today], ["Meridian Checking", "Meridian Bank", "Bank", 900, today]],
     "Spending": [["Month", "Category", "Net USD"]], "Deadlines": [["Account", "Due date"]], "Transfers": [["Date", "Description", "Amount USD"]], "Settings": [["Key", "Value"], ["currency", "USD"]],
-    "US Transactions": [["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Account ID", "Transaction ID", "Spending status", "Currency"], [today, "CORNER GROCER 12", 31.4, "Groceries", "Purchase", "Red Card", "alpha", "red", "a-1", "Included", "USD"]],
-    "Engine State": [], "Engine Config": [[JSON.stringify(config)]], "Refresh Health": [], "Refresh Runs": [],
+    "US Transactions": [["Date", "Description", "Amount USD", "Category", "Type", "Account", "Source", "Account ID", "Transaction ID", "Spending status", "Currency", "Review note"], [today, "CORNER GROCER 12", 31.4, "Groceries", "Purchase", "Red Card", "alpha", "red", "a-1", "Included", "USD", ""]],
+    "Engine State": [], "Engine Config": [[JSON.stringify(config)]], "Refresh Health": [], "Refresh Runs": [], "Engine Summary": [],
     "Staging Runs": [__m.staging.RUN_COLUMNS], "Staging Records": [__m.staging.RECORD_COLUMNS], "Test Results": [["step", "ok", "ms", "detail"]]
   };
   var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } }; };
@@ -37,18 +37,33 @@ function setupSyntheticSpreadsheet() {
 function integrationTest() {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), config = config_(ss);
   if (config.mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet.");
-  var results = [], today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd"), n = 0;
+  var results = [], today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd"), n = 0, red = 12050;
+  var TX = "US Transactions";
   var rowsOf = function (name) { return ss.getSheetByName(name).getDataRange().getValues().filter(function (r) { return r.join("") !== ""; }); };
+  var ids = function () { return rowsOf(TX).slice(1).map(function (r) { return String(r[8]); }); };
+  var txRow = function (id) { return rowsOf(TX).filter(function (r) { return String(r[8]) === id; })[0]; };
+  var balance = function (name) { return rowsOf("Accounts").filter(function (r) { return r[0] === name; })[0][3]; };
   var health = function () { return json_(chunks_(ss, ENGINE_TABS.health), {}); };
   var cell = function (v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } }; };
   var append = function (name, rows) { return { appendCells: { sheetId: ss.getSheetByName(name).getSheetId(), rows: rows.map(function (r) { return { values: r.map(cell) }; }), fields: "userEnteredValue" } }; };
-  var deliver = function (count) {
+  var tx = function (account, id, cents, description, day) { return ["transaction", account, id, { date: day || today, outflowCents: cents, description: description || "QUIET CORNER BOOKS" }, day || today]; };
+  var bal = function (account, cents, role, day) { return ["balance", account, "b-" + account + "-" + Date.now() + "-" + (n + 1), { balanceCents: cents, role: role || "debt" }, day || today]; };
+  // Stages one delivery: [[kind, account, source id, payload, as of]].
+  var deliver = function (provider, items, extra) {
     n += 1;
-    var runId = "t" + n + "-" + Date.now(), at = new Date().toISOString(), records = [];
-    for (var i = 0; i < count; i += 1) records.push(__m.staging.stage(runId, "transaction", "red", runId + "-" + i, today, { date: today, outflowCents: 100 + i, description: "QUIET CORNER BOOKS " + i }));
-    var run = __m.staging.manifest({ runId: runId, provider: "alpha", source: "integration test", startedAt: at, finishedAt: at, accountsExpected: ["red"], accountsReturned: ["red"], pages: [{ request: "t", pages: 1, reachedEnd: true }] }, records);
-    Sheets.Spreadsheets.batchUpdate({ requests: [append(ENGINE_TABS.runs, [__m.staging.runToRow(run)]), append(ENGINE_TABS.records, records.map(__m.staging.recordToRow))] }, ss.getId());
+    var runId = "t" + n + "-" + Date.now(), at = new Date().toISOString(), accounts = {};
+    var records = items.map(function (i) { accounts[i[1]] = true; return __m.staging.stage(runId, i[0], i[1], i[2], i[4], i[3]); });
+    var run = __m.staging.manifest({ runId: runId, provider: provider, source: "integration test", startedAt: at, finishedAt: at, accountsExpected: Object.keys(accounts), accountsReturned: Object.keys(accounts), pages: [{ request: "t", pages: 1, reachedEnd: true }] }, records);
+    for (var k in (extra || {})) run[k] = extra[k];
+    var requests = [append(ENGINE_TABS.runs, [__m.staging.runToRow(run)])];
+    if (records.length) requests.push(append(ENGINE_TABS.records, records.map(__m.staging.recordToRow)));
+    Sheets.Spreadsheets.batchUpdate({ requests: requests }, ss.getId());
     SpreadsheetApp.flush();
+    return runId;
+  };
+  var decide = function (key, value) {
+    var c = config_(ss); c.decisions = c.decisions || {}; c.decisions[key] = value;
+    ss.getSheetByName(ENGINE_TABS.config).getRange(1, 1).setValue(JSON.stringify(c)); SpreadsheetApp.flush();
   };
   var step = function (name, work) {
     var started = Date.now(), ok = false, detail = "";
@@ -58,42 +73,104 @@ function integrationTest() {
   var expect = function (truth, text) { return (truth ? "" : "WRONG: ") + text; };
 
   step("accept the data as it stands", function () { adoptCurrent(); return expect(!!json_(chunks_(ss, ENGINE_TABS.state), {}).digest, "mark stored"); });
-  step("one delivery is committed and read back", function () {
-    var before = rowsOf("US Transactions").length; deliver(1);
+  step("first delivery: committed, read back, balance marked unverified", function () {
+    red += 1250; deliver("alpha", [tx("red", "n-1", 1250), bal("red", red)]);
     var status = refreshRun(), h = health();
-    return expect(status === "SUCCESS" && rowsOf("US Transactions").length === before + 1 && h.writeVerification === "passed" && h.committed === true, status + ", rows " + rowsOf("US Transactions").length + ", read-back " + h.writeVerification);
+    return expect(status === "PARTIAL" && ids().indexOf("n-1") > 0 && balance("Red Card") === red / 100 && h.writeVerification === "passed" && h.balancesUnverified === 1, status + ", balance " + balance("Red Card") + ", read-back " + h.writeVerification);
   });
-  step("the same run again changes nothing", function () {
-    var before = rowsOf("US Transactions").length, audit = rowsOf(ENGINE_TABS.audit).length, status = refreshRun();
-    return expect(rowsOf("US Transactions").length === before && rowsOf(ENGINE_TABS.audit).length === audit, status + ", rows unchanged");
+  step("the same run again changes nothing and is not called a refresh", function () {
+    var before = ids().length, audit = rowsOf(ENGINE_TABS.audit).length, verified = health().lastVerifiedAt, status = refreshRun(), h = health();
+    return expect(ids().length === before && rowsOf(ENGINE_TABS.audit).length === audit && h.outcome === "no delivery" && h.lastVerifiedAt === verified, status + ", outcome " + h.outcome);
+  });
+  step("a delivery that adds up to the cent is verified", function () {
+    red += 500; deliver("alpha", [tx("red", "n-2", 500), bal("red", red)]);
+    var status = refreshRun(), h = health();
+    return expect(status === "SUCCESS" && h.balancesVerified === 1 && balance("Red Card") === red / 100, status + ", verified " + h.balancesVerified);
+  });
+  step("an account that does not add up is held back alone; the other account is written", function () {
+    deliver("alpha", [tx("red", "n-3", 700), bal("red", red + 1200), tx("chk", "c-1", 4000, "UTILITY"), bal("chk", 86000, "asset")]);
+    var status = refreshRun(), h = health();
+    return expect(status === "PARTIAL" && h.accountsHeldBack === 1 && ids().indexOf("n-3") < 0 && ids().indexOf("c-1") > 0 && balance("Red Card") === red / 100 && balance("Meridian Checking") === 860, status + ", held back " + h.accountsHeldBack + ", card balance " + balance("Red Card"));
+  });
+  step("the missing transaction arrives and the held-back account is released whole", function () {
+    red += 1200; deliver("alpha", [tx("red", "n-4", 500, "LATE POSTING"), bal("red", red)]);
+    var status = refreshRun();
+    return expect(ids().indexOf("n-3") > 0 && ids().indexOf("n-4") > 0 && balance("Red Card") === red / 100 && health().accountsHeldBack === 0, status + ", balance " + balance("Red Card"));
+  });
+  step("two providers deliver the same purchase in one refresh: one record", function () {
+    var before = ids().length; red += 999;
+    deliver("alpha", [tx("red", "n-5", 999, "CORNER GROCER 44"), bal("red", red)]);
+    deliver("beta", [tx("red-b", "B-1", 999, "SQ *CORNER GROCER 44")]);
+    var status = refreshRun();
+    return expect(ids().length === before + 1 && ids().indexOf("B-1") < 0 && health().recordsMatched === 1, status + ", rows added " + (ids().length - before));
+  });
+  step("a source's amendment changes nothing until approved, then only its cells", function () {
+    red += 100; deliver("alpha", [tx("red", "n-2", 600), bal("red", red)]);
+    var first = refreshRun(), waiting = health().correctionsWaiting, untouched = txRow("n-2")[2] === 5 && balance("Red Card") === (red - 100) / 100;
+    decide("correct:n-2:1", "apply"); deliver("alpha", [bal("red", red)]);
+    var second = refreshRun(), row = txRow("n-2");
+    return expect(waiting === 1 && untouched && row[2] === 6 && row[1] === "QUIET CORNER BOOKS" && balance("Red Card") === red / 100 && health().correctionsApplied === 1, first + " then " + second + ", amount " + row[2]);
   });
   step("a batch with one bad request applies nothing", function () {
-    var before = rowsOf("US Transactions").length, threw = false;
-    try { Sheets.Spreadsheets.batchUpdate({ requests: [append("US Transactions", [[today, "MUST NOT APPEAR", 1]]), { updateCells: { start: { sheetId: 987654321, rowIndex: 0, columnIndex: 0 }, rows: [{ values: [cell("x")] }], fields: "userEnteredValue" } }] }, ss.getId()); } catch (e) { threw = true; }
+    var before = ids().length, threw = false;
+    try { Sheets.Spreadsheets.batchUpdate({ requests: [append(TX, [[today, "MUST NOT APPEAR", 1]]), { updateCells: { start: { sheetId: 987654321, rowIndex: 0, columnIndex: 0 }, rows: [{ values: [cell("x")] }], fields: "userEnteredValue" } }] }, ss.getId()); } catch (e) { threw = true; }
     SpreadsheetApp.flush();
-    return expect(threw && rowsOf("US Transactions").length === before, "refused: " + threw + ", rows " + rowsOf("US Transactions").length);
+    return expect(threw && ids().length === before, "refused: " + threw);
   });
   step("a hand edit to a verified figure stops the engine", function () {
-    var range = ss.getSheetByName("US Transactions").getRange(2, 3), was = range.getValue();
-    range.setValue(1); SpreadsheetApp.flush(); deliver(1);
-    var before = rowsOf("US Transactions").length, status = refreshRun(), state = health().state;
+    var range = ss.getSheetByName(TX).getRange(2, 3), was = range.getValue();
+    range.setValue(1); SpreadsheetApp.flush();
+    var status = refreshRun(), state = health().state;
     range.setValue(was); SpreadsheetApp.flush();
+    return expect(status === "FAILED" && state === "changed outside the engine" && refreshRun() !== "FAILED", status + " / " + state);
+  });
+  step("a hand-corrected category is kept and noticed, not blocked", function () {
+    ss.getSheetByName(TX).getRange(2, 4).setValue("Dining"); SpreadsheetApp.flush();
+    var status = refreshRun(), noticed = health().classificationsEditedByHand;
+    return expect(status !== "FAILED" && noticed === true && txRow("a-1")[3] === "Dining", status + ", noticed " + noticed);
+  });
+  step("a stale balance never replaces a newer one", function () {
+    deliver("alpha", [bal("chk", 1, "asset", "2020-01-01")]);
+    var status = refreshRun();
+    return expect(balance("Meridian Checking") === 860, status + ", balance " + balance("Meridian Checking"));
+  });
+  step("a write whose answer is lost is recognised, not repeated", function () {
+    red += 300; deliver("alpha", [tx("red", "n-6", 300), bal("red", red)]);
+    var store = store_(ss), inner = store.apply, now = new Date();
+    store.apply = function (change) { inner(change); if (change.audit) throw new Error("answer lost"); };
+    var out = __m.commit.run({ store: store, config: config_(ss), today: today, now: now.toISOString(), hash: hex_, dryRun: false });
+    var once = ids().filter(function (i) { return i === "n-6"; }).length;
+    refreshRun();
+    return expect(out.committed === true && out.recovered === true && once === 1 && ids().filter(function (i) { return i === "n-6"; }).length === 1, "recovered " + out.recovered);
+  });
+  step("a record for a protected account stops every delivery until resumed", function () {
+    var before = ids().length;
+    var bad = deliver("alpha", [tx("partner", "p-1", 100)]);
+    red += 200; deliver("alpha", [tx("red", "n-7", 200), bal("red", red)]);
+    var status = refreshRun(), state = health().state, none = ids().length === before, again = refreshRun();
+    decide("resume:" + bad, "resume");
     var after = refreshRun();
-    return expect(status === "FAILED" && state === "changed outside the engine" && rowsOf("US Transactions").length === before + 1 && after === "SUCCESS", status + " / " + state + " / then " + after);
+    return expect(status === "FAILED" && state === "stopped" && none && again === "FAILED" && ids().indexOf("n-7") > 0 && ids().indexOf("p-1") < 0, status + " / " + state + " / resumed " + after);
+  });
+  step("the figures that follow are written with the records", function () {
+    var s = json_(chunks_(ss, ENGINE_TABS.summary), {});
+    return expect(!s.error && !!s.months && typeof s.totals.netWorthCents === "number", "months " + Object.keys(s.months || {}).length + (s.error ? ", error " + s.error : ""));
   });
   step("a refresh that never came is reported", function () {
-    var h = health(); h.lastGoodAt = new Date(Date.now() - 72 * 3600000).toISOString();
+    var h = health(); h.lastVerifiedAt = new Date(Date.now() - 72 * 3600000).toISOString();
     store_(ss).apply({ health: h });
     PropertiesService.getScriptProperties().setProperty("lastNotified", "current");
     var state = watchdogRun();
     return expect(state === "overdue", state + " (an email should arrive, with no figures)");
   });
   step("300 records in one delivery", function () {
-    var before = rowsOf("US Transactions").length; deliver(300);
+    var before = ids().length, items = [];
+    for (var i = 0; i < 300; i += 1) { items.push(tx("red", "bulk-" + n + "-" + i, 100 + i, "BULK SHOP " + i)); red += 100 + i; }
+    items.push(bal("red", red)); deliver("alpha", items);
     var status = refreshRun();
-    return expect(status === "SUCCESS" && rowsOf("US Transactions").length === before + 300, status + ", rows " + rowsOf("US Transactions").length);
+    return expect(ids().length === before + 300 && balance("Red Card") === red / 100, status + ", rows " + ids().length);
   });
-  step("an idle run", function () { return expect(refreshRun() === "SUCCESS", "nothing to do"); });
+  step("an idle run", function () { return expect(refreshRun() !== "FAILED", "nothing to do"); });
 
   Sheets.Spreadsheets.batchUpdate({ requests: [append("Test Results", [[new Date().toISOString(), "", "", "run"]].concat(results))] }, ss.getId());
   return results;
