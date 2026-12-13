@@ -778,11 +778,26 @@ Covered: the address list (lookalike hosts, ports, queries, paid paths); one con
 
 One thing the end-to-end test shows that is the engine's existing rule, not a defect: the first balance from a new source has no earlier balance to be checked against, so that run reports `PARTIAL` ("1 balances could not be checked against transactions"). The second delivery is checked and reports `SUCCESS`.
 
-### 18.6 Still to be shown on Google and against Plaid
+### 18.6 The allowlist on Google: real results (13 Dec 2026, Code.gs from `9891df6`)
+
+Run in the synthetic test project only. No key, no credential sent: the approved request had an empty body.
+
+Consent. The owner asked for the fourth permission to be granted on their behalf. Google's screen asked for one new permission, "Connect to an external service", beside the three already held, and nothing else. The project page lists four: `drive.file`, `script.scriptapp`, `script.send_mail`, `script.external_request`.
+
+| Test | Result | What Google answered |
+| --- | --- | --- |
+| Before consent, by hand and by timer | FAIL, as it should | Every fetch refused: "You do not have permission to call UrlFetchApp.fetch. Required permissions: .../auth/script.external_request". Saving a manifest with a new scope grants nothing; the script ran on its old three |
+| After consent, by hand (`allowlistTest`) | PASS | The script's own list refused `https://example.com/`, the paid refresh path and an `http` address before any request. Asked directly, Google refused `https://example.com/` and `https://sandbox.plaid.com/transactions/refresh`: "failed because the URL has not been whitelisted in the script manifest". The approved `accounts/get` address answered 400 (no key) |
+| After consent, from a timer (`allowlistTestStart`, one minute) | PASS | The same three results, unattended. The timer removed itself: the Triggers page shows 0 |
+
+So both layers hold on Google, by hand and unattended: the script's list, and the manifest allowlist enforced by Google, which also covers a path on an approved host that is not listed.
+
+Found on the way: the editor shows its consent prompt once. Run again without granting, it runs on the old permissions and each fetch fails. The consent page was reached from the script's own authorization address (`ScriptApp.getAuthorizationInfo`), through a temporary function that was removed afterwards; the test file was put back to the repository's build and checked by hash.
+
+### 18.6.1 Still to be shown on Google and against Plaid
 
 | What | Needs |
 | --- | --- |
-| Google refuses an unapproved address, by hand and from a timer (`allowlistTest`, `allowlistTestStart`) | The owner's consent to the fourth permission. No key |
 | Real Sandbox answers: paging, balances, pending, modified, removed | The Sandbox key in Script Properties |
 | The Sandbox accounts on the engine's list | The engine stops on an account that is not on its list. The Sandbox item's accounts have to be added to the synthetic spreadsheet's Accounts tab and config before the first real collection. Not built yet: the real account list is needed first |
 | Unattended collection to commit on Google's timers | Both of the above |
