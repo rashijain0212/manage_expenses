@@ -242,6 +242,99 @@ function scheduledTestCheck() {
   return line;
 }
 
+/**
+ * Follow-up tests on Google. Each writes one line to "Test Results".
+ *   quotaTest()            uses up Google's per-minute read and write limits on purpose, then runs a refresh through them
+ *   emailTest()            sends one real watchdog email to "notify" in the config
+ *   seriesTestStart()      installs the timers plus a feeder that stages a new delivery every 15 minutes
+ *   seriesTestCheck()      after 75 minutes or more: counts what the timers did alone, then removes them
+ */
+function testBook_() { var ss = book_(); if (config_(ss).mark !== TEST_MARK) throw new Error("This is not the synthetic test spreadsheet."); return ss; }
+function testCell_(v) { return { userEnteredValue: typeof v === "number" ? { numberValue: v } : typeof v === "boolean" ? { boolValue: v } : { stringValue: String(v) } }; }
+function testLine_(ss, line) { write_([{ appendCells: { sheetId: sheet_(ss, "Test Results").getSheetId(), rows: [{ values: line.map(testCell_) }], fields: "userEnteredValue" } }], ss.getId()); return line; }
+// One invented purchase on the checking account, staged as a complete delivery.
+function testStage_(ss, tag, cents) {
+  var today = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd"), at = new Date().toISOString(), id = tag + "-" + Date.now(), runId = "r-" + id;
+  var records = [__m.staging.stage(runId, "transaction", "chk", id, today, { date: today, outflowCents: cents, description: "FOLLOW-UP " + tag.toUpperCase() })];
+  var run = __m.staging.manifest({ runId: runId, provider: "alpha", source: "follow-up test", startedAt: at, finishedAt: at, accountsExpected: ["chk"], accountsReturned: ["chk"], pages: [{ request: "t", pages: 1, reachedEnd: true }] }, records);
+  var append = function (name, rows) { return { appendCells: { sheetId: sheet_(ss, name).getSheetId(), rows: rows.map(function (r) { return { values: r.map(testCell_) }; }), fields: "userEnteredValue" } }; };
+  write_([append(ENGINE_TABS.runs, [__m.staging.runToRow(run)]), append(ENGINE_TABS.records, records.map(__m.staging.recordToRow))], ss.getId());
+  return id;
+}
+function testCount_(ss, id) { ss.reload(); return values_(ss, "US Transactions").filter(function (r) { return String(r[8]) === id; }).length; }
+
+function quotaTest() {
+  var ss = testBook_(), out = [];
+  // Reads: ask until Google refuses, then run a refresh straight into the refusal.
+  var id = testStage_(ss, "quota-read", 111), refused = 0, asked = 0;
+  for (; asked < 90 && !refused; asked += 1) { try { Sheets.Spreadsheets.get(ss.getId(), { fields: "spreadsheetId" }); } catch (e) { if (String(e.message).indexOf("Quota exceeded") < 0) throw e; refused = 1; } }
+  var before = QUOTA_WAITS, t = Date.now(), status = refused ? refreshRun() : "limit not reached after " + asked + " reads";
+  var waits = QUOTA_WAITS - before, landed = refused ? testCount_(ss, id) : 0;
+  out.push(testLine_(ss, ["a refresh refused for the read limit waits and completes once", refused === 1 && waits > 0 && status === "SUCCESS" && landed === 1, Date.now() - t, status + ", reads before refusal " + asked + ", waits " + waits + ", rows " + landed]));
+  // Writes: the same, with writes. The engine looks at the file again after the wait, before it writes.
+  id = testStage_(ss, "quota-write", 222); refused = 0;
+  var spare = sheet_(ss, "Test Results").getSheetId();
+  for (asked = 0; asked < 90 && !refused; asked += 1) { try { Sheets.Spreadsheets.batchUpdate({ requests: [{ updateCells: { start: { sheetId: spare, rowIndex: 0, columnIndex: 5 }, rows: [{ values: [testCell_(asked)] }], fields: "userEnteredValue" } }] }, ss.getId()); } catch (e) { if (String(e.message).indexOf("Quota exceeded") < 0) throw e; refused = 1; } }
+  before = QUOTA_WAITS; t = Date.now(); status = refused ? refreshRun() : "limit not reached after " + asked + " writes";
+  waits = QUOTA_WAITS - before; landed = refused ? testCount_(ss, id) : 0;
+  out.push(testLine_(ss, ["a write refused for the write limit waits, looks again, and writes once", refused === 1 && waits > 0 && status === "SUCCESS" && landed === 1, Date.now() - t, status + ", writes before refusal " + asked + ", waits " + waits + ", rows " + landed]));
+  return out;
+}
+
+// The address is read from the private config. It is never in this file.
+function emailTest() {
+  var ss = testBook_(), config = config_(ss), props = PropertiesService.getScriptProperties();
+  if (!config.notify) throw new Error('Put an address in "notify" in the Engine Config first.');
+  var h = json_(chunks_(ss, ENGINE_TABS.health), {}), was = h.lastVerifiedAt;
+  h.lastVerifiedAt = new Date(Date.now() - 72 * 3600000).toISOString();
+  store_(ss).apply({ health: h }); ss.reload();
+  props.setProperty("lastNotified", "current");
+  var left = MailApp.getRemainingDailyQuota(), state = watchdogRun(), second = watchdogRun(), sent = left - MailApp.getRemainingDailyQuota();
+  h.lastVerifiedAt = was; store_(ss).apply({ health: h });
+  props.setProperty("lastNotified", "current");
+  return testLine_(ss, ["the watchdog sends one real email for a refresh that never came, and does not repeat it", state === "overdue" && second === "overdue" && sent === 1, 0, state + ", emails sent " + sent]);
+}
+// Sets the address the watchdog writes to, in the private config only.
+function testAddress_(address) {
+  var ss = testBook_(), config = config_(ss);
+  config.notify = address;
+  write_([{ updateCells: { start: { sheetId: sheet_(ss, ENGINE_TABS.config).getSheetId(), rowIndex: 0, columnIndex: 0 }, rows: [{ values: [testCell_(JSON.stringify(config))] }], fields: "userEnteredValue" } }], ss.getId());
+  return "set";
+}
+
+// A stand-in for a collector: every 15 minutes it stages one new invented delivery.
+function seriesTestFeed() {
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var ss = testBook_(), props = PropertiesService.getScriptProperties(), t = json_(props.getProperty("seriesTest") || "", null);
+    if (!t) return "not started";
+    t.ids.push(testStage_(ss, "series", 100 + t.ids.length));
+    props.setProperty("seriesTest", JSON.stringify(t));
+    return "staged " + t.ids.length;
+  } finally { lock.releaseLock(); }
+}
+function seriesTestStart() {
+  var ss = testBook_(), props = PropertiesService.getScriptProperties();
+  props.setProperty("seriesTest", JSON.stringify({ at: new Date().toISOString(), ids: [] }));
+  props.deleteProperty("watchdogCheckedAt");
+  seriesTestFeed();
+  installTriggers();
+  ScriptApp.getProjectTriggers().forEach(function (x) { if (x.getHandlerFunction() === "seriesTestFeed") ScriptApp.deleteTrigger(x); });
+  ScriptApp.newTrigger("seriesTestFeed").timeBased().everyMinutes(15).create();
+  return "started; check after 75 minutes";
+}
+function seriesTestCheck() {
+  var ss = testBook_(), props = PropertiesService.getScriptProperties(), t = json_(props.getProperty("seriesTest") || "", null);
+  if (!t) throw new Error("Run seriesTestStart first.");
+  ScriptApp.getProjectTriggers().forEach(function (x) { if (x.getHandlerFunction() === "seriesTestFeed") ScriptApp.deleteTrigger(x); });
+  removeTriggers();
+  ss.reload();
+  var taken = t.ids.filter(function (id) { return testCount_(ss, id) === 1; }).length;
+  var runs = values_(ss, ENGINE_TABS.audit).filter(function (r) { return String(r[0]) > t.at; }).length;
+  var dog = props.getProperty("watchdogCheckedAt") || "", minutes = Math.round((Date.now() - Date.parse(t.at)) / 60000);
+  return testLine_(ss, ["timers alone: a feeder staged deliveries, refreshes took each one once, the hourly watchdog ran", t.ids.length >= 3 && taken >= t.ids.length - 1 && runs >= 3 && dog > t.at, minutes * 60000, "staged " + t.ids.length + ", taken once " + taken + ", committed runs " + runs + ", watchdog ran " + (dog > t.at) + ", minutes " + minutes]);
+}
+
 // The engine's own entry points, so the test can wrap them without hiding them.
 function refreshRun_global_() { return refreshRun; }
 function adoptCurrent_global_() { return adoptCurrent; }

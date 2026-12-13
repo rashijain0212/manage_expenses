@@ -19,7 +19,7 @@ const built = build(), builtTest = buildTest();
 function standIn(tabs) {
   const sheets = Object.entries(tabs ?? {}).map(([name, rows], i) => ({ name, id: i + 1, rows }));
   const ID = "stand-in";
-  let exists = tabs !== null;
+  let exists = tabs !== null, zone = "UTC";
   const log = { mail: [], batches: 0, failNext: false, triggers: [], existing: [], deleted: [], created: [], gets: 0, reads: 0, quota: 0, slept: 0 };
   // Google's limit: the next `quota` requests are refused before anything is done.
   const limit = () => { if (log.quota > 0) { log.quota -= 1; throw new Error("Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute per user'"); } };
@@ -28,17 +28,19 @@ function standIn(tabs) {
   // As Google returns values: rows cut at their last filled cell, empty rows at the end left out.
   const trimmed = (rows) => { const out = rows.map((r) => { const x = Array.from(r, (c) => c ?? ""); while (x.length && x[x.length - 1] === "") x.pop(); return x; }); while (out.length && !out[out.length - 1].length) out.pop(); return out; };
   const Sheets = { Spreadsheets: {
-    get(id) { limit(); if (!exists || id !== ID) gone(); log.gets += 1; return { spreadsheetId: ID, properties: { timeZone: "UTC" }, sheets: sheets.map((x) => ({ properties: { sheetId: x.id, title: x.name } })) }; },
-    create({ properties }) { if (exists) throw new Error("the stand-in holds one spreadsheet"); exists = true; log.created.push(properties.title); sheets.push({ name: "Sheet1", id: 0, rows: [] }); return { spreadsheetId: ID }; },
+    get(id) { limit(); if (!exists || id !== ID) gone(); log.gets += 1; return { spreadsheetId: ID, properties: { timeZone: zone }, sheets: sheets.map((x) => ({ properties: { sheetId: x.id, title: x.name } })) }; },
+    create({ properties }) { if (exists) throw new Error("the stand-in holds one spreadsheet"); exists = true; zone = properties.timeZone ?? "UTC"; log.created.push(properties.title); sheets.push({ name: "Sheet1", id: 0, rows: [] }); return { spreadsheetId: ID }; },
     Values: { batchGet(id, { ranges }) { limit(); if (!exists || id !== ID) gone(); log.reads += 1; return { valueRanges: ranges.map((r) => { const name = r.slice(1, -1).replaceAll("''", "'"), values = trimmed(sheets.find((x) => x.name === name).rows); return values.length ? { range: r, values } : { range: r }; }) }; } },
     batchUpdate({ requests }, id) {
+    if (log.onWrite) { const f = log.onWrite; log.onWrite = null; f(); }
     limit();
     if (!exists || id !== ID) gone();
     // As Google does: one bad request and nothing is applied.
     const coming = new Set(requests.filter((r) => r.addSheet).map((r) => r.addSheet.properties.sheetId));
-    for (const r of requests) { if (r.addSheet) continue; if (r.deleteSheet) { if (!sheets.some((s) => s.id === r.deleteSheet.sheetId)) throw new Error("Invalid request"); continue; } const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id) && !coming.has(id)) throw new Error("Invalid request"); }
+    for (const r of requests) { if (r.addSheet || r.updateSpreadsheetProperties) continue; if (r.deleteSheet) { if (!sheets.some((s) => s.id === r.deleteSheet.sheetId)) throw new Error("Invalid request"); continue; } const id = r.appendCells ? r.appendCells.sheetId : r.updateCells?.start.sheetId; if (!sheets.some((s) => s.id === id) && !coming.has(id)) throw new Error("Invalid request"); }
     if (log.failNext) { log.failNext = false; throw new Error("Service unavailable"); }
     for (const r of requests) {
+      if (r.updateSpreadsheetProperties) { zone = r.updateSpreadsheetProperties.properties.timeZone; continue; }
       if (r.deleteSheet) { sheets.splice(sheets.findIndex((x) => x.id === r.deleteSheet.sheetId), 1); continue; }
       if (r.addSheet) { if (sheets.some((x) => x.name === r.addSheet.properties.title || x.id === r.addSheet.properties.sheetId)) throw new Error("already exists"); sheets.push({ name: r.addSheet.properties.title, id: r.addSheet.properties.sheetId, rows: [] }); continue; }
       if (r.appendCells) { const s = sheets.find((x) => x.id === r.appendCells.sheetId); for (const row of r.appendCells.rows) s.rows.push(row.values.map(value)); continue; }
@@ -51,16 +53,16 @@ function standIn(tabs) {
   const context = vm.createContext({
     Date, JSON, Math, Object, Array, String, Number, RegExp, Map, Set, Error, isNaN, parseInt, parseFloat,
     Sheets,
-    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock() {}, releaseLock() {} }) },
     Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 }, computeDigest: (_, text) => [...createHash("sha256").update(text).digest()].map((b) => (b > 127 ? b - 256 : b)), formatDate: (d) => d.toISOString().slice(0, 10), sleep: () => { log.slept += 1; } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
-    MailApp: { sendEmail: (to, subject, body) => log.mail.push({ to, subject, body }) },
+    MailApp: { getRemainingDailyQuota: () => 100 - log.mail.length, sendEmail: (to, subject, body) => log.mail.push({ to, subject, body }) },
     Logger: { log() {} },
     ScriptApp: { getProjectTriggers: () => log.existing, deleteTrigger(t) { log.deleted.push(t.getHandlerFunction()); }, newTrigger: (name) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => log.triggers.push(name) }), everyHours: () => ({ create: () => log.triggers.push(name) }) }) }) },
   });
   vm.runInContext(built, context);
   vm.runInContext(builtTest, context);
-  return { context, sheets, log, props, lose: () => { exists = false; }, call: (name) => vm.runInContext(`${name}()`, context), tab: (name) => sheets.find((s) => s.name === name).rows };
+  return { context, sheets, log, props, zone: () => zone, lose: () => { exists = false; }, call: (name, arg) => vm.runInContext(`${name}(${arg === undefined ? "" : JSON.stringify(arg)})`, context), tab: (name) => sheets.find((s) => s.name === name).rows };
 }
 
 const config = { spreadsheet: "stand-in", accounts: { "alpha:red": { name: "Red Card" }, "alpha:chk": { name: "Meridian Checking" } }, overdueHours: 36, notify: "owner@example.test" };
@@ -275,4 +277,44 @@ test("a request refused for Google's rate limit is waited out and asked again; a
   // The limit never lifting is an error, not an endless wait.
   g.log.quota = 99;
   assert.throws(() => g.call("refreshRun"), /Quota exceeded/);
+});
+
+test("a write that had to wait for Google's limit is given up if the file moved meanwhile", () => {
+  const g = standIn(tabs());
+  g.call("adoptCurrent");
+  deliver(g, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "X" })]);
+  // The engine's write is refused once; while it waits, someone types in the file.
+  g.log.onWrite = () => { g.log.quota = 1; g.sheets.find((x) => x.name === "Accounts").rows[2][3] = 901; };
+  assert.equal(g.call("refreshRun"), "FAILED");
+  assert.equal(g.tab("US Transactions").length, 2, "nothing was written on top of the change");
+  assert.equal(g.log.slept, 1);
+  // Unchanged file: the wait is harmless and the write lands once.
+  const h = standIn(tabs());
+  h.call("adoptCurrent");
+  deliver(h, "r1", [stage("r1", "transaction", "red", "n-1", today, { date: today, outflowCents: 2599, description: "X" })]);
+  h.log.onWrite = () => { h.log.quota = 1; };
+  assert.equal(h.call("refreshRun"), "SUCCESS");
+  assert.equal(h.tab("US Transactions").length, 3); assert.equal(h.log.slept, 1);
+});
+
+test("the spreadsheet is made in, or moved to, America/Chicago; the follow-up tests run on the stand-in", () => {
+  const g = standIn(null);
+  g.call("setupSyntheticSpreadsheet");
+  assert.equal(g.zone(), "America/Chicago");
+  const old = standIn({ Sheet1: [] });
+  old.call("setupSyntheticSpreadsheet");
+  assert.equal(old.zone(), "America/Chicago", "an existing file is moved by running the setup again");
+  // Email: refused without an address; with one, exactly one message, no figures.
+  g.call("adoptCurrent");
+  assert.throws(() => g.call("emailTest"), /notify/);
+  g.call("testAddress_", "owner@example.test");
+  assert.equal(g.call("emailTest")[1], true);
+  assert.equal(g.log.mail.length, 1); assert.equal(g.log.mail[0].to, "owner@example.test"); assert.doesNotMatch(g.log.mail[0].subject + g.log.mail[0].body, /\d+\.\d\d/);
+  // Series: the feeder stages, the refresh takes each once, the watchdog leaves its time.
+  g.call("seriesTestStart");
+  assert.deepEqual(g.log.triggers.slice(-3), ["refreshRun", "watchdogRun", "seriesTestFeed"]);
+  for (let i = 0; i < 3; i += 1) { assert.equal(g.call("refreshRun"), "SUCCESS"); g.call("seriesTestFeed"); }
+  g.call("refreshRun"); g.call("watchdogRun");
+  const line = g.call("seriesTestCheck");
+  assert.equal(line[1], true, line[3]);
 });

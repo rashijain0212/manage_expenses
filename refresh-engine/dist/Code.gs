@@ -2407,13 +2407,23 @@ var BOOK_KEY = "spreadsheetId", META_KEY = "spreadsheetTabs";
 // Google allows 60 reads and 60 writes a minute (found on the first real
 // run, 13 Dec 2026). A request refused for that reason was not carried out,
 // so waiting and asking again is safe. Any other failure is passed on.
-function quota_(work) {
+// After a wait, `again` (if given) runs before the request is repeated: a
+// write uses it to make sure the file is still as it was read.
+var QUOTA_WAITS = 0;
+function quota_(work, again) {
   for (var tries = 0; ; tries += 1) {
     try { return work(); }
-    catch (e) { if (tries >= 6 || String(e.message).indexOf("Quota exceeded") < 0) throw e; Utilities.sleep(15000); }
+    catch (e) {
+      if (tries >= 6 || String(e.message).indexOf("Quota exceeded") < 0) throw e;
+      Utilities.sleep(15000); QUOTA_WAITS += 1;
+      if (again) again();
+    }
   }
 }
-function write_(requests, id) { return quota_(function () { return Sheets.Spreadsheets.batchUpdate({ requests: requests }, id); }); }
+function write_(requests, id, again) { return quota_(function () { return Sheets.Spreadsheets.batchUpdate({ requests: requests }, id); }, again); }
+// The spreadsheet's days are counted in this zone. Times from providers are
+// kept as they came (ISO, with their own offset) in the staging tabs.
+var ZONE = "America/Chicago";
 function open_(id) {
   var props = PropertiesService.getScriptProperties();
   var gone = function (e) { return new Error("The engine's spreadsheet cannot be opened (" + e.message + "). Nothing else is used in its place."); };
@@ -2445,6 +2455,8 @@ function open_(id) {
     getSpreadsheetTimeZone: function () { return meta.zone; },
     titles: function () { return meta.tabs.map(function (t) { return t[0]; }); },
     reload: function () { cache = null; },
+    // Everything in the file as one text, to tell whether it changed.
+    whole: function () { if (!cache) load(); return JSON.stringify(cache); },
     relearn: function () { learn(); cache = null; },
     getSheetByName: function (name) {
       if (idOf(name) === null) return null;
@@ -2464,8 +2476,12 @@ function book_() {
 // cannot be opened this throws: it does not make a replacement.
 function ensureBook_(title) {
   var props = PropertiesService.getScriptProperties(), id = props.getProperty(BOOK_KEY);
-  if (id) { var book = open_(id); book.relearn(); return book; } // setup always looks at the file itself
-  var made = Sheets.Spreadsheets.create({ properties: { title: title } }, { fields: "spreadsheetId" });
+  if (id) { // setup always looks at the file itself
+    var book = open_(id); book.relearn();
+    if (book.getSpreadsheetTimeZone() !== ZONE) { write_([{ updateSpreadsheetProperties: { properties: { timeZone: ZONE }, fields: "timeZone" } }], id); book.relearn(); }
+    return book;
+  }
+  var made = Sheets.Spreadsheets.create({ properties: { title: title, timeZone: ZONE } }, { fields: "spreadsheetId" });
   props.setProperty(BOOK_KEY, made.spreadsheetId);
   props.deleteProperty(META_KEY);
   return open_(made.spreadsheetId);
@@ -2501,7 +2517,7 @@ function store_(ss) {
       var runs = values_(ss, ENGINE_TABS.runs).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.runFromRow(r.map(String)); });
       var records = values_(ss, ENGINE_TABS.records).slice(1).filter(function (r) { return String(r[0]) !== ""; }).map(function (r) { return __m.staging.recordFromRow(r.map(String)); });
       var deliveries = runs.map(function (run) { return { run: run, records: records.filter(function (r) { return r.runId === run.runId; }) }; });
-      seen = { byKey: byKey, doc: doc };
+      seen = { byKey: byKey, doc: doc, whole: ss.whole() };
       var summary = json_(chunks_(ss, ENGINE_TABS.summary), null);
       return { doc: doc, state: state, deliveries: deliveries, health: health, audit: audit, summary: summary, problem: problem };
     },
@@ -2552,7 +2568,13 @@ function store_(ss) {
       if (change.summary) column(ENGINE_TABS.summary, JSON.stringify(change.summary), SUMMARY_ROWS);
       if (change.health) column(ENGINE_TABS.health, JSON.stringify(change.health, null, 1), HEALTH_ROWS);
       if (change.audit) requests.push({ appendCells: { sheetId: sheet_(ss, ENGINE_TABS.audit).getSheetId(), rows: [{ values: [cell(change.audit.at), cell(change.audit.status), cell(JSON.stringify(change.audit))] }], fields: "userEnteredValue" } });
-      if (requests.length) write_(requests, ss.getId());
+      // The write is built on what was last read. If Google's limit makes it
+      // wait, the file is read again first, and the write is given up if anything moved.
+      var was_ = seen && seen.whole;
+      if (requests.length) write_(requests, ss.getId(), function () {
+        ss.reload();
+        if (was_ && ss.whole() !== was_) throw new Error("The spreadsheet changed while waiting for Google's limit. Nothing was written.");
+      });
       ss.reload();
     },
   };
@@ -2592,6 +2614,7 @@ function watchdogRun() {
   var config = config_(ss);
   var out = __m.commit.watchdog(json_(chunks_(ss, ENGINE_TABS.health), null), { now: new Date().toISOString(), overdueHours: config.overdueHours || 36, lastNotified: props.getProperty("lastNotified") || "" });
   // Without an address the state is still returned, and it is not marked as told.
+  props.setProperty("watchdogCheckedAt", new Date().toISOString());
   if (out.notify && config.notify) { MailApp.sendEmail(String(config.notify), "MoneySpace refresh: " + out.state, out.message); props.setProperty("lastNotified", out.state); }
   return out.state;
 }
