@@ -313,10 +313,17 @@ export function freshness(model, today) {
   const snapshots = model.accounts.map((a) => a.snapshot).filter(Boolean).sort();
   const newest = snapshots[snapshots.length - 1] ?? null;
   const snapshot = parseDate(raw) ?? newest;
-  const age = snapshot ? daysBetween(snapshot, today) : null;
-  const level = age === null ? "unknown" : age <= 2 ? "fresh" : age <= 7 ? "aging" : "stale";
+  // The sheet's date can move while no connected balance does: a refresh
+  // that stamped the sheet but updated nothing. Then the age is counted from
+  // the newest connected balance, which is what the figures really show.
+  const live = model.accounts.filter((a) => a.snapshot && /connect|live|sync|linked|feed/i.test(a.source ?? "")).map((a) => a.snapshot).sort().pop() ?? null;
+  const balancesBehind = Boolean(snapshot && live && daysBetween(live, snapshot) >= 2);
+  const since = balancesBehind ? live : snapshot;
+  const age = since ? daysBetween(since, today) : null;
+  // The refresh runs daily: a day old is current, two days means a run was missed.
+  const level = age === null ? "unknown" : age <= 1 ? "fresh" : age <= 7 ? "aging" : "stale";
   const lagging = model.accounts.filter((a) => a.type !== "other" && (!a.snapshot || (newest && daysBetween(a.snapshot, newest) >= 3)));
-  return { snapshot, age, level, label: raw, lagging, source: regionSetting(model, "Source", "Data source") };
+  return { snapshot, age, level, balancesBehind, balancesAsOf: live, label: raw, lagging, source: regionSetting(model, "Source", "Data source") };
 }
 
 // ---- Spending over a period -------------------------------------------------

@@ -146,11 +146,23 @@ export function insights(model, today, { masked = false } = {}) {
     });
   }
 
-  if (fresh.level === "stale" || fresh.level === "unknown") {
+  if (fresh.level !== "fresh") {
     add(2, "warn", ["data"], {
       title: fresh.level === "unknown" ? "Bank data date is unknown" : `Bank data is ${fresh.age} days old`,
-      what: fresh.snapshot ? `The latest bank snapshot in your sheet is from ${formatDate(fresh.snapshot, { year: true })}.` : "Your sheet does not record when balances were last updated.",
-      why: "Balances and spending may have changed since then.", action: "Run the bank-to-sheet update, then refresh.", account: "All accounts", page: "settings",
+      what: !fresh.snapshot ? "Your sheet does not record when balances were last updated."
+        : fresh.balancesBehind ? `The sheet says it was refreshed on ${formatDate(fresh.snapshot, { year: true })}, but no connected balance has changed since ${formatDate(fresh.balancesAsOf, { year: true })}.`
+        : `The latest bank snapshot in your sheet is from ${formatDate(fresh.snapshot, { year: true })}. The daily refresh has not updated it since.`,
+      why: "Balances and spending may have changed since then.", action: "Check that the daily refresh ran, then reload.", account: "All accounts", page: "settings",
+    });
+  }
+
+  // A connected account left behind by the refresh, while the others moved on.
+  const behind = fresh.lagging.filter((a) => a.snapshot && /connect|live|sync|linked|feed/i.test(a.source ?? ""));
+  if (behind.length) {
+    add(3, "warn", ["data"], {
+      title: `${behind.length} connected account${behind.length > 1 ? "s were" : " was"} not updated`,
+      what: behind.map((a) => `${a.name}: last balance ${formatDate(a.snapshot)}`).join(". ") + ".",
+      why: "The other accounts were refreshed later, so the connection for these may need attention.", action: "Reconnect or check these accounts at the source.", account: behind.map((a) => a.name).join(", "), page: "accounts",
     });
   }
 

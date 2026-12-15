@@ -17,7 +17,7 @@ export function settings(ctx) {
       ${onDrive ? `<div><dt>Google account</dt><dd class="wrap-any">${f.masked ? "Hidden" : esc(ctx.driveAccount || "Not reported")}</dd></div>
       <div><dt>Last refresh written</dt><dd>${ctx.dataInfo ? `${esc(stamp(ctx.dataInfo.updatedAt))}${ctx.dataInfo.source ? `, by ${esc(ctx.dataInfo.source)}` : ""}` : "Not read yet"}</dd></div>` : ""}
       <div><dt>${onDrive ? "Drive last checked" : "Sheet last read"}</dt><dd>${mode === "sample" ? "Sample data, no sheet" : esc(time)}</dd></div>
-      <div><dt>Bank data snapshot</dt><dd class="${fresh.level === "stale" || fresh.level === "unknown" ? "warn-text" : ""}">${fresh.snapshot ? `${esc(formatDate(fresh.snapshot, { year: true }))}, ${esc(relativeDays(-fresh.age))}` : "Not recorded"}</dd></div>
+      <div><dt>Bank data snapshot</dt><dd class="${fresh.level !== "fresh" ? "warn-text" : ""}">${fresh.snapshot ? `${esc(formatDate(fresh.snapshot, { year: true }))}, ${esc(relativeDays(-fresh.age))}` : "Not recorded"}</dd></div>
       <div><dt>Source of records</dt><dd>${esc(fresh.source || "Not recorded")}</dd></div>
       <div><dt>Coverage</dt><dd>${esc(setting(model, "Coverage") || "Not recorded")}</dd></div>
     </dl>

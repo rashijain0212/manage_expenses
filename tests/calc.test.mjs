@@ -164,6 +164,16 @@ test("stale and lagging data is reported", () => {
   assert.equal(freshness(decode(v), TODAY).level, "unknown");
 });
 
+test("one missed daily refresh is reported, and a stamp without new balances does not count", () => {
+  assert.equal(freshness(model(), "2026-12-11").level, "fresh", "refreshed yesterday");
+  assert.deepEqual([freshness(model(), "2026-12-12").level, freshness(model(), "2026-12-12").age], ["aging", 2]);
+  const v = values(); v.settings = v.settings.map((r) => (r[0] === "Data refreshed" ? ["Data refreshed", "2026-12-13"] : r));
+  const f = freshness(decode(v), "2026-12-13");
+  assert.deepEqual([f.snapshot, f.balancesBehind, f.balancesAsOf, f.age, f.level], ["2026-12-13", true, "2026-12-10", 3, "aging"]);
+  v.settings = v.settings.map((r) => (r[0] === "Data refreshed" ? ["Data refreshed", "2026-12-11"] : r));
+  assert.equal(freshness(decode(v), "2026-12-11").balancesBehind, false, "a day apart is normal");
+});
+
 test("invalid sheet values become unknown with a warning, never a number", () => {
   const v = values();
   v.accounts[1][3] = "about 1k"; v.deadlines[1][1] = "next week"; v.spending.push(["someday", "Misc", 5, ""]);
