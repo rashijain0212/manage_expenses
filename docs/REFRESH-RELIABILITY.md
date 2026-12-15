@@ -687,7 +687,7 @@ Not decided by this section: real institutions, Plaid's production approval, and
 
 ## 17. Shadow testing against the existing data: plan
 
-Status: Stage 1 is built and tested on invented data (section 19). It has not been run on the real spreadsheet. Stage 2 is designed (section 19.4) and not started.
+Status: Stage 1 is built, tested on invented data and run on a private export of the real spreadsheet (section 19.5). Stage 2 is designed (section 19.4) and not started.
 
 Aim: show that the engine's figures agree with the hand-kept tabs before anything is migrated.
 
@@ -811,9 +811,9 @@ Not approved, listed so they are decided on purpose:
 3. Plaid production access is a paid or limited plan: what it costs and which products are billed per call.
 4. A rule for rotating the key and for removing a connection.
 
-## 19. Shadow comparison tool (Stage 1): built, run on a private export, nine items open
+## 19. Shadow comparison tool (Stage 1): built, run on a private export, review items open
 
-Status: approved by the owner (13 Dec 2026) as a local, read-only comparison from an .xlsx download. Built, tested on invented data, and run twice on one private export of the real spreadsheet (19.5). Not accepted yet: nine items are waiting for a review.
+Status: approved by the owner (13 Dec 2026) as a local, read-only comparison from an .xlsx download. Built, tested on invented data, and run twice on one private export of the real spreadsheet (19.5). Not accepted yet: some items are waiting for a review.
 
 ### 19.1 What it is
 
@@ -886,25 +886,26 @@ No real provider connection is made for this stage until the owner approves it.
 
 The existing daily refresh and the rewards automation are not changed by any of this.
 
-### 19.5 Results on the private export (13 Dec 2026), counts only
+### 19.5 Results on the private export (13 Dec 2026)
 
-The same file was read both times. It was downloaded by hand; nothing was written to the spreadsheet, and the reports stay on the owner's Mac.
+The figures from the owner's data are kept in a private report on the owner's Mac, never in this repository. This section gives only what was found, in general terms.
+
+The tool was run twice on one export, downloaded by hand: before and after the fixes in this section's commits. Nothing was written to the spreadsheet.
 
 | | First run | Second run, after the fixes |
 | --- | --- | --- |
-| Accounts, transactions, deadlines | 16, 1,069, 5 | the same |
-| Differences | 0 (categories only the records have were not checked) | 0 (checked both ways) |
-| Transaction identifiers used twice | 0 | 0 |
-| Decoder warnings | 2 | 0 |
-| Possible repeats | 9 groups | the same 9 groups, same records, none reviewed |
-| Accepted | no | no, for the 9 groups alone |
+| Differences between the summary and the records | none (categories only the records have were not yet checked) | none, checked both ways |
+| Transaction identifiers used twice | none | none |
+| Decoder warnings | two | none |
+| Possible repeats (same account, day, amount and wording) | a few groups | the same groups, none reviewed |
+| Accepted | no | no, until the possible repeats are reviewed |
 
-Coverage of the summary: 25 months, December 2024 to December 2026, no month missing inside that span. All 25 are in both the summary and the records. 170 month-and-category figures are equal to the cent, 0 differ, 0 are only in the summary, 0 only in the records, and 2 are on one side at zero, which is no difference in money. The months hold all 1,069 records, 568 of them counted as spending. The tab's 204 rows are 171 month-and-category figures: 30 of them are given in more than one row and are added up (33 rows more), and no row lacks a month or an amount. Of the 171, 170 are equal and one is a listed zero; the other zero is in the records alone. Eight rows carry the category "Uncategorized", written so in the sheet; none is blank.
+Coverage: every month of the summary is also in the records and the other way round, with no month missing inside the span, and every record falls in one of those months. Rows of the summary that share a month and category are added up before they are compared; no row lacks a month or an amount.
 
 What this does and does not show: the summary and the records of one copy agree with each other. It does not show that the records are complete or right, because both are in the same spreadsheet. That needs a second source: provider data or statements.
 
-Conversion to the finance file, checked on the same export: 18 tabs, 202 columns with their headings and order unchanged, 22 of them blank in every row, 26,186 cells with none changed, and no cell left out. The file reads back as exactly what the sheet gives.
+Conversion to the finance file, checked on the same export: every tab, heading and column order unchanged, columns blank in every row kept, no cell changed or left out. The file reads back as exactly what the sheet gives.
 
-The nine groups: five are purchases (two with four records each) and four are pairs recorded as transfers. The same account, day, amount and wording is not proof of a repeat. A purchase can be made twice, and two transfers of one amount can be two real movements. For a transfer, the evidence is whether the other account shows one matching entry or two. Nothing was deleted, merged, left out or marked as reviewed.
+The possible repeats are both purchases and pairs recorded as transfers. The same account, day, amount and wording is not proof of a repeat. A purchase can be made twice, and two transfers of one amount can be two real movements. For a transfer, the evidence is whether the other account shows one matching entry or two. Nothing was deleted, merged, left out or marked as reviewed.
 
-The app that is live today ignores the `columns` list: it reads a new file as it reads an old one, and still skips a tab whose required column is blank in every row. The fix reaches it only with a deployment.
+Version 34 ignores the `columns` list: it reads a new file as it reads an old one, and still skips a tab whose required column is blank in every row. The fix reaches the app with the release that includes it.
