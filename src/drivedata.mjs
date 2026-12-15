@@ -10,7 +10,7 @@
 // written from two places.
 
 import { createFile, createFolder, driveAccount, fileInfo, findFiles, readText, writeText, FOLDER_NAME } from "./drive.mjs";
-import { FINANCE_FILE, MAX_FILE_BYTES, StoreError, fromSheet, parseStore, regressions, toByKey } from "./datastore.mjs";
+import { FINANCE_FILE, MAX_FILE_BYTES, StoreError, fromSheet, parseStore, regressions, toByKey, unstored } from "./datastore.mjs";
 import { TABS, decode } from "./schema.mjs";
 
 export const MANUAL_FILE = "manual.json", MANUAL_FORMAT = "moneyspace-manual", MANUAL_SCHEMA = 1;
@@ -128,9 +128,11 @@ export function preview(byKey, { now = () => new Date().toISOString() } = {}) {
   const text = JSON.stringify(doc, null, 1);
   const back = toByKey(parseStore(text)).byKey;
   const rows = TABS.filter((t) => filled(byKey[t.key]) || doc.tables[t.key]?.length).map((t) => ({ name: t.name, sheet: filled(byKey[t.key]), file: doc.tables[t.key]?.length ?? 0 }));
-  let identical = rows.every((r) => r.sheet === r.file);
+  // Filled cells a record cannot hold would be lost, so they stop the move.
+  const lost = unstored(byKey).map((u) => ({ tab: TABS.find((t) => t.key === u.key).name, column: u.column, heading: u.heading, cells: u.cells }));
+  let identical = !lost.length && rows.every((r) => r.sheet === r.file);
   try { identical = identical && JSON.stringify(decode(back)) === JSON.stringify(decode(byKey)); } catch { identical = false; }
-  return { rows, identical, bytes: new TextEncoder().encode(text).length, text };
+  return { rows, identical, lost, bytes: new TextEncoder().encode(text).length, text };
 }
 
 // Creates finance.json (and an empty manual.json) from the spreadsheet's

@@ -81,7 +81,8 @@ export function sampleValues(today) {
         add(d(1), "GREENLEAF MARKET #204", Math.round(8840 * scale) / 100, "Groceries");
         add(d(2), "Greenleaf Market", Math.round(6420 * scale) / 100, "Groceries");
         add(d(3), "Harbor Fuel 0031", 41.2, "Transportation", "Purchase", "Maple Rewards Visa", "Gas");
-        add(d(4), "PINE STREAM TV", 15.99, "Subscriptions", "Purchase", "Cedar Card");
+        // The price goes up in the latest month, to show a price alert.
+        add(d(4), "PINE STREAM TV", m === month ? 17.99 : 15.99, "Subscriptions", "Purchase", "Cedar Card");
         add(d(4), "Cloud Notes Pro", 48, "Software & AI", "Purchase", "Cedar Card");
         add(d(5), "Northside General Store", Math.round(5210 * scale) / 100, "Shopping");
         add(d(6), "Northside General Store", 36.4, "Groceries");

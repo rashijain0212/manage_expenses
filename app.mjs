@@ -7,6 +7,7 @@ import { discoverSheets, parseSheetId, readSheet, SheetsError } from "./src/shee
 import { createRefresher } from "./src/refresh.mjs";
 import { sampleValues } from "./src/sample.mjs";
 import { formatDate, todayISO } from "./src/dates.mjs";
+import { readSaved, scopeKey, setAlert } from "./src/alerts.mjs";
 import { toCents } from "./src/money.mjs";
 import { freshness, utilizationAfter } from "./src/calc.mjs";
 import { setting } from "./src/schema.mjs";
@@ -27,9 +28,10 @@ const PAGES = { home: "Home", spending: "Spending", accounts: "Accounts", credit
 const NAV = ["home", "spending", "accounts", "credit", "vault"];
 // The Vault is a primary destination on every device; Settings is in the header on mobile.
 const SIDE_NAV = NAV;
-const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing", KEY_LOCK = "moneyspace.autoSignOut", KEY_SOURCE = "moneyspace.source";
+const KEY_SHEET = "moneyspace.sheet", KEY_MASK = "moneyspace.masked", KEY_HINT = "moneyspace.installHint", KEY_REGION = "moneyspace.region", KEY_HOUSING = "moneyspace.noHousing", KEY_LOCK = "moneyspace.autoSignOut", KEY_SOURCE = "moneyspace.source", KEY_ALERTS = "moneyspace.alerts";
 
-// Only display preferences and the sheet's ID are ever stored. Never tokens or data.
+// Only display preferences, the sheet's ID and which alerts were dealt with
+// (a fingerprint, a status and a day each) are ever stored. Never tokens or data.
 const store = {
   get: (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
@@ -45,7 +47,7 @@ const state = {
   source: store.get(KEY_SOURCE) === "drive" ? "drive" : "sheet", driveAccount: "", dataInfo: null,
   masked: store.get(KEY_MASK) === "1", busy: false, expired: false,
   authProblem: null, loadProblem: null, candidates: null, needLink: false,
-  region: REGIONS.india && store.get(KEY_REGION) === "india" ? "india" : "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: store.get(KEY_HOUSING) === "1" }, importRows: null,
+  region: REGIONS.india && store.get(KEY_REGION) === "india" ? "india" : "us", ui: { month: null, cardQuery: "", cardAmount: "", period: "month", from: null, to: null, noHousing: store.get(KEY_HOUSING) === "1", alerts: {}, alertsKey: "" }, importRows: null,
 };
 let timer = null, expiryTimer = null, lastError = null, idleTimer = null, lastActive = Date.now();
 // Drive source: where the files are and the last good copy read. Sheet
@@ -282,7 +284,15 @@ function inView() {
   return REGIONS.india && state.region === "india" && state.model?.india ? state.model.india : state.model;
 }
 
+// What was done with each alert is kept apart for each source of data: the
+// sample, each spreadsheet, each Drive account, and each country's figures.
+function loadAlerts() {
+  const key = scopeKey(KEY_ALERTS, state.mode === "sample" ? "sample" : state.source === "drive" ? `drive:${state.driveAccount}` : `sheet:${state.sheetId}`, state.region);
+  if (key !== state.ui.alertsKey) { state.ui.alertsKey = key; state.ui.alerts = readSaved(store.get(key), todayISO()); }
+}
+
 function context() {
+  loadAlerts();
   const model = inView();
   return { model, today: todayISO(), f: formatters(state.masked, model?.currency), ui: state.ui, mode: state.mode, checkedAt: state.checkedAt, standalone, autoSignOut: lockMinutes(), moveEnabled: MOVE_ENABLED, source: state.source, dataInfo: state.dataInfo, driveAccount: state.driveAccount, vault: state.page === "vault" ? vaultApp.context() : null };
 }
@@ -506,6 +516,9 @@ const actions = {
     state.ui.tx = { category, subcategory: sub, merchant, type };
     if (state.page === "spending") { render(); window.scrollTo(0, 0); } else location.hash = "#/spending";
   },
+  // Needs attention: what the user did with an alert. Only the list changes.
+  "alert-set": (el) => { loadAlerts(); state.ui.alerts = setAlert(state.ui.alerts, el.dataset.id, el.dataset.value, todayISO()); store.set(state.ui.alertsKey, JSON.stringify(state.ui.alerts)); render(); },
+  "alert-restore": () => { loadAlerts(); state.ui.alerts = Object.fromEntries(Object.entries(state.ui.alerts).filter(([, v]) => v.s === "reviewed")); store.set(state.ui.alertsKey, JSON.stringify(state.ui.alerts)); render(); },
   "toggle-housing": () => { state.ui.noHousing = !state.ui.noHousing; store.set(KEY_HOUSING, state.ui.noHousing ? "1" : "0"); render(); },
   // Months and periods differ per country, so those choices start over.
   region: (el) => { state.region = REGIONS.india && el.dataset.value === "india" ? "india" : "us"; store.set(KEY_REGION, state.region); Object.assign(state.ui, { month: null, from: null, to: null, tx: {} }); render(); },

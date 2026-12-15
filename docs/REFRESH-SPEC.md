@@ -16,7 +16,7 @@ For the automation that keeps the finance data current (today: ChatGPT's schedul
 
 ## File
 
-`format`, `schema`, `revision`, `updatedAt`, `source`, `coverage`, `tables`. The tables and their fields are the spreadsheet's tabs and column headings, unchanged, with each row as an object keyed by the column heading:
+`format`, `schema`, `revision`, `updatedAt`, `source`, `coverage`, `tables`, and `columns` (optional: each table's header row as the sheet has it; carry it over unchanged). The tables and their fields are the spreadsheet's tabs and column headings, unchanged, with each row as an object keyed by the column heading:
 
 | Table key | Spreadsheet tab | Required |
 | --- | --- | --- |

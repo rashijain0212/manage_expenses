@@ -85,6 +85,9 @@ Three files, not thirteen. Reasons:
     "accounts": [{ "Account": "Everyday Checking", "Type": "Bank", "Balance USD": 1200.5 }],
     "transactions": [{ "Transaction ID": "t-881", "Date": "2026-12-10", "Amount USD": 12.5, "Merchant": "Corner Grocer", "Spending status": "Included" }],
     "spending": [], "deadlines": [], "transfers": [], "settings": []
+  },
+  "columns": {
+    "accounts": ["Account", "Type", "Balance USD", "Notes"]
   }
 }
 ```
@@ -93,6 +96,8 @@ The values above are invented.
 
 - Table names are the app's own: `accounts`, `spending`, `deadlines`, `transfers`, `settings` (required), and `transactions`, `benefits`, `offers`, `zolve`, `inAccounts`, `inSpending`, `inDeadlines`, `inTransfers`, `inHoldings`, `inTransactions`, `inCashFlow` (optional).
 - A record is an object keyed by the spreadsheet's column names. The app converts each table back to the form its existing reader takes, so every calculation and every rule is the same code as today. Converting a sheet to this file and reading it back gives identical results (tested on two data sets).
+- `columns` is optional: for a table, its header row exactly as the sheet has it. A record leaves out its blank cells, so a column that is blank in every row, or the header of a table with no rows, is kept here and nowhere else. A field the list does not name is added after the listed columns. A file without `columns` reads as it always did, and `schema` stays 1.
+- A filled cell whose column has no heading, or repeats a heading further left, cannot be held by a record. The move preview names the tab, the column and how many cells, and refuses to create the file until the sheet is put right.
 - Amounts stay in the units the columns already use (dollars or rupees, in separate columns and tables). The app converts to whole cents when it reads, as it does now. A missing amount is left out, never written as zero.
 - A reward rate is the number a person reads: 5 for 5%.
 - `revision` goes up by one on every write. `updatedAt` is the time of the write.

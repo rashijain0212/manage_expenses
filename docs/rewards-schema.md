@@ -40,7 +40,7 @@ One row per reward rule.
 | `Activation` | optional | `Required`, `Activated`, `Not needed`, `Unknown` | `Required` and `Unknown` make the reward conditional |
 | `Verified` | optional | `Yes`, `No` | Overrides what `Status` says |
 | `Cap group` | optional | text | Rules of one card with the same value share one cap |
-| `Cap type` | optional | `Spending`, `Extra cashback` | What the cap limits |
+| `Cap type` | optional | `Spending`, `Extra cashback`, `Statement credit` | What the cap limits: the purchases that earn the rate, the extra cash back itself, or the statement credit paid out. A statement-credit allowance is never read as a spending cap or a cashback cap, and shares nothing with one, even under the same `Cap group`. `Cap remaining` is then the credit still to be paid |
 | `Cap remaining` | optional | money | What is left of the cap. `0` ends the rule. Blank means not recorded |
 | `Stacking` | optional, new | blank, `Adds`, `Multiplies` | Blank: the rule is a rate of its own and the best one applies. `Adds`: added on top of the card's rate for the same purchase. `Multiplies`: multiplies what the card earned (a cashback match) |
 | `Reward timing` | optional, new | `Immediate`, `Deferred` | `Deferred`: paid later, and left out of "most back now". Text naming a year, an annual payout or a certificate is read as deferred |
