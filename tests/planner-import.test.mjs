@@ -39,6 +39,15 @@ test("stale data raises an insight", () => {
   assert.ok(insights(model(), "2026-12-25").some((i) => /days old/.test(i.title)));
 });
 
+test("a missed refresh and a connected account left behind raise insights; current data raises none", () => {
+  assert.ok(!insights(model(), "2026-12-11").some((i) => /days old|not updated/.test(i.title)));
+  assert.ok(insights(model(), "2026-12-12").some((i) => /2 days old/.test(i.title) && /has not updated it/.test(i.what)));
+  const v = values(); v.accounts = v.accounts.map((r) => (r[0] === "Savings" ? [...r.slice(0, 5), "2026-12-05", r[6]] : r));
+  const behind = insights(decode(v), "2026-12-11").find((i) => /not updated/.test(i.title));
+  assert.equal(behind.title, "1 connected account was not updated"); assert.match(behind.what, /^Savings: last balance/);
+  assert.ok(!/Grey Card/.test(behind.what), "a manual account with no date is not a broken connection");
+});
+
 test("import parses CSV with a header, free text and quoted commas", () => {
   const csv = parseImport('Date,Description,Amount,Type\n2026-12-03,"Shop, The",21.50,Purchase\n12/04/2026,INTERNATIONAL TRAI 555,82.40,\n');
   assert.equal(csv.errors.length, 0);
