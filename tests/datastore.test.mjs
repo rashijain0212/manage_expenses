@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FORMAT, SCHEMA, StoreError, checkStore, fromSheet, parseStore, regressions, toByKey } from "../src/datastore.mjs";
+import { FORMAT, SCHEMA, StoreError, checkStore, fromSheet, parseStore, regressions, toByKey, unstored } from "../src/datastore.mjs";
 import { decode } from "../src/schema.mjs";
 import { sampleValues } from "../src/sample.mjs";
 import { values, TODAY } from "./fixtures.mjs";
@@ -110,4 +110,65 @@ test("a small file cannot describe a table too wide to hold in memory", () => {
   // Names that exist on every object are data here, nothing more.
   const odd = toByKey(doc({ transactions: [{ constructor: "a", toString: "b", Date: "2026-12-01" }, { Date: "2026-12-02" }] })).byKey.transactions;
   assert.deepEqual(odd, [["constructor", "toString", "Date"], ["a", "b", "2026-12-01"], ["", "", "2026-12-02"]]);
+});
+
+// ---- The header row: kept beside the records, so the sheet's shape is not lost.
+
+const through = (byKey) => toByKey(parseStore(JSON.stringify(fromSheet(byKey, { updatedAt: "2026-12-11T00:00:00Z" })))).byKey;
+const REQUIRED = { accounts: [["Account", "Type", "Balance USD", "Snapshot"], ["Everyday Checking", "Bank", 1200.5, "2026-12-10"]], spending: [["Month", "Category", "Net USD"]], deadlines: [["Account", "Due date", "Statement USD", "Status"]], transfers: [["Date", "Description", "Amount USD", "Type"]], settings: [["Key", "Value"]] };
+
+test("a required and an optional table with no rows keep their own header, and decode as the sheet does", () => {
+  const source = { ...REQUIRED, spending: [["Month", "Category", "Net USD", "Note"]], inDeadlines: [["Account", "Due date", "Notes"]] };
+  const back = through(source);
+  assert.deepEqual(back.spending, source.spending, "a column the app does not need is kept too");
+  assert.deepEqual(back.inDeadlines, source.inDeadlines, "an optional tab with only a header is still that tab");
+  assert.deepEqual(decode(back), decode(source));
+});
+
+test("a column blank in every row is kept, in place and with its exact wording", () => {
+  const source = { ...REQUIRED, accounts: [["Account", " Nickname ", "Type", "Balance USD", "", "Snapshot", "Notes"], ["Everyday Checking", "", "Bank", 1200.5, "", "2026-12-10", ""], ["Rainy Day", "", "Bank", 50, "", "2026-12-10", ""]] };
+  const made = fromSheet(source);
+  assert.ok(made.tables.accounts.every((r) => !Object.keys(r).some((k) => /Nickname|Notes/.test(k))), "a blank cell is still left out of the record, never written as a value");
+  assert.deepEqual(through(source).accounts, source.accounts);
+  assert.deepEqual(decode(through(source)), decode(source));
+});
+
+test("a deadline row whose required due date is blank raises no false warning of a missing column", () => {
+  const source = { ...REQUIRED, inDeadlines: [["Account", "Due date", "Amount INR", "Status", "Notes"], ["Example India Bank", "", "", "To be confirmed", ""]] };
+  const want = decode(source), got = decode(through(source));
+  assert.ok(!want.warnings.some((w) => /missing the column/.test(w)), "the sheet itself has the column");
+  assert.deepEqual(got, want);
+  // A column the sheet really does not have is still reported.
+  const without = { ...REQUIRED, inDeadlines: [["Account", "Status"], ["Example India Bank", "To be confirmed"]] };
+  const said = (byKey) => decode(byKey).warnings.filter((w) => /missing the column/.test(w));
+  assert.ok(said(without).length > 0); assert.deepEqual(said(through(without)), said(without));
+});
+
+test("an unknown column is carried, filled or blank; cells no record can hold are reported", () => {
+  const source = { ...REQUIRED, accounts: [["Account", "Type", "Balance USD", "Colour of the folder", "Empty idea"], ["Everyday Checking", "Bank", 1200.5, "green", ""]] };
+  assert.deepEqual(through(source).accounts, source.accounts);
+  assert.deepEqual(unstored(source), []);
+  const odd = { ...REQUIRED, accounts: [["Account", "Type", "Balance USD", "", "Type"], ["Everyday Checking", "Bank", 1200.5, "stray", "Card"], ["Rainy Day", "Bank", 50, "", "Card", "past the header"]] };
+  assert.deepEqual(unstored(odd), [{ key: "accounts", column: 4, heading: "", cells: 1 }, { key: "accounts", column: 5, heading: "Type", cells: 2 }, { key: "accounts", column: 6, heading: "", cells: 1 }]);
+  assert.equal(fromSheet(odd).tables.accounts[0].Type, "Bank", "a repeated heading: the first column, the one the reader uses");
+});
+
+test("a file written before the header list existed reads exactly as it did", () => {
+  const old = '{"format":"moneyspace-finance","schema":1,"revision":7,"updatedAt":"2026-12-01T00:00:00Z","tables":{"accounts":[{"Account":"Everyday Checking","Type":"Bank"},{"Account":"Rainy Day","Balance USD":50}],"spending":[],"deadlines":[],"transfers":[],"settings":[],"inDeadlines":[]}}';
+  const { byKey } = toByKey(parseStore(old));
+  assert.deepEqual(byKey.accounts, [["Account", "Type", "Balance USD"], ["Everyday Checking", "Bank", ""], ["Rainy Day", "", 50]]);
+  assert.deepEqual(byKey.spending, [["month", "category", "net usd"]], "an empty required table gets the names the app needs");
+  assert.deepEqual(byKey.inDeadlines, []);
+});
+
+test("a record field the header list does not name is added at the end, never dropped", () => {
+  const file = doc({ transactions: [{ ...tx("t1", "2026-12-01", 12.5), Added: "by the refresh" }] }, { columns: { transactions: ["Transaction ID", "Date", "Amount USD", "Merchant", "Spending status", "Memo"] } });
+  assert.deepEqual(toByKey(parseStore(JSON.stringify(file))).byKey.transactions, [["Transaction ID", "Date", "Amount USD", "Merchant", "Spending status", "Memo", "Added"], ["t1", "2026-12-01", 12.5, "Corner Grocer", "Included", "", "by the refresh"]]);
+});
+
+test("a malformed header list is refused and named", () => {
+  for (const [columns, says] of [[[], /columns must be an object/], [{ nowhere: ["A"] }, /no such table/], [{ offers: ["A"] }, /no such table/], [{ accounts: "Account" }, /must be a list/], [{ accounts: ["Account", 5] }, /must be a list/], [{ accounts: Array(201).fill("x") }, /at most 200/]]) assert.throws(() => parseStore(JSON.stringify(doc({}, { columns }))), (e) => e.code === "invalid" && [e.message, ...(e.problems ?? [])].some((m) => says.test(m)), JSON.stringify(columns).slice(0, 60));
+  // Headings and fields together are held to the same width.
+  const wide = doc({ accounts: [Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`f${i}`, 1]))] }, { columns: { accounts: Array.from({ length: 150 }, (_, i) => `h${i}`) } });
+  assert.throws(() => parseStore(JSON.stringify(wide)), (e) => e.code === "invalid");
 });

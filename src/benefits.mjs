@@ -124,6 +124,10 @@ const cardNetwork = (card, account, rules = []) => {
 // store that takes it, so it is treated as an everyday rate with a condition.
 const walletOnly = (rule) => WALLET.test(rule.category) && !rule.category.replace(new RegExp(WALLET.source, "gi"), " ").replace(RATE_WORDS, " ").replace(/[:;,.()\-–]/g, " ").replace(/\b(eligible|standard|all|other|purchases?|payments?|with|using|via|paid|through|made|when|you|pay|everywhere|else|daily cash)\b/gi, " ").replace(/[^a-z]/gi, "");
 
+// An allowance of statement credit: a limit on the credit paid out, never on
+// what is spent and never on extra cash back.
+const creditCap = (rule) => rule.capUnit === "credit";
+
 // The conditions that come with a rule, most important first.
 export function ruleConditions(rule, { masked = false, method = "any" } = {}) {
   const out = [];
@@ -138,9 +142,9 @@ export function ruleConditions(rule, { masked = false, method = "any" } = {}) {
   if (wallet && method !== "wallet" && !usesCard(rule)) out.push(`Only when paying with ${wallet[1].replace(/\b\w/g, (c) => c.toUpperCase())}`);
   if (rule.end) out.push(`Ends ${formatDate(rule.end, { year: true })}${rule.endEstimated ? " (estimated)" : ""}`);
   else if (rule.endText) out.push(rule.endText);
-  if (rule.capRemaining !== null && rule.capRemaining !== undefined && !masked) out.push(`${formatCents(rule.capRemaining)} of the cap is left`);
-  if (rule.capGroup) out.push("The cap is shared with this card's other rates in the same promotion");
-  if (rule.cap && !masked) out.push(`Cap: ${rule.cap}${/remaining|used|left/i.test(`${rule.notes} ${rule.status}`) ? "" : " (how much is used is not recorded)"}`);
+  if (rule.capRemaining !== null && rule.capRemaining !== undefined && !masked) out.push(`${formatCents(rule.capRemaining)} of the ${creditCap(rule) ? "statement credit" : "cap"} is left`);
+  if (rule.capGroup) out.push(creditCap(rule) ? "The statement credit allowance is shared by this card's credits in the same group" : "The cap is shared with this card's other rates in the same promotion");
+  if (rule.cap && !masked) out.push(`${creditCap(rule) ? "Statement credit limit" : "Cap"}: ${rule.cap}${/remaining|used|left/i.test(`${rule.notes} ${rule.status}`) ? "" : " (how much is used is not recorded)"}`);
   return out;
 }
 export const isPoints = (rule) => /point|mile|×|\bx\b/i.test(rule.unit);
@@ -292,8 +296,10 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   const walletAsked = asked.startsWith("wallet:") ? asked.slice(7) : "";
   // A cap group is one allowance shared by several rules of a card. What
   // any one of them records about it holds for all: used up ends them all,
-  // and a recorded remainder is the remainder for each.
-  const groupKey = (r) => (r.capGroup ? `${r.household ? r.owner : ""}|${r.card}|${r.capGroup}`.toLowerCase() : "");
+  // and a recorded remainder is the remainder for each. An allowance of
+  // statement credit is kept apart from a cap of another kind, even under
+  // the same group name: what is left of one says nothing of the other.
+  const groupKey = (r) => (r.capGroup ? `${r.household ? r.owner : ""}|${r.card}|${r.capGroup}|${creditCap(r) ? "credit" : ""}`.toLowerCase() : "");
   const groups = new Map();
   for (const r of source) {
     if (!r.capGroup) continue;
@@ -306,8 +312,9 @@ export function recommend(model, today, query, amount = null, { masked = false, 
   // Only a recorded figure makes the allowance known. Words in a note
   // ("remaining cap unknown") never do.
   const capKnown = (r) => capLeft(r) !== null;
-  // What the cap limits: the extra reward itself (a bonus of up to $X) or
-  // the spending that earns the rate (the first $X of purchases).
+  // What the cap limits: the extra reward itself (a bonus of up to $X), the
+  // spending that earns the rate (the first $X of purchases), or the
+  // statement credit paid out. Only the sheet's own column says the last.
   const capUnit = (r) => r.capUnit || (/\$[\d,.]+\s*(in |of )?(extra |bonus |additional )*(daily cash|cash ?back|rewards?|bonus)/i.test(`${r.cap} ${r.notes}`) ? "reward" : "spend");
   const spent = (r) => isExhausted(r) || (r.capGroup && (groups.get(groupKey(r)).spent || groups.get(groupKey(r)).remaining === 0));
   const entry = findMerchant(model, query);
@@ -419,7 +426,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       }
       // A capped rate with no record of how much is used may already be gone.
       const capUnknown = Boolean(rule.cap || rule.capGroup) && !capKnown(rule);
-      if (capLeft(rule) !== null && !masked && rule.capGroup && rule.capRemaining === null) conditions.push(`${formatCents(capLeft(rule))} of the shared cap is left`);
+      if (capLeft(rule) !== null && !masked && rule.capGroup && rule.capRemaining === null) conditions.push(`${formatCents(capLeft(rule))} of the shared ${creditCap(rule) ? "statement credit" : "cap"} is left`);
       if (rule.nextReview && rule.nextReview < today) conditions.push(`Due for review since ${formatDate(rule.nextReview, { year: true })}${rule.checked ? ` (last checked ${rule.checked})` : ""}`);
       // Rates recorded as adding to the card's other rates for this purchase.
       // Each is checked on its own: it must fit how the purchase is paid,
@@ -446,8 +453,15 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       const left = capLeft(rule);
       let cents = amount === null ? null : (amount * rule.rate) / 100, blended = rule.rate;
       if (amount !== null && amount > 0 && left !== null && !points) {
-        const room = capUnit(rule) === "reward" ? (rule.rate > base ? (left * 100) / (rule.rate - base) : Infinity) : left;
-        if (amount > room) {
+        const kind = capUnit(rule);
+        const room = kind === "credit" ? (left * 100) / rule.rate : kind === "reward" ? (rule.rate > base ? (left * 100) / (rule.rate - base) : Infinity) : left;
+        if (amount > room && kind === "credit") {
+          // The credit stops at what is left of it. Whether the rest earns
+          // the card's standard rate is not part of the rule: nothing is added.
+          cents = left;
+          blended = (cents / amount) * 100;
+          conditions.push(`The statement credit stops at ${money(left)}. What the rest of this purchase earns is not recorded, so it is left out of this estimate`);
+        } else if (amount > room) {
           cents = (room * rule.rate + (amount - room) * base) / 100;
           blended = (cents / amount) * 100;
           conditions.push(`Only ${money(Math.round(room))} of this purchase earns ${trim(rule.rate)}% before the cap is reached. ${next ? `The rest earns ${trim(base)}%` : "The rest earns the card's standard rate, which is not recorded, so it is left out of this estimate"}`);
@@ -459,7 +473,7 @@ export function recommend(model, today, query, amount = null, { masked = false, 
       if (extra && amount !== null && amount > 0) {
         for (const r of extras) {
           const own = capLeft(r);
-          const room = own === null ? amount : capUnit(r) === "reward" ? (own * 100) / r.rate : own;
+          const room = own === null ? amount : capUnit(r) === "spend" ? own : (own * 100) / r.rate;
           const part = Math.min(amount, room);
           cents += (part * r.rate) / 100;
           if (part < amount) conditions.push(`Only ${money(Math.round(part))} of this purchase earns the +${trim(r.rate)}% from “${r.category}” before its cap is reached`);

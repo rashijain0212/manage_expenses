@@ -380,8 +380,9 @@ function ruleFields(row) {
     channel: ((v) => (/portal|booking/.test(v) ? "portal" : /online|web|app|direct/.test(v) ? "online" : /store|person|physical/.test(v) ? "store" : ""))(norm(row.find(/^(purchase )?channel$/))),
     nextReview: text(row.find(/^next review/)) ? parseDate(row.find(/^next review/)) : null,
     capGroup: text(row.find(/cap group/)),
-    // "Extra cashback" caps the bonus itself; "Spending" caps the purchases.
-    capUnit: ((v) => (/reward|cash|bonus|earn/.test(v) ? "reward" : /spend|purchase/.test(v) ? "spend" : ""))(norm(row.find(/cap (type|unit|basis|applies)/))),
+    // "Extra cashback" caps the bonus itself; "Spending" caps the purchases;
+    // "Statement credit" caps the credit paid out, which is neither of them.
+    capUnit: ((v) => (/\bstatement credits?\b|^credits?( (amount|allowance|cap))?$/.test(v) ? "credit" : /reward|cash|bonus|earn/.test(v) ? "reward" : /spend|purchase/.test(v) ? "spend" : ""))(norm(row.find(/cap (type|unit|basis|applies)/))),
     capUnitText: text(row.find(/cap (type|unit|basis|applies)/)),
     excludes: list(/^(excluded merchants?|exclusions?|excludes?)$/),
     capRemaining: left === "" ? null : toCents(left),
@@ -487,7 +488,7 @@ export function decode(byKey) {
       if (text(row.get("start")) && !begins) { invalid = true; warnings.push(`${src.name} row ${row.line}: the start date is not readable, so this rule is not used.`); }
       if (begins && end && end < begins) { invalid = true; warnings.push(`${src.name} row ${row.line}: the rule ends before it starts, so it is not used.`); }
       if (fields.capRemaining !== null && fields.capRemaining < 0) { fields.capRemaining = null; warnings.push(`${src.name} row ${row.line}: the cap remaining is negative, so it is treated as not recorded.`); }
-      if (fields.capUnitText && !fields.capUnit) warnings.push(`${src.name} row ${row.line}: cap type "${fields.capUnitText}" is not Extra cashback or Spending, so the cap is read from the rule's wording.`);
+      if (fields.capUnitText && !fields.capUnit) warnings.push(`${src.name} row ${row.line}: cap type "${fields.capUnitText}" is not Spending, Extra cashback or Statement credit, so the cap is read from the rule's wording.`);
       if (/^-|\(\$?\d/.test(text(row.get("cap")))) warnings.push(`${src.name} row ${row.line}: the cap is negative and is ignored.`);
       src.into.push({
         invalid, fixed, household: Boolean(src.household),

@@ -4,7 +4,13 @@
 //
 //   { "format": "moneyspace-finance", "schema": 1, "revision": 42,
 //     "updatedAt": "2026-12-11T14:00:00Z", "source": "daily refresh",
-//     "tables": { "accounts": [ { "Account": "...", "Balance USD": 12.34 } ], ... } }
+//     "tables": { "accounts": [ { "Account": "...", "Balance USD": 12.34 } ], ... },
+//     "columns": { "accounts": ["Account", "Type", "Balance USD", "Notes"], ... } }
+//
+// "columns" is each tab's header row as the sheet has it. A record leaves out
+// its blank cells, so without this list a column that is blank in every row,
+// or a tab with no rows yet, would disappear. It is optional: a file written
+// before it existed reads exactly as it did.
 //
 // Records are objects, not rows, so a value can never slide into the wrong
 // column. Each table is turned back into the header-and-rows form the
@@ -54,11 +60,12 @@ export function checkStore(doc) {
   if (!plain(doc.tables)) return [...out, "tables is missing."];
   for (const key of Object.keys(doc.tables)) if (!KEYS.includes(key)) out.push(`Table "${key.slice(0, 40)}" is not a MoneySpace table.`);
   for (const key of REQUIRED) if (!Array.isArray(doc.tables[key])) out.push(`Table "${key}" is missing.`);
+  const heads = headersOf(doc.columns, doc.tables, out);
   let total = 0;
   for (const [key, records] of Object.entries(doc.tables)) {
     if (!Array.isArray(records)) { if (!REQUIRED.includes(key)) out.push(`Table "${key.slice(0, 40)}" must be a list.`); continue; }
     total += records.length;
-    const columns = new Set();
+    const columns = new Set(heads.get(key));
     records.some((record, i) => {
       const where = `${key} record ${i + 1}`;
       if (!plain(record)) { out.push(`${where}: not an object.`); return true; }
@@ -75,13 +82,34 @@ export function checkStore(doc) {
   return out;
 }
 
-// Records back to a header row and value rows, in first-seen column order.
-function toRows(records) {
-  const seen = new Set();
-  for (const record of records) for (const name of Object.keys(record)) seen.add(name);
-  const header = [...seen];
-  if (!header.length) return [];
-  return [header, ...records.map((record) => header.map((name) => (Object.hasOwn(record, name) ? record[name] ?? "" : "")))];
+// Checks the header lists and returns the named columns of each table.
+// A heading may be longer than a field name: nothing is stored under it.
+function headersOf(columns, tables, out) {
+  const named = new Map();
+  if (columns === undefined) return named;
+  if (!plain(columns)) { out.push("columns must be an object."); return named; }
+  for (const [key, header] of Object.entries(columns)) {
+    const where = `columns for "${key.slice(0, 40)}"`;
+    if (!KEYS.includes(key) || !Array.isArray(tables[key])) out.push(`${where}: there is no such table in the file.`);
+    else if (!Array.isArray(header) || header.length > MAX_COLUMNS || !header.every((h) => typeof h === "string" && h.length <= MAX_TEXT)) out.push(`${where}: must be a list of at most ${MAX_COLUMNS} column names.`);
+    else named.set(key, header.map((h) => h.trim()).filter(Boolean));
+  }
+  return named;
+}
+
+// Records back to a header row and value rows. With the sheet's own header
+// the columns keep their order, their wording and their blanks, and a field
+// the header does not name follows at the end. Without it, the columns are
+// the fields found, in first-seen order.
+function toRows(records, original) {
+  const names = (original ?? []).map((h) => h.trim());
+  // Under a repeated heading the first column holds the value, as in fromSheet.
+  const fields = names.map((name, i) => (name && names.indexOf(name) === i ? name : null));
+  const seen = new Set(names);
+  for (const record of records) for (const name of Object.keys(record)) if (!seen.has(name)) { seen.add(name); fields.push(name); }
+  if (!original && !fields.length) return [];
+  const header = [...(original ?? []), ...fields.slice(names.length)];
+  return [header, ...records.map((record) => fields.map((name) => (name !== null && Object.hasOwn(record, name) ? record[name] ?? "" : "")))];
 }
 
 // The form the decoder reads. Reward rates in the file are the numbers as
@@ -91,8 +119,10 @@ export function toByKey(doc) {
   for (const tab of TABS) {
     const records = doc.tables[tab.key];
     if (!Array.isArray(records)) continue;
-    // A required table with no records yet is still a table: it keeps its column names.
-    byKey[tab.key] = records.length || tab.optional ? toRows(records) : [[...tab.required]];
+    const original = plain(doc.columns) && Object.hasOwn(doc.columns, tab.key) ? doc.columns[tab.key] : null;
+    // A required table with no records yet is still a table: a file with no
+    // header list gives it the column names the app needs.
+    byKey[tab.key] = original || records.length || tab.optional ? toRows(records, original) : [[...tab.required]];
   }
   if (byKey.benefits?.length) byKey.benefitsFormatted = byKey.benefits.map((row, i) => (i === 0 ? row : row.map((cell) => String(cell ?? ""))));
   return { byKey, fingerprint: `${doc.revision}|${doc.updatedAt}` };
@@ -101,17 +131,19 @@ export function toByKey(doc) {
 // Builds the document from what was read from the spreadsheet: the
 // migration, done in the browser, with nothing passing through a third party.
 export function fromSheet(byKey, { revision = 1, updatedAt, source = "Migrated from the spreadsheet" } = {}) {
-  const tables = {};
+  const tables = {}, columns = {};
   for (const key of KEYS) {
     const values = byKey[key];
     if (!Array.isArray(values) || !values.length) continue;
-    const header = values[0].map((h) => String(h ?? "").trim());
+    const original = headerOf(values), header = original.map((h) => h.trim());
+    columns[key] = original;
     // A percentage cell holds 0.05 and shows "5%". The file keeps what is shown.
     const rateAt = key === "benefits" ? header.findIndex((h) => /^(rate|reward rate|cashback)/i.test(h)) : -1;
     tables[key] = values.slice(1).filter((cells) => Array.isArray(cells) && cells.some((c) => String(c ?? "").trim() !== "")).map((cells, r) => {
       const record = {};
       header.forEach((name, i) => {
-        if (!name) return;
+        // No heading, or a heading already used further left: see unstored().
+        if (!name || header.indexOf(name) !== i) return;
         let value = cells[i] ?? "";
         if (i === rateAt && typeof value === "number") {
           const shown = String(byKey.benefitsFormatted?.[r + 1]?.[i] ?? "").trim(), asShown = Number(shown.replace(/[%,\s]/g, ""));
@@ -122,7 +154,32 @@ export function fromSheet(byKey, { revision = 1, updatedAt, source = "Migrated f
       return record;
     });
   }
-  return { format: FORMAT, schema: SCHEMA, revision, updatedAt: updatedAt ?? new Date().toISOString(), source, tables };
+  return { format: FORMAT, schema: SCHEMA, revision, updatedAt: updatedAt ?? new Date().toISOString(), source, tables, columns };
+}
+
+// A tab's header row as written, without the empty cells after its last heading.
+function headerOf(values) {
+  const header = (values[0] ?? []).map((h) => String(h ?? ""));
+  while (header.length && !header.at(-1).trim()) header.pop();
+  return header;
+}
+
+// Cells a record cannot hold, because their column has no heading of its own
+// or repeats one further left. fromSheet leaves them out, so whoever calls it
+// asks here first and says so. [{ key, column (1 = A), heading, cells }]
+export function unstored(byKey) {
+  const out = [];
+  for (const key of KEYS) {
+    const values = byKey[key];
+    if (!Array.isArray(values) || !values.length) continue;
+    const header = headerOf(values).map((h) => h.trim()), count = new Map();
+    for (const cells of values.slice(1)) if (Array.isArray(cells)) cells.forEach((c, i) => {
+      const name = header[i] ?? "";
+      if (String(c ?? "").trim() !== "" && (!name || header.indexOf(name) !== i)) count.set(i, (count.get(i) ?? 0) + 1);
+    });
+    for (const [i, cells] of [...count].sort((a, b) => a[0] - b[0])) out.push({ key, column: i + 1, heading: header[i] ?? "", cells });
+  }
+  return out;
 }
 
 const monthOf = (record) => { const d = Object.entries(record).find(([k]) => /^date$/i.test(k.trim()))?.[1]; return typeof d === "string" && /^\d{4}-\d{2}/.test(d) ? d.slice(0, 7) : ""; };
