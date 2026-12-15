@@ -1186,3 +1186,18 @@ button.flow-row:hover { background: var(--raised); }
 .credit-tabs a[aria-current="page"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(23, 21, 28, 0.08); }
 .credit-tabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 860px) { .credit-tabs a { min-height: 44px; padding: 0 3px; font-size: 12px; overflow-wrap: anywhere; } }
+
+/* Needs attention: each alert opens to the records or rules it rests on. */
+.attn > summary { cursor: pointer; list-style: none; }
+.attn > summary::-webkit-details-marker { display: none; }
+.attn > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+.attn-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; }
+.attn-body ul { display: grid; gap: 4px; }
+.attn-body ul + ul { margin-top: 8px; }
+.attn-rows li { display: flex; justify-content: space-between; gap: 12px; }
+.attn-rows strong { display: inline; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.attn-acts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; }
+.area-alerts .more-facts .insights { margin-bottom: 8px; }
+.insights .attn-body li { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; color: var(--ink-2); }
+.attn-rows li { border-top: 1px solid var(--line); padding-top: 4px; }
+.insights .attn-rows li { padding-top: 4px; border-top: 1px solid var(--line); }

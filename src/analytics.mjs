@@ -170,7 +170,8 @@ export function recurring(model) {
       // A next date only for a charge billed once a month that is still
       // running: the same day of the month after the last charge.
       const next = monthly && !ended ? nextCharge(last) : null;
-      found.push({ name: m.name, kind, typical: Math.abs(g[Math.floor(g.length / 2)].amount), months: monthsSeen.size, last, next, monthly, category: m.category, ended });
+      // `first` and `rows` are for whoever has to show what the line rests on.
+      found.push({ name: m.name, kind, typical: Math.abs(g[Math.floor(g.length / 2)].amount), months: monthsSeen.size, last, next, monthly, category: m.category, ended, first: g.map((r) => r.date).sort()[0], rows: [...g].sort((x, y) => x.date.localeCompare(y.date)) });
     }
     for (const item of found) out.push({ ...item, several: found.length > 1 });
   }
